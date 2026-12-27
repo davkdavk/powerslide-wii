@@ -1468,6 +1468,12 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
                 if(q < opponents)
                     car = &mModeContext.mGameState.getAICar(q);
+                if(const Ogre::SceneNode* body = car->getModelNode())
+                {
+                    const Ogre::Vector3 bp = body->_getDerivedPosition();
+                    const float carAt[3] = {bp.x, bp.y, bp.z};
+                    gx.lightCar(carAt, q == opponents, !mModeContext.mGameState.isSandblasterTrack());
+                }
                 for(int part = 0; part < 5; ++part)
                 {
                     const Ogre::SceneNode* node = part == 0 ? car->getModelNode() : car->getWheelNode(part - 1);
