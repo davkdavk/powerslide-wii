@@ -227,18 +227,18 @@ void AIUtils::calcFeatures(PhysicsVehicleAI* physicsAICar, const GameState& game
     bool isNeedToOvertake = false;
     int closestOtherCarIndex = 0;
 
-    std::vector<const PhysicsVehicle*> cars;
-    cars.reserve(GameState::mRaceGridCarsMax);
+    const PhysicsVehicle* cars[GameState::mRaceGridCarsMax];
+    size_t carsCount = 0;
 
-    cars.push_back(gameState.getPlayerCar().getPhysicsVehicle());
-    for(size_t q = 0; q < gameState.getAICountInRace(); ++q)
+    cars[carsCount++] = gameState.getPlayerCar().getPhysicsVehicle();
+    for(size_t q = 0; q < gameState.getAICountInRace() && carsCount < GameState::mRaceGridCarsMax; ++q)
     {
-        cars.push_back(gameState.getAICar(q).getPhysicsVehicle());
+        cars[carsCount++] = gameState.getAICar(q).getPhysicsVehicle();
     }
 
     float minSqDist = std::numeric_limits<float>::max();
 
-    for(size_t q = 0; q < cars.size(); ++q)
+    for(size_t q = 0; q < carsCount; ++q)
     {
         Ogre::Vector3 otherPos = cars[q]->getVehicleSetup().mCarGlobalPos;
         otherPos.z = -otherPos.z;//original data is left hand

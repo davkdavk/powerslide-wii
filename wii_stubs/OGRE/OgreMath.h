@@ -48,7 +48,7 @@ namespace Ogre
 
         static Real Sqrt(Real v)
         {
-            return sqrtReal(v);
+            return std::sqrt(v);
         }
 
         static Real Sign(Real v)

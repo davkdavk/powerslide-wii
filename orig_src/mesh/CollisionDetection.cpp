@@ -172,9 +172,9 @@ Ogre::Real CollisionDetection::collide(const Ogre::Vector3& spherePos, Ogre::Rea
     WiiProfile::count(WiiProfile::SphereTests);
     Ogre::Real res = 1.0e20f;
 
-    const Ogre::Vector3& pointA = found.mPointA;
-    const Ogre::Vector3& pointC = found.mPointC;
-    const Ogre::Vector3& pointB = found.mPointB;
+    const Ogre::Vector3 pointA = found.mPointA;
+    const Ogre::Vector3 pointC = found.mPointC;
+    const Ogre::Vector3 pointB = found.mPointB;
 
     Ogre::Vector3 diffA = spherePos - pointA;
     Ogre::Real dotDiffA_N = diffA.dotProduct(found.mNormal);

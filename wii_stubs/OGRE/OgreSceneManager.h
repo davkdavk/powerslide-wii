@@ -9,8 +9,6 @@
 #include <cstring>
 #include <algorithm>
 
-#include "OgreSqrt.h"
-
 #if defined(WII) || defined(__wii__)
 #include "WiiGXRenderer.h"
 #endif
@@ -113,7 +111,7 @@ namespace Ogre
             }
             return l;
         }
-        Real length() const { return sqrtReal(x * x + y * y + z * z); }
+        Real length() const { return std::sqrt(x * x + y * y + z * z); }
         Real squaredLength() const { return x * x + y * y + z * z; }
         Real distance(const Vector3& v) const { return (*this - v).length(); }
         Real squaredDistance(const Vector3& v) const { return (*this - v).squaredLength(); }
@@ -271,7 +269,7 @@ namespace Ogre
             {
                 const Real cw = w < -1.0f ? -1.0f : (w > 1.0f ? 1.0f : w);
                 angle = Radian(2.0f * std::acos(cw));
-                const Real inv = 1.0f / sqrtReal(sqr);
+                const Real inv = 1.0f / std::sqrt(sqr);
                 axis = Vector3(x * inv, y * inv, z * inv);
             }
             else
@@ -307,7 +305,7 @@ namespace Ogre
             const Real trace = r[0][0] + r[1][1] + r[2][2];
             if (trace > 0.0f)
             {
-                Real root = sqrtReal(trace + 1.0f);
+                Real root = std::sqrt(trace + 1.0f);
                 w = 0.5f * root;
                 root = 0.5f / root;
                 x = (r[2][1] - r[1][2]) * root;
@@ -321,7 +319,7 @@ namespace Ogre
                 if (r[2][2] > r[i][i]) i = 2;
                 const size_t j = (i + 1) % 3;
                 const size_t k = (i + 2) % 3;
-                Real root = sqrtReal(r[i][i] - r[j][j] - r[k][k] + 1.0f);
+                Real root = std::sqrt(r[i][i] - r[j][j] - r[k][k] + 1.0f);
                 Real q[3];
                 q[i] = 0.5f * root;
                 root = 0.5f / root;
@@ -345,7 +343,7 @@ namespace Ogre
             bool renormalise = false;
             if (std::fabs(cosA) < 1.0f - 1e-03f)
             {
-                const Real sinA = sqrtReal(1.0f - cosA * cosA);
+                const Real sinA = std::sqrt(1.0f - cosA * cosA);
                 const Real a = std::atan2(sinA, cosA);
                 const Real inv = 1.0f / sinA;
                 k0 = std::sin((1.0f - t) * a) * inv;
@@ -361,7 +359,7 @@ namespace Ogre
                          k0 * p.y + k1 * q.y, k0 * p.z + k1 * q.z);
             if (renormalise)
             {
-                const Real len = sqrtReal(r.Dot(r));
+                const Real len = std::sqrt(r.Dot(r));
                 if (len > 0.0f) { r.w /= len; r.x /= len; r.y /= len; r.z /= len; }
             }
             return r;
@@ -1612,7 +1610,7 @@ namespace Ogre
             return half;
         }
         Vector3 c = from.crossProduct(to);
-        Real s = sqrtReal((1.0f + d) * 2.0f);
+        Real s = std::sqrt((1.0f + d) * 2.0f);
         Real invs = 1.0f / s;
         return Quaternion(s * 0.5f, c.x * invs, c.y * invs, c.z * invs);
     }
