@@ -9,10 +9,13 @@ Works in Dolphin with the real `data.pf`, `store.pf` and `gameshell.pf`, on all 
 level, opponents, laps, gears), loading screen, start lights, dashboard, up to 11 opponents driven by the original
 AI, lap counting, race finish and results, pause menu, engine, tyre, crash and menu sounds.
 
-The first racing build, before the menus and sound, ran on a real Wii at a solid frame rate with a few dips on the
-dam track. Later builds have only been run in Dolphin.
+Also: championship with unlocks, time trial with a ghost, best laps, fog, baked track light, lit cars, car shadows,
+wheel dust, mipmaps, see-through textures and moving suspension arms.
 
-Being worked on: fog, lighting, dust and mipmaps; championship, time trial and unlocks; speed.
+Build 3 runs well on a real Wii, with some tearing and slowdown on dam and desert. Build 4 addresses both (three
+pictures, one game step per TV picture, cheaper texture filter) and build 5 evens out the sound; neither has been
+confirmed on the console yet. `sd:/powerslide/debug.log` holds a `[TIME]` line every 600 frames with the longest frame
+and where on the track it was.
 
 ## Fixed on this branch
 
@@ -56,12 +59,11 @@ inside `wii_sd` to the SD card. Menu choices are kept in
 
 ## Order of work
 
-1. Effects: fog, lighting, mipmaps, dust, skid marks, car shadows.
-2. Championship, time trial and unlocks.
-3. Speed, starting with the dam track on a real Wii.
-4. Suspension arms that move with the wheels.
+1. Whatever the `[TIME]` lines from a real Wii show: CMPR textures, leaving out track sections that are not in view.
+2. Luge sky edge, brightness setting, shadows on uneven ground, order of the results after a short race.
+3. Trophy screen, shine on the player's car, rear view mirror (draws the scene twice).
 
-Leave out: multiplayer, LUT texture upscaling, rear view mirror, video, Lua (only supplies render
+Leave out: multiplayer, LUT texture upscaling, video, Lua (only supplies render
 settings; replace the reads with constants).
 
 ## Housekeeping

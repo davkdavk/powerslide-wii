@@ -652,12 +652,16 @@ namespace WiiFrontEnd
             sLastVelocity = velocity;
             change.y *= 0.5f;//landing from a jump
             const float hit = change.length();
+            static int sSinceHit = 1000;
+            ++sSinceHit;
             if(sHitWait > 0)
                 --sHitWait;
             else if(hit > 18.0f && gs.getRaceStarted())
             {
                 sHitWait = 20;
-                const float volume = std::min(0.35f + hit / 120.0f, 1.0f);
+                // Scraping along a wall is many hits in a row: only the first is at full volume.
+                const float volume = std::min(0.35f + hit / 120.0f, 1.0f) * (sSinceHit < 60 ? 0.35f : 1.0f);
+                sSinceHit = 0;
                 if(hit > 60.0f)
                     WiiSound::play(WiiSound::BigCrash, volume);
                 else if(nearest < 22.0f)

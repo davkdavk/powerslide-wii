@@ -29,6 +29,8 @@ namespace WiiSound
         std::vector<std::string> sOtherCars;
         int sOtherOnVoice[OtherVoices];
         int sSurface = -1;
+        int sSurfaceWait = 0;
+        float sOtherVolume[OtherVoices];
 
         const Sample* get(Samples& cache, const std::string& path)
         {
@@ -130,7 +132,9 @@ namespace WiiSound
             "gameshell/over.its", "gameshell/down.its"};
         if(!sReady)
             return;
-        once(effect == Crash || effect == BigCrash ? VoiceCrash : VoiceEffect, get(sEffects, files[effect]), volume);
+        const bool crash = effect == Crash || effect == BigCrash;
+        once(crash ? VoiceCrash : VoiceEffect, get(sEffects, files[effect]), crash ? volume * 0.6f :
+            effect == Ready || effect == Set || effect == Go ? volume * 0.35f : volume * 0.8f);
     }
 
     void playSurfaceHit(int sample, float volume)
@@ -139,7 +143,7 @@ namespace WiiSound
             return;
         char name[48];
         snprintf(name, sizeof(name), "sfx/surfaces/8bsurfcrash%d.its", sample);
-        once(VoiceHit, get(sEffects, name), volume);
+        once(VoiceHit, get(sEffects, name), volume * 0.6f);
     }
 
     void startRace(const std::string& playerCar, const Curve curves[3], const std::vector<std::string>& otherCars)
@@ -215,6 +219,15 @@ namespace WiiSound
                 sOtherOnVoice[v] = -1;
             }
         }
+        // Together the opponents are never louder than this, however many are close.
+        const float together = 0.30f;
+        float wanted[OtherVoices], sum = 0.0f;
+        for(size_t n = 0; n < nearest.size(); ++n)
+        {
+            const float distance = others[nearest[n]].distance;
+            wanted[n] = 0.24f * 25.0f / (25.0f + (distance > 10.0f ? distance - 10.0f : 0.0f));
+            sum += wanted[n];
+        }
         for(size_t n = 0; n < nearest.size(); ++n)
         {
             const int car = nearest[n];
@@ -235,25 +248,35 @@ namespace WiiSound
                 voice = spare;
                 loop(VoiceOther + voice, s);
                 sOtherOnVoice[voice] = car;
+                sOtherVolume[voice] = 0.0f;
             }
             const Car& c = others[car];
-            const float volume = 0.28f * 25.0f / (25.0f + (c.distance > 10.0f ? c.distance - 10.0f : 0.0f));
-            const float pitch = 0.6f + 0.6f * (c.rpm > 10000.0f ? 1.0f : c.rpm / 10000.0f);
+            const float target = sum > together ? wanted[n] * together / sum : wanted[n];
+            sOtherVolume[voice] += (target - sOtherVolume[voice]) * 0.15f;
+            const float volume = sOtherVolume[voice];
+            // Many cars share one recording. In step they would add up to a single, much louder engine,
+            // so each runs at its own slightly different pitch.
+            const float own = 0.94f + 0.012f * static_cast<float>((car * 7) % 11);
+            const float pitch = own * (0.6f + 0.6f * (c.rpm > 10000.0f ? 1.0f : c.rpm / 10000.0f));
             ASND_ChangePitchVoice(VoiceOther + voice, clampPitch(s->rate * pitch));
             ASND_ChangeVolumeVoice(VoiceOther + voice, clampVolume(volume * (c.pan > 0.0f ? 1.0f - c.pan * 0.8f : 1.0f)),
                 clampVolume(volume * (c.pan < 0.0f ? 1.0f + c.pan * 0.8f : 1.0f)));
         }
 
         // Tyres on the ground.
-        if(player.surface != sSurface)
+        // A wheel on the edge between two surfaces changes back and forth; starting the sound each time
+        // is a rattle, so a new surface has to last a moment.
+        sSurfaceWait = player.surface == sSurface ? 0 : sSurfaceWait + 1;
+        if(sSurfaceWait > (sSurface < 0 || player.surface < 0 ? 0 : 8))
         {
+            sSurfaceWait = 0;
             sSurface = player.surface;
             loop(VoiceSurface, sSurface >= 0 ? get(sRaceSamples, surfaceFile(sSurface)) : NULL);
         }
         if(sSurface >= 0)
         {
             const Sample* s = get(sRaceSamples, surfaceFile(sSurface));
-            const int v = clampVolume(player.surfaceVolume * 0.45f);
+            const int v = clampVolume((player.surface < 0 ? 0.0f : player.surfaceVolume) * 0.32f);
             if(s)
                 ASND_ChangePitchVoice(VoiceSurface, clampPitch(s->rate * player.surfacePitch));
             ASND_ChangeVolumeVoice(VoiceSurface, v, v);
