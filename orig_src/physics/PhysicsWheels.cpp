@@ -4,6 +4,7 @@
 #include "Physics.h"
 #include "PhysicsVehicle.h"
 #include "../mesh/StaticMeshProcesser.h"
+#include "../WiiProfile.h"
 
 PhysicsWheels::PhysicsWheels(const InitialVehicleSetup& initialVehicleSetup, 
                         Physics* physics,
@@ -90,6 +91,7 @@ void PhysicsWheels::initStep()
 
 void PhysicsWheels::reposition()
 {
+    WiiProfile::Scope profile(WiiProfile::Wheels);
     for(int q = 0; q < InitialVehicleSetup::mWheelsAmount; ++q)
     {
         Ogre::Vector3 connectionPoint = mInitialVehicleSetup.mConnectionPointWheel[q];
@@ -101,6 +103,7 @@ void PhysicsWheels::reposition()
 
 void PhysicsWheels::rerotation()
 {
+    WiiProfile::Scope profile(WiiProfile::Wheels);
     for(int q = 0; q < InitialVehicleSetup::mWheelsAmount; ++q)
     {
 
@@ -298,6 +301,7 @@ void PhysicsWheels::calcImpulses(const Ogre::Vector3& impulseRot, const Ogre::Ve
 
 void PhysicsWheels::process(PhysicsVehicle& vehicle, bool& processShift)
 {
+    WiiProfile::Scope profile(WiiProfile::Wheels);
     Ogre::Vector3 carPos = mInitialVehicleSetup.mCarGlobalPos;
     carPos.z = -carPos.z;//original data is left hand
 
@@ -595,6 +599,7 @@ float PhysicsWheels::calcSuspensionLength(const PhysicsVehicle& vehicle, float l
 
 void PhysicsWheels::calcPhysics(PhysicsVehicle& vehicle, Ogre::Real throttle, Ogre::Real breaks, Ogre::Real handBreaks, Ogre::Real tractionScale, Ogre::uint8& throttleAdjusterCounter, Ogre::Real throttleAdjuster, Ogre::Vector3& gravityVelocity)
 {
+    WiiProfile::Scope profile(WiiProfile::Wheels);
     Ogre::Matrix3 carRot;
     mInitialVehicleSetup.mCarRot.ToRotationMatrix(carRot);
     Ogre::Vector3 carRotV[3];//original data is left hand

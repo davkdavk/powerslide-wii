@@ -4,6 +4,7 @@
 #include "Physics.h"
 #include "../mesh/StaticMeshProcesser.h"
 #include "../loaders/DE2.h"
+#include "../WiiProfile.h"
 
 #if defined(WII) || defined(__wii__)
 #include "../WiiDebugLog.h"
@@ -108,12 +109,18 @@ void PhysicsVehicle::timeStep(const GameState& gameState)
     const bool vehVerbose = (sVehLog < 2);
     if(vehVerbose) WiiDebugLog("[VEH] timeStep enter\n");
 #endif
-    mPhysicsWheels.initStep();
+    {
+        WiiProfile::Scope profile(WiiProfile::Wheels);
+        mPhysicsWheels.initStep();
+    }
     mPhysicsRoofs.initStep();
     mPhysicsBody.initStep();
     mCoreBaseGlobalPrev = mCoreBaseGlobal;
 
-    doAIStep(gameState);
+    {
+        WiiProfile::Scope profile(WiiProfile::AI);
+        doAIStep(gameState);
+    }
     mPhysicsWheels.setSteering(adjustSteering());
 
     integrate();

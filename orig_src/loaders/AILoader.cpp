@@ -58,6 +58,9 @@ void AILoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool isD
 {
     mIsLoaded = false;
 
+#if defined(WII_PHYSICS_TEST)
+    Randomizer::GetInstance().InitSeed(1);
+#endif
 #if defined(WII) || defined(__wii__)
     WiiDebugLog("[AI] load start\n");
 #endif

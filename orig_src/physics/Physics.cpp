@@ -7,9 +7,14 @@
 #include "PhysicsVehicleAI.h"
 
 #include "../listeners/PhysicsListener.h"
+#include "../WiiProfile.h"
 
 #if defined(WII) || defined(__wii__)
 #include "../WiiDebugLog.h"
+#endif
+#if defined(WII_PHYSICS_TEST)
+#include <ogc/system.h>
+#include "../tools/Randomizer.h"
 #endif
 
 
@@ -24,8 +29,73 @@ Physics::Physics(StaticMeshProcesser * meshProesser)
 Physics::~Physics()
 {}
 
+#if defined(WII_PHYSICS_TEST)
+// Two builds can be compared when nothing in a race depends on the clock. With a
+// number in sd:/physics_test.txt that many steps run per frame, the random numbers
+// always start from the same seed, and a hash of the state of every car is printed.
+bool Physics::repeatableTimeStep(GameState& gameState)
+{
+    static int sStepsPerFrame = -1;
+    static unsigned int sBefore = 0, sSteps = 0;
+    static Ogre::uint32 sHash = 2166136261u;
+    if(sStepsPerFrame < 0)
+    {
+        sStepsPerFrame = 0;
+        if(FILE* f = fopen("sd:/physics_test.txt", "rb"))
+        {
+            if(fscanf(f, "%d", &sStepsPerFrame) != 1)
+                sStepsPerFrame = 0;
+            fclose(f);
+        }
+    }
+    if(sStepsPerFrame <= 0)
+        return false;
+
+    const bool started = gameState.getRaceStarted();
+    if(started && sSteps == 0)
+        Randomizer::GetInstance().InitSeed(1);
+    for(int q = 0; q < sStepsPerFrame; ++q)
+    {
+        if(!started && sBefore == 120)
+            break;
+        internalTimeStep(gameState);
+        for(vehicles::const_iterator i = mVehicles.begin(); i != mVehicles.end(); ++i)
+        {
+            const InitialVehicleSetup& setup = i->second->getVehicleSetup();
+            const Ogre::Vector3 linear = i->second->getLinearImpulse(), angular = i->second->getAngularImpulse();
+            const float state[13] = {setup.mCarGlobalPos.x, setup.mCarGlobalPos.y, setup.mCarGlobalPos.z,
+                setup.mCarRot.w, setup.mCarRot.x, setup.mCarRot.y, setup.mCarRot.z,
+                linear.x, linear.y, linear.z, angular.x, angular.y, angular.z};
+            Ogre::uint32 bits[13];
+            memcpy(bits, state, sizeof(bits));
+            for(int w = 0; w < 13; ++w)
+                sHash = (sHash ^ bits[w]) * 16777619u;
+        }
+        if(!started)
+        {
+            ++sBefore;
+            continue;
+        }
+        if(++sSteps % 20 == 0)
+        {
+            const Ogre::Vector3 pos = gameState.getPlayerCar().getModelNode()->getPosition();
+            Ogre::uint32 bits[3];
+            memcpy(bits, &pos.x, sizeof(bits));
+            SYS_Report("[TRACE] step=%u hash=%08x player=%08x,%08x,%08x (%.2f,%.2f,%.2f)\n", sSteps, (unsigned)sHash,
+                (unsigned)bits[0], (unsigned)bits[1], (unsigned)bits[2], pos.x, pos.y, pos.z);
+        }
+    }
+    return true;
+}
+#endif
+
 void Physics::timeStep(GameState& gameState)
 {
+    WiiProfile::Scope profile(WiiProfile::Physics);
+#if defined(WII_PHYSICS_TEST)
+    if(repeatableTimeStep(gameState))
+        return;
+#endif
     Ogre::Real timeFromStartSeconds = mTimer.getMilliseconds() / 1000.0f;
 
     mTimeStep2 = static_cast<Ogre::int32>(timeFromStartSeconds * 60.0f + 1.0f);
@@ -50,9 +120,13 @@ void Physics::internalTimeStep(GameState& gameState)
     const bool stepVerbose = (sStepLog < 4);
     if(stepVerbose) WiiDebugLog("[PHYS] internalTimeStep enter\n");
 #endif
-    for (physicsListener::iterator i = mListeners.begin(), j = mListeners.end(); i != j; ++i)
+    WiiProfile::count(WiiProfile::Steps);
     {
-        (*i)->timeStepBefore(this);
+        WiiProfile::Scope profile(WiiProfile::Listeners);
+        for (physicsListener::iterator i = mListeners.begin(), j = mListeners.end(); i != j; ++i)
+        {
+            (*i)->timeStepBefore(this);
+        }
     }
 
 #if defined(WII) || defined(__wii__)
@@ -110,6 +184,7 @@ void Physics::internalTimeStep(GameState& gameState)
             ++mAfterStartCounter;
     }
 
+    WiiProfile::Scope profile(WiiProfile::Listeners);
     // in multiplayer removeListener called
     for (int index = mListeners.size() - 1; index >=0; --index)
     {
