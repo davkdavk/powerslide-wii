@@ -1227,13 +1227,67 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         // Classic Controller or Nunchuk stick; or a Wiimote held sideways, where
         // the D-pad's up and down point left and right.
         float steer = wiiIn.getStickX(0);
+        bool autoThrottle = true;
         if(wiiIn.isButtonPressed(0, WPAD_BUTTON_UP))
             steer = -1.0f;
         if(wiiIn.isButtonPressed(0, WPAD_BUTTON_DOWN))
             steer = 1.0f;
+        if(sAutoDrive)
+        {
+            // Test mode: follow the line recorded for the first AI car, which
+            // goes round the posts and rocks. It is stored in physics space.
+            PSPlayerCar& car = mModeContext.mGameState.getPlayerCar();
+            static std::vector<Ogre::Vector3> sLine;
+            static unsigned int sFrame = 0;
+            if(sLine.empty())
+            {
+                const std::vector<AIData>& data = mModeContext.mGameState.getAICar(0).getAIData().aiData;
+                for(size_t q = 0; q < data.size(); ++q)
+                    sLine.push_back(Ogre::Vector3(data[q].pos.x, data[q].pos.y, -data[q].pos.z));
+            }
+            if(car.getModelNode() && sLine.size() > 2)
+            {
+                const Ogre::Vector3 pos = car.getModelNode()->getPosition();
+                const float speed = playerPhysics->getLinearImpulse().length() * playerPhysics->getVehicleSetup().mChassisInvMass * 60.0f;
+                // Closest place on the line, then a target some way ahead of it.
+                size_t seg = 0;
+                float best = 1e30f, bestT = 0.0f;
+                for(size_t q = 0; q < sLine.size(); ++q)
+                {
+                    const Ogre::Vector3 d = sLine[(q + 1) % sLine.size()] - sLine[q];
+                    const float t = Ogre::Math::Clamp((pos - sLine[q]).dotProduct(d) / std::max(d.squaredLength(), 1e-3f), 0.0f, 1.0f);
+                    const float dist = (sLine[q] + d * t).squaredDistance(pos);
+                    if(dist < best) { best = dist; bestT = t; seg = q; }
+                }
+                float left = 25.0f + speed * 0.45f;
+                size_t q = seg;
+                float t = bestT;
+                Ogre::Vector3 target = sLine[q];
+                for(size_t guard = 0; guard < sLine.size(); ++guard)
+                {
+                    const Ogre::Vector3 d = sLine[(q + 1) % sLine.size()] - sLine[q];
+                    const float len = std::max(d.length(), 1e-3f);
+                    if(len * (1.0f - t) >= left) { target = sLine[q] + d * (t + left / len); break; }
+                    left -= len * (1.0f - t);
+                    t = 0.0f;
+                    q = (q + 1) % sLine.size();
+                }
+                const Ogre::Vector3 to = target - pos;
+                const Ogre::Vector3 fwd = car.getForwardAxis();
+                const float side = fwd.x * to.z - fwd.z * to.x;//positive: target is to the right
+                const float ahead = fwd.x * to.x + fwd.z * to.z;
+                const float angle = std::atan2(side, ahead);
+                steer = Ogre::Math::Clamp(angle * 1.5f, -1.0f, 1.0f);
+                autoThrottle = speed < 45.0f || std::fabs(angle) < 0.25f;
+                if((sFrame++ % 60u) == 0u && sFrame < 60u * 300u)
+                    WiiDebugLog("[AUTO] seg=%u of %u off=%.0f pos=%.0f,%.1f,%.0f speed=%.1f steer=%.2f\n",
+                        static_cast<unsigned int>(seg), static_cast<unsigned int>(sLine.size()), std::sqrt(best), pos.x, pos.y, pos.z,
+                        speed, steer);
+            }
+        }
         // In the physics code a left turn is positive.
         playerPhysics->setSteering(-steer);
-        const bool accel = sAutoDrive
+        const bool accel = (sAutoDrive && autoThrottle)
             || wiiIn.isButtonPressed(0, WiiInput::InputManager::CLASSIC_BTN_A)
             || wiiIn.isButtonPressed(0, WiiInput::InputManager::NUNCHUK_BTN_Z)
             || wiiIn.isButtonPressed(0, WPAD_BUTTON_2);

@@ -232,16 +232,32 @@ namespace Ogre
             (void)buf;
             return count;
         }
+        // Reads up to and including the next line end, which is not stored.
+        // Works for any stream that implements read().
         virtual String readLine(char* buf, size_t maxCount, const String& delim = "\n")
         {
-            (void)delim;
-            if (buf && maxCount) {
-                buf[0] = '\0';
+            String line;
+            char ch;
+            while ((!maxCount || line.size() + 1 < maxCount) && tell() < size() && read(&ch, 1) == 1) {
+                if (delim.find(ch) != String::npos)
+                    break;
+                line.push_back(ch);
             }
-            return String();
+            if (!line.empty() && line[line.size() - 1] == '\r')
+                line.erase(line.size() - 1);
+            if (buf && maxCount)
+                std::memcpy(buf, line.c_str(), line.size() + 1);
+            return line;
         }
         virtual void close() {}
-        virtual String getAsString() { return String(); }
+        virtual String getAsString()
+        {
+            String all(size(), '\0');
+            seek(0);
+            if (!all.empty())
+                all.resize(read(&all[0], all.size()));
+            return all;
+        }
         virtual void seek(size_t pos) { (void)pos; }
     };
     typedef SharedPtr<DataStream> DataStreamPtr;
