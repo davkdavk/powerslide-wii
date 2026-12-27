@@ -256,6 +256,14 @@ void StaticMeshProcesser::createLights(lua_State * pipeline, Ogre::SceneManager*
         //d.polubotko: adjusted to pass to shader light radius In/Out
         light->setAttenuation(de2.lights[q].rangeOut, de2.lights[q].rangeIn, 0.0f, 0.0f);
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        {
+            const float lightPos[3] = {de2.lights[q].position.x, de2.lights[q].position.y, -de2.lights[q].position.z};
+            const float lightRgb[3] = {de2.lights[q].r, de2.lights[q].g, de2.lights[q].b};
+            WiiGX::Renderer::getInstance().addLight(lightPos, lightRgb, de2.lights[q].rangeIn, de2.lights[q].rangeOut);
+        }
+#endif
+
         if(light->getAttenuationRange() == 20000.0f)
         {
             gameState.setGlobalLight(light);
@@ -805,6 +813,18 @@ Ogre::Entity* StaticMeshProcesser::createMesh(  lua_State * pipeline,
                 static std::vector<float> terrainVerts;
                 static std::vector<u32> terrainIndices;
                 static std::vector<float> terrainUvByIndex;
+                // The light baked into the track file. The PC shader multiplies the texture by it and nothing
+                // else (its fog variants still add an ambient that was dropped when the file's own colours
+                // came into use, so they are not followed). Unlit "decal" triangles have white here.
+                std::vector<GXColor> colourByIndex(mshData.triCount * 3);
+                for(size_t c = 0; c < colourByIndex.size(); ++c)
+                {
+                    const Ogre::ColourValue lit = c < mshData.plainColors.size() ? mshData.plainColors[c] : Ogre::ColourValue::White;
+                    colourByIndex[c].r = static_cast<u8>(Ogre::Math::Clamp(lit.r, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    colourByIndex[c].g = static_cast<u8>(Ogre::Math::Clamp(lit.g, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    colourByIndex[c].b = static_cast<u8>(Ogre::Math::Clamp(lit.b, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    colourByIndex[c].a = 255;
+                }
                 terrainVerts.resize(vertexCount * 3);
                 for(u32 v = 0; v < vertexCount; ++v)
                 {
@@ -903,6 +923,7 @@ Ogre::Entity* StaticMeshProcesser::createMesh(  lua_State * pipeline,
                 {
                     std::vector< std::vector<u32> > indicesByTexture(mshData.textureNames.size());
                     std::vector< std::vector<float> > uvByTexture(mshData.textureNames.size());
+                    std::vector< std::vector<GXColor> > colourByTexture(mshData.textureNames.size());
 
                     for(u32 t = 0; t < mshData.triCount; ++t)
                     {
@@ -916,6 +937,9 @@ Ogre::Entity* StaticMeshProcesser::createMesh(  lua_State * pipeline,
                         indicesByTexture[texSlot].push_back(ia);
                         indicesByTexture[texSlot].push_back(ib);
                         indicesByTexture[texSlot].push_back(ic);
+
+                        for(u32 corner = 0; corner < 3; ++corner)
+                            colourByTexture[texSlot].push_back(colourByIndex[t * 3 + corner]);
 
                         const size_t uvBase = static_cast<size_t>(t) * 6u;
                         uvByTexture[texSlot].push_back(terrainUvByIndex[uvBase + 0]);
@@ -945,7 +969,8 @@ Ogre::Entity* StaticMeshProcesser::createMesh(  lua_State * pipeline,
                             vertexCount,
                             indicesByTexture[texSlot].data(),
                             static_cast<u32>(indicesByTexture[texSlot].size()),
-                            uvByTexture[texSlot].data());
+                            uvByTexture[texSlot].data(),
+                            colourByTexture[texSlot].data());
 
                     }
                 }
@@ -956,7 +981,7 @@ Ogre::Entity* StaticMeshProcesser::createMesh(  lua_State * pipeline,
                         !terrainTextureScaleUBySlot.empty() ? terrainTextureScaleUBySlot[0] : 1.0f,
                         !terrainTextureScaleVBySlot.empty() ? terrainTextureScaleVBySlot[0] : 1.0f);
                     WiiGX::Renderer::getInstance().uploadTerrainIndexedDataWithUV(
-                        terrainVerts.data(), vertexCount, terrainIndices.data(), indexCount, terrainUvByIndex.data());
+                        terrainVerts.data(), vertexCount, terrainIndices.data(), indexCount, terrainUvByIndex.data(), colourByIndex.data());
 
                 }
             }

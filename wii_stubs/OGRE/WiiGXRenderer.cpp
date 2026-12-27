@@ -3,6 +3,7 @@
  */
 
 #include "WiiGXRenderer.h"
+#include "WiiParticles.h"
 #include <strings.h>
 #include <ogc/lwp_watchdog.h>
 #include "Ogre.h"
@@ -104,11 +105,10 @@ static void buildCheckerTextureRGB565(u16* dest, unsigned int width, unsigned in
     }
 }
 
-static u16 sampleTextureRGB565(const unsigned char* src, unsigned int srcW, unsigned int sx, unsigned int sy, Ogre::PixelFormat srcFmt)
+static void sampleTextureRGB(const unsigned char* src, unsigned int srcW, unsigned int sx, unsigned int sy, Ogre::PixelFormat srcFmt,
+    unsigned int& r, unsigned int& g, unsigned int& b)
 {
-    unsigned int r = 255u;
-    unsigned int g = 255u;
-    unsigned int b = 255u;
+    r = g = b = 255u;
 
     if(srcFmt == Ogre::PF_R5G6B5)
     {
@@ -153,11 +153,103 @@ static u16 sampleTextureRGB565(const unsigned char* src, unsigned int srcW, unsi
         g = src[idx + 1];
         b = src[idx + 2];
     }
+}
 
+static u16 packRGB565(unsigned int r, unsigned int g, unsigned int b)
+{
     const u16 r5 = static_cast<u16>((r >> 3) & 0x1F);
     const u16 g6 = static_cast<u16>((g >> 2) & 0x3F);
     const u16 b5 = static_cast<u16>((b >> 3) & 0x1F);
     return static_cast<u16>((r5 << 11) | (g6 << 5) | b5);
+}
+
+static u16 sampleTextureRGB565(const unsigned char* src, unsigned int srcW, unsigned int sx, unsigned int sy, Ogre::PixelFormat srcFmt)
+{
+    unsigned int r, g, b;
+    sampleTextureRGB(src, srcW, sx, sy, srcFmt, r, g, b);
+    return packRGB565(r, g, b);
+}
+
+// Texels one mip level takes: whole 4x4 blocks, one block at least.
+static size_t mipLevelTexels(unsigned int w, unsigned int h)
+{
+    return static_cast<size_t>((w + 3u) & ~3u) * ((h + 3u) & ~3u);
+}
+
+// Halves an 8 bit RGBA picture in place, averaging each 2x2 group. The game's own
+// smaller sizes (name_m_2.tex and so on) are made the same way.
+static void halveRGBA(std::vector<u8>& rgba, unsigned int& w, unsigned int& h)
+{
+    const unsigned int nw = w > 1u ? w / 2u : 1u;
+    const unsigned int nh = h > 1u ? h / 2u : 1u;
+    const unsigned int dx = w > 1u ? 1u : 0u;
+    const unsigned int dy = h > 1u ? 1u : 0u;
+    for(unsigned int y = 0; y < nh; ++y)
+        for(unsigned int x = 0; x < nw; ++x)
+        {
+            const u8* a = &rgba[(static_cast<size_t>(y << dy) * w + (x << dx)) * 4u];
+            const u8* b = a + static_cast<size_t>(dy) * w * 4u;
+            u8* out = &rgba[(static_cast<size_t>(y) * nw + x) * 4u];
+            for(unsigned int c = 0; c < 4u; ++c)
+                out[c] = static_cast<u8>((a[c] + a[dx * 4u + c] + b[c] + b[dx * 4u + c] + 2u) / 4u);
+        }
+    w = nw;
+    h = nh;
+}
+
+// Writes all levels one after another, each in 4x4 blocks, as GX reads them.
+// A block is 32 bytes of RGB565, or with alpha 32 bytes of AR pairs and then 32 of GB pairs.
+static void buildMipChain(u16* dest, unsigned int w, unsigned int h, unsigned int levels, bool withAlpha, const unsigned char* src, Ogre::PixelFormat srcFmt)
+{
+    std::vector<u8> rgba(static_cast<size_t>(w) * h * 4u);
+    for(unsigned int y = 0; y < h; ++y)
+        for(unsigned int x = 0; x < w; ++x)
+        {
+            unsigned int r, g, b;
+            sampleTextureRGB(src, w, x, y, srcFmt, r, g, b);
+            const size_t at = (static_cast<size_t>(y) * w + x) * 4u;
+            rgba[at + 0u] = static_cast<u8>(r);
+            rgba[at + 1u] = static_cast<u8>(g);
+            rgba[at + 2u] = static_cast<u8>(b);
+            rgba[at + 3u] = withAlpha ? src[at + 3u] : 255u;
+        }
+    for(unsigned int level = 0; level < levels; ++level)
+    {
+        if(level > 0u)
+            halveRGBA(rgba, w, h);
+        for(unsigned int tileY = 0; tileY < h; tileY += 4u)
+            for(unsigned int tileX = 0; tileX < w; tileX += 4u)
+            {
+                for(unsigned int i = 0; i < 16u; ++i)
+                {
+                    // Levels under 4 texels wide or high repeat to fill the block.
+                    const unsigned int sx = (tileX + (i & 3u)) % w;
+                    const unsigned int sy = (tileY + (i >> 2)) % h;
+                    const u8* texel = &rgba[(static_cast<size_t>(sy) * w + sx) * 4u];
+                    if(withAlpha)
+                    {
+                        dest[i] = static_cast<u16>((texel[3] << 8) | texel[0]);
+                        dest[i + 16u] = static_cast<u16>((texel[1] << 8) | texel[2]);
+                    }
+                    else
+                        dest[i] = packRGB565(texel[0], texel[1], texel[2]);
+                }
+                dest += withAlpha ? 32u : 16u;
+            }
+    }
+}
+
+// The few 32 bit pictures (trees, crane arms, lamp glow) are see-through in places.
+static bool hasAlpha(const Ogre::Texture& tex)
+{
+    if(tex.getFormat() != Ogre::PF_BYTE_BGRA)
+        return false;
+    const unsigned char* texels = tex.getRawData();
+    const size_t count = static_cast<size_t>(tex.getWidth()) * tex.getHeight();
+    for(size_t i = 0; i < count; ++i)
+        if(texels[i * 4u + 3u] != 255u)
+            return true;
+    return false;
 }
 
 static void buildTiledTextureRGB565(u16* dest, unsigned int width, unsigned int height, const unsigned char* src, Ogre::PixelFormat srcFmt)
@@ -290,6 +382,10 @@ namespace WiiGX
          mSceneShift = 0.0f;
          mGameCameraValid = false;
          mTerrainListsBuilt = false;
+         mTextureBytes = 0;
+         mMipBytes = 0;
+         mFogEnabled = false;
+         mCarLightMask = GX_LIGHTNULL;
      }
 
     void Renderer::clearTerrainBuffer()
@@ -304,6 +400,7 @@ namespace WiiGX
         mTerrainDirectVertices.clear();
         mTerrainDirectIndices.clear();
         mTerrainDirectUVByIndex.clear();
+        mTerrainDirectColours.clear();
         mTerrainChunkBatches.clear();
         mTerrainTextureName.clear();
         mTerrainTextureClamp = false;
@@ -938,6 +1035,7 @@ namespace WiiGX
     {
         std::vector<u16, GXAlignedAllocator<u16> > pixels;
         GXTexObj object;
+        bool withAlpha;
     };
 
     // Returns NULL when the game never loaded a texture of that name.
@@ -945,6 +1043,7 @@ namespace WiiGX
     void Renderer::clearScene()
     {
         clearTerrainBuffer();
+        WiiParticles::clear();
         GX_DrawDone();
         for(std::map<std::string, CarModel>::iterator car = mCars.begin(); car != mCars.end(); ++car)
             for(int part = 0; part < 5; ++part)
@@ -953,6 +1052,11 @@ namespace WiiGX
         for(std::map<std::string, GXTexture*>::iterator t = mTextures.begin(); t != mTextures.end(); ++t)
             delete t->second;
         mTextures.clear();
+        mTextureBytes = 0;
+        mMipBytes = 0;
+        mFogEnabled = false;
+        mLights.clear();
+        mCarLightMask = GX_LIGHTNULL;
         mGameCameraValid = false;
         mPlayerValid = false;
     }
@@ -990,14 +1094,35 @@ namespace WiiGX
                 continue;
             }
             result = new GXTexture();
-            // Texels are stored in 4x4 blocks, so odd sizes are rounded up.
-            result->pixels.resize(static_cast<size_t>((w + 3u) & ~3u) * ((h + 3u) & ~3u));
-            buildTiledTextureRGB565(&result->pixels[0], w, h, tex->getRawData(), tex->getFormat());
-            DCFlushRange(&result->pixels[0], result->pixels.size() * sizeof(u16));
+            // GX can only repeat a texture or use smaller sizes of it when its sides are powers of two.
             const bool powerOfTwo = (w & (w - 1u)) == 0u && (h & (h - 1u)) == 0u;
+            unsigned int levels = 1;
+            size_t texels = mipLevelTexels(w, h);
+            if(powerOfTwo)
+                for(unsigned int lw = w, lh = h; lw > 1u || lh > 1u; ++levels)
+                {
+                    lw = lw > 1u ? lw / 2u : 1u;
+                    lh = lh > 1u ? lh / 2u : 1u;
+                    texels += mipLevelTexels(lw, lh);
+                }
+            result->withAlpha = powerOfTwo && hasAlpha(*tex.get());
+            const size_t perTexel = result->withAlpha ? 2u : 1u;
+            result->pixels.resize(texels * perTexel);
+            if(powerOfTwo)
+                buildMipChain(&result->pixels[0], w, h, levels, result->withAlpha, tex->getRawData(), tex->getFormat());
+            else
+                buildTiledTextureRGB565(&result->pixels[0], w, h, tex->getRawData(), tex->getFormat());
+            DCFlushRange(&result->pixels[0], result->pixels.size() * sizeof(u16));
+            mTextureBytes += static_cast<u32>(result->pixels.size() * sizeof(u16));
+            mMipBytes += static_cast<u32>((texels - mipLevelTexels(w, h)) * perTexel * sizeof(u16));
             const u8 wrap = (clamp || !powerOfTwo) ? GX_CLAMP : GX_REPEAT;
-            GX_InitTexObj(&result->object, &result->pixels[0], w, h, GX_TF_RGB565, wrap, wrap, GX_FALSE);
-            GX_InitTexObjLOD(&result->object, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
+            GX_InitTexObj(&result->object, &result->pixels[0], w, h, result->withAlpha ? GX_TF_RGBA8 : GX_TF_RGB565, wrap, wrap, levels > 1u ? GX_TRUE : GX_FALSE);
+            if(levels > 1u)
+                // The road is seen at a flat angle, where GX picks too small a size: the bias and
+                // two samples along the slope keep it sharp.
+                GX_InitTexObjLOD(&result->object, GX_LIN_MIP_LIN, GX_LINEAR, 0.0f, static_cast<f32>(levels - 1u), -0.5f, GX_FALSE, GX_TRUE, GX_ANISO_2);
+            else
+                GX_InitTexObjLOD(&result->object, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
             GX_InvalidateTexAll();
         }
         if(!result)
@@ -1028,6 +1153,27 @@ namespace WiiGX
         GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
     }
 
+    // Position, normal in 1/64ths and texture coordinate: the light on a car changes as it turns.
+    static const u32 kCarVertexBytes = 3u * sizeof(f32) + 3u + 2u * sizeof(f32);
+
+    static void setCarVertexFormat(u8 lightMask)
+    {
+        setStaticVertexFormat();
+        GX_SetVtxDesc(GX_VA_CLR0, GX_NONE);
+        GX_SetVtxDesc(GX_VA_NRM, GX_DIRECT);
+        GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_NRM, GX_NRM_XYZ, GX_S8, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT3, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+        GX_SetChanCtrl(GX_COLOR0, GX_ENABLE, GX_SRC_REG, GX_SRC_REG, lightMask, GX_DF_CLAMP, GX_AF_NONE);
+        GX_SetChanCtrl(GX_ALPHA0, GX_DISABLE, GX_SRC_REG, GX_SRC_REG, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+        // The PC version's ambient for cars is 0.5. GX stops light at 1 where the PC does not, so all of it
+        // is halved here and doubled again when the texture is applied.
+        const GXColor ambient = {64, 64, 64, 255};
+        const GXColor white = {255, 255, 255, 255};
+        GX_SetChanAmbColor(GX_COLOR0A0, ambient);
+        GX_SetChanMatColor(GX_COLOR0A0, white);
+    }
+
     static void bindTexture(GXTexObj* texture)
     {
         if(texture)
@@ -1043,18 +1189,53 @@ namespace WiiGX
         }
     }
 
+    static const float kNear = 1.0f;
+    static const float kFar = 20000.0f;
+
     static void loadPerspective(float fovy)
     {
         Mtx44 projection;
         const float aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
-        guPerspective(projection, fovy, aspect, 1.0f, 20000.0f);
+        guPerspective(projection, fovy, aspect, kNear, kFar);
         GX_LoadProjectionMtx(projection, GX_PERSPECTIVE);
+    }
+
+    void Renderer::setFog(float start, float stop, u8 r, u8 g, u8 b)
+    {
+        mFogEnabled = true;
+        mFogStart = start;
+        mFogStop = stop;
+        mFogColor.r = r;
+        mFogColor.g = g;
+        mFogColor.b = b;
+        mFogColor.a = 255;
+    }
+
+    void Renderer::applyFog()
+    {
+        // GX works out the distance from the depth buffer, so it needs the projection's near and far.
+        if(mFogEnabled)
+            GX_SetFog(GX_FOG_PERSP_LIN, mFogStart, mFogStop, kNear, kFar, mFogColor);
+    }
+
+    void Renderer::endScene()
+    {
+        if(mGameCameraValid)
+        {
+            // See-through parts of the track go over the cars behind them.
+            if(mTerrainListsBuilt)
+                drawTerrainLists(true);
+            loadPerspective(mGameFovy);
+            WiiParticles::draw(mGameView);
+        }
+        const GXColor none = {0, 0, 0, 0};
+        GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, kNear, kFar, none);
     }
 
     // Records count vertices, calling emit(i) for each, into a list the GPU can
     // replay without the CPU touching the vertices again.
     template <typename Emit>
-    static void* recordTriangles(u32 count, const Emit& emit, u32& listSize)
+    static void* recordTriangles(u32 count, const Emit& emit, u32& listSize, u8 format = GX_VTXFMT1, u32 vertexBytes = kStaticVertexBytes)
     {
         listSize = 0;
         count = (count / 3u) * 3u;
@@ -1065,7 +1246,7 @@ namespace WiiGX
 
         // 3 bytes of header per draw, room for state GX may flush into the
         // list, and rounding to whole 32 byte blocks.
-        const u32 capacity = (count * kStaticVertexBytes + draws * 3u + 1024u + 63u) & ~31u;
+        const u32 capacity = (count * vertexBytes + draws * 3u + 1024u + 63u) & ~31u;
         void* data = memalign(32, capacity);
         if(!data)
         {
@@ -1077,7 +1258,7 @@ namespace WiiGX
         for(u32 first = 0; first < count; first += maxPerDraw)
         {
             const u32 n = (count - first < maxPerDraw) ? (count - first) : maxPerDraw;
-            GX_Begin(GX_TRIANGLES, GX_VTXFMT1, static_cast<u16>(n));
+            GX_Begin(GX_TRIANGLES, format, static_cast<u16>(n));
             for(u32 i = 0; i < n; ++i)
                 emit(first + i);
             GX_End();
@@ -1163,13 +1344,18 @@ namespace WiiGX
 
             const float* positions = &mTerrainDirectVertices[0];
             const u32* indices = &mTerrainDirectIndices[batch.indexStart];
+            const GXColor* colours = static_cast<size_t>(batch.uvStart) + batch.indexCount <= mTerrainDirectColours.size() ?
+                &mTerrainDirectColours[batch.uvStart] : NULL;
             const float* uvs = hasUV ? &mTerrainDirectUVByIndex[batch.uvStart * 2u] : NULL;
             out.list.data = recordTriangles(batch.indexCount, [&](u32 i)
             {
                 const u32 v = indices[i] < vertexCount ? indices[i] : 0u;
                 const float* pos = positions + v * 3u;
                 GX_Position3f32(pos[0], pos[1], pos[2]);
-                GX_Color4u8(shade, shade, shade, 255);
+                if(colours && out.texture)
+                    GX_Color4u8(colours[i].r, colours[i].g, colours[i].b, 255);
+                else
+                    GX_Color4u8(shade, shade, shade, 255);
                 if(uvs)
                     GX_TexCoord2f32(uvs[i * 2u] * batch.textureScaleU, uvs[i * 2u + 1u] * batch.textureScaleV);
                 else
@@ -1183,6 +1369,8 @@ namespace WiiGX
         WiiDebugLog("[GXLIST] track: %u lists, %u vertices, %u bytes, %u without a texture, %u hidden\n",
             static_cast<unsigned int>(mTerrainLists.size()), static_cast<unsigned int>(indexCount),
             static_cast<unsigned int>(bytes), static_cast<unsigned int>(untextured), static_cast<unsigned int>(hidden));
+        WiiDebugLog("[GXTEX] track textures: %u KB, %u KB of it smaller sizes\n",
+            static_cast<unsigned int>(mTextureBytes / 1024u), static_cast<unsigned int>(mMipBytes / 1024u));
     }
 
     void Renderer::renderTerrainLists()
@@ -1190,13 +1378,27 @@ namespace WiiGX
         if(!mTerrainListsBuilt)
             buildTerrainLists();
 
+        drawTerrainLists(false);
+    }
+
+    void Renderer::drawTerrainLists(bool seeThrough)
+    {
         setStaticVertexFormat();
+        applyFog();
         loadPerspective(mGameFovy);
         GX_LoadPosMtxImm(mGameView, GX_PNMTX0);
         GX_SetCurrentMtx(GX_PNMTX0);
+        if(seeThrough)
+        {
+            GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+            GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+        }
         for(size_t i = 0; i < mTerrainLists.size(); ++i)
         {
-            bindTexture(mTerrainLists[i].texture ? &mTerrainLists[i].texture->object : NULL);
+            GXTexture* texture = mTerrainLists[i].texture;
+            if((texture && texture->withAlpha) != seeThrough)
+                continue;
+            bindTexture(texture ? &texture->object : NULL);
             GX_CallDispList(mTerrainLists[i].list.data, mTerrainLists[i].list.size);
         }
     }
@@ -1224,7 +1426,7 @@ namespace WiiGX
         }
 
         const size_t stride = vb->getVertexSize();
-        setStaticVertexFormat();
+        setCarVertexFormat(GX_LIGHTNULL);
         DisplayList& list = mCars[car].parts[part];
         if(list.data)
         {
@@ -1240,17 +1442,103 @@ namespace WiiGX
             posElement->baseVertexPointerToElement(base, &pos);
             if(normalElement) normalElement->baseVertexPointerToElement(base, &normal);
             if(uvElement) uvElement->baseVertexPointerToElement(base, &uv);
-            // Cheap fixed light from above so the shape reads.
-            float light = 0.8f + (normal && isFinite(normal[1]) ? 0.2f * normal[1] : 0.0f);
-            if(light < 0.5f) light = 0.5f;
-            if(light > 1.0f) light = 1.0f;
-            const u8 shade = static_cast<u8>(light * 255.0f);
+            s8 n[3] = {0, 64, 0};
+            for(int c = 0; c < 3 && normal; ++c)
+                n[c] = isFinite(normal[c]) ? static_cast<s8>(Ogre::Math::Clamp(normal[c], -1.0f, 1.0f) * 64.0f) : 0;
             GX_Position3f32(pos[0], pos[1], pos[2]);
-            GX_Color4u8(shade, shade, shade, 255);
+            GX_Normal3s8(n[0], n[1], n[2]);
             GX_TexCoord2f32(uv ? uv[0] : 0.0f, uv ? uv[1] : 0.0f);
-        }, list.size);
+        }, list.size, GX_VTXFMT3, kCarVertexBytes);
         vb->unlock();
         WiiDebugLog("[CARMESH] %s part %d: %u vertices\n", car.c_str(), part, static_cast<unsigned int>(vd->vertexCount));
+    }
+
+    void Renderer::addLight(const float position[3], const float rgb[3], float rangeIn, float rangeOut)
+    {
+        Light light;
+        memcpy(light.position, position, sizeof(light.position));
+        memcpy(light.rgb, rgb, sizeof(light.rgb));
+        light.rangeIn = rangeIn;
+        light.rangeOut = rangeOut;
+        mLights.push_back(light);
+    }
+
+    void Renderer::lightCar(const float position[3], bool isPlayer, bool fade)
+    {
+        const int kMax = 6;
+        const float kSun = 20000.0f;
+        const Light* chosen[kMax];
+        float distance[kMax];
+        int count = 0;
+        const int limit = isPlayer ? kMax : 1;
+        // Suns first, then lamps in reach, the nearest first.
+        for(size_t i = 0; i < mLights.size(); ++i)
+        {
+            const Light& light = mLights[i];
+            const bool sun = light.rangeOut >= kSun;
+            if(!sun && !isPlayer)
+                continue;
+            const float dx = light.position[0] - position[0];
+            const float dy = light.position[1] - position[1];
+            const float dz = light.position[2] - position[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if(!sun && d2 >= light.rangeOut * light.rangeOut)
+                continue;
+            const float d = sqrtf(d2);
+            int at = count;
+            while(at > 0)
+            {
+                const bool otherSun = chosen[at - 1]->rangeOut >= kSun;
+                if(sun ? otherSun : (otherSun || distance[at - 1] <= d))
+                    break;
+                --at;
+            }
+            if(at >= limit)
+                continue;
+            for(int j = (count < limit ? count : limit - 1); j > at; --j)
+            {
+                chosen[j] = chosen[j - 1];
+                distance[j] = distance[j - 1];
+            }
+            chosen[at] = &light;
+            distance[at] = d;
+            if(count < limit)
+                ++count;
+        }
+
+        mCarLightMask = GX_LIGHTNULL;
+        for(int i = 0; i < count; ++i)
+        {
+            const Light& light = *chosen[i];
+            float strength = 1.0f;
+            if(isPlayer)
+            {
+                strength = 0.6f;//the PC material's diffuse; the opponents' material has none
+                if(fade)
+                {
+                    const float part = distance[i] / light.rangeOut;
+                    float edge = 1.0f;
+                    if(light.rangeOut > light.rangeIn)
+                        edge = Ogre::Math::Clamp((light.rangeOut - distance[i]) / (light.rangeOut - light.rangeIn), 0.0f, 1.0f);
+                    strength *= edge * (part < 1.0f ? 1.0f - part * part : 0.0f);
+                }
+            }
+            GXColor colour;
+            colour.r = static_cast<u8>(Ogre::Math::Clamp(light.rgb[0] * strength, 0.0f, 2.0f) * 127.5f);
+            colour.g = static_cast<u8>(Ogre::Math::Clamp(light.rgb[1] * strength, 0.0f, 2.0f) * 127.5f);
+            colour.b = static_cast<u8>(Ogre::Math::Clamp(light.rgb[2] * strength, 0.0f, 2.0f) * 127.5f);
+            colour.a = 255;
+            guVector world = {light.position[0], light.position[1], light.position[2]};
+            guVector seen;
+            guVecMultiply(mGameView, &world, &seen);
+            GXLightObj object;
+            GX_InitLightPos(&object, seen.x, seen.y, seen.z);
+            GX_InitLightDir(&object, 0.0f, -1.0f, 0.0f);
+            GX_InitLightAttn(&object, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            GX_InitLightColor(&object, colour);
+            GX_LoadLightObj(&object, static_cast<u8>(GX_LIGHT0 << i));
+            mCarLightMask |= static_cast<u8>(GX_LIGHT0 << i);
+        }
     }
 
     void Renderer::renderCarPart(const std::string& car, int part, const float position[3], const float q[4])
@@ -1268,12 +1556,18 @@ namespace WiiGX
         makeTransform(model, Ogre::Quaternion(q[0], q[1], q[2], q[3]), Ogre::Vector3(position[0], position[1], position[2]));
         guMtxConcat(mGameView, model, modelView);
 
-        setStaticVertexFormat();
+        setCarVertexFormat(mCarLightMask);
         loadPerspective(mGameFovy);
         GX_LoadPosMtxImm(modelView, GX_PNMTX0);
+        GX_LoadNrmMtxImm(modelView, GX_PNMTX0);
         GX_SetCurrentMtx(GX_PNMTX0);
         GXTexture* skin = getTexture(carSkinName(car), true);
         bindTexture(skin ? &skin->object : NULL);
+        if(skin)
+        {
+            GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_TEXC, GX_CC_RASC, GX_CC_ZERO);
+            GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2, GX_TRUE, GX_TEVPREV);
+        }
         GX_CallDispList(list.data, list.size);
     }
 
@@ -1352,7 +1646,8 @@ namespace WiiGX
         return true;
     }
 
-    bool Renderer::uploadTerrainIndexedDataWithUV(const float* vertexPositions, u32 vertexCount, const u32* indices, u32 indexCount, const float* uvByIndexF32)
+    bool Renderer::uploadTerrainIndexedDataWithUV(const float* vertexPositions, u32 vertexCount, const u32* indices, u32 indexCount, const float* uvByIndexF32,
+        const GXColor* colourByIndex)
     {
         if(!uploadTerrainIndexedData(vertexPositions, vertexCount, indices, indexCount))
             return false;
@@ -1363,6 +1658,12 @@ namespace WiiGX
         const u32 floatCount = indexCount * 2u;
         const u32 uvStart = static_cast<u32>(mTerrainDirectUVByIndex.size() / 2u);
         mTerrainDirectUVByIndex.insert(mTerrainDirectUVByIndex.end(), uvByIndexF32, uvByIndexF32 + floatCount);
+        const GXColor white = {255, 255, 255, 255};
+        mTerrainDirectColours.resize(uvStart, white);
+        if(colourByIndex)
+            mTerrainDirectColours.insert(mTerrainDirectColours.end(), colourByIndex, colourByIndex + indexCount);
+        else
+            mTerrainDirectColours.resize(uvStart + indexCount, white);
         if(!mTerrainChunkBatches.empty())
             mTerrainChunkBatches.back().uvStart = uvStart;
         return true;

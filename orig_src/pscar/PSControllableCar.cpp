@@ -18,6 +18,7 @@
 
 #if defined(WII) || defined(__wii__)
 #include "../WiiDebugLog.h"
+#include "../../wii_stubs/OGRE/WiiParticles.h"
 #endif
 
 namespace
@@ -68,6 +69,7 @@ void PSControllableCar::initModel(  lua_State * pipeline,
 
 #if defined(WII) || defined(__wii__)
     mIsPossesCamera = isPossesCamera;
+    mRaisesDust = !isAI;//for opponents BaseRaceMode picks the nearest
     if(!mModelNode || !mPhysicsVehicle)
     {
         WiiDebugLog("[MODEL] PSControllableCar::initModel Wii bypass tail (no model/physics)\n");
@@ -207,8 +209,8 @@ void PSControllableCar::processFrameBeforePhysics(const StaticMeshProcesser& pro
     processSounds();
 
 #if defined(WII) || defined(__wii__)
-    if(!mWheelBackLParticle || !mWheelBackRParticle)
-        return;
+    raiseDust(isRaceStarted);
+    return;
 #endif
 
     Ogre::Vector3 carUpVector = mInitialVehicleSetup.mCarRot * Ogre::Vector3::UNIT_Y;
@@ -235,6 +237,39 @@ void PSControllableCar::processFrameBeforePhysics(const StaticMeshProcesser& pro
     }
 
 }
+
+#if defined(WII) || defined(__wii__)
+// The same rules as the PC code around it, with WiiParticles in place of OGRE's particle systems.
+void PSControllableCar::raiseDust(bool isRaceStarted) const
+{
+    if(!mRaisesDust || !isRaceStarted || !mPhysicsVehicle)
+        return;
+    // The PC version asks for the pedals, which only the player's car has, so its opponents never raise dust.
+    // Here they do while they are in gear and moving.
+    if(!mIsAI && !mAccelEnabled && !mBrakeEnabled)
+        return;
+    if(mPhysicsVehicle->getCarEngine().getCurrentGear() == 0 ||
+        (getAlignedVelocitySpeedometer() <= 10.0f && getWheelBackLVelocity() <= 10.0f))
+        return;
+
+    const Ogre::Quaternion& rot = mInitialVehicleSetup.mCarRot;
+    const Ogre::Real radius = mInitialVehicleSetup.mWheelRadius[0];
+    const Ogre::Real rate = mPhysicsVehicle->isNitro() ? 200.0f : 41.0f;
+    for(int q = 0; q < 2; ++q)//back right, back left
+    {
+        const bool touches = q == 0 ? mPhysicsVehicle->getWheelBackRCollision() : mPhysicsVehicle->getWheelBackLCollision();
+        const int surface = q == 0 ? mPhysicsVehicle->getWheelBackRTerrainIndex() : mPhysicsVehicle->getWheelBackLTerrainIndex();
+        if(!mWheelNodes[q] || !touches || surface < 0 || surface >= static_cast<int>(mParticles.size()) || !mParticles[surface].isVisible)
+            continue;
+        const Ogre::Real velocity = q == 0 ? mPhysicsVehicle->getWheelBackRVelocity() : mPhysicsVehicle->getWheelBackLVelocity();
+        Ogre::Vector3 position = mWheelNodes[q]->getPosition();
+        position.y -= radius / 1.5f;
+        position -= rot * (Ogre::Vector3::NEGATIVE_UNIT_Z * radius);
+        const Ogre::Vector3 direction = rot * Ogre::Vector3(0.0f, 1.0f, velocity < 0.0f ? -0.1f : 0.1f);
+        WiiParticles::emit(!mIsAI, surface, position, direction, rate);
+    }
+}
+#endif
 
 void PSControllableCar::processCamera(GameState& gameState)
 {

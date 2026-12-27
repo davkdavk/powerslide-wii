@@ -88,6 +88,11 @@ namespace WiiGX
         void setSceneShift(float shift) { mSceneShift = shift; }
         void useSceneViewport();
         void useFullViewport();
+        // Fog of the 3D scene, by distance from the camera, until clearScene().
+        void setFog(float start, float stop, u8 r, u8 g, u8 b);
+        // Call after the last car: draws the see-through parts of the track and the dust, then stops the fog, which the 2D
+        // display must not have.
+        void endScene();
         // Forgets the track, cars and textures of the last race.
         void clearScene();
         
@@ -121,6 +126,11 @@ namespace WiiGX
         void uploadCarPart(const std::string& car, int part, Ogre::Mesh* mesh);
         // Camera used for the track and the cars. Orientation is w, x, y, z.
         void setGameCamera(const float position[3], const float orientation[4], float fovyDegrees);
+        // The track's lamps. One with a range of 20000 is the sun or moon. Kept until clearScene().
+        void addLight(const float position[3], const float rgb[3], float rangeIn, float rangeOut);
+        // Sets the light for the car drawn next. As on the PC, the player's car gets the six nearest lamps and
+        // the others only the first sun; fade is false on the track where the PC does not weaken light by distance.
+        void lightCar(const float position[3], bool isPlayer, bool fade);
         // Part 0 is the body, 1..4 the wheels.
         void renderCarPart(const std::string& car, int part, const float position[3], const float orientation[4]);
         void setTerrainTextureName(const std::string& textureName);
@@ -129,7 +139,8 @@ namespace WiiGX
         void updateCameraFromInput();
         void setTerrainChunkColorF32(float r, float g, float b);
         bool uploadTerrainIndexedData(const float* vertexPositions, u32 vertexCount, const u32* indices, u32 indexCount);
-        bool uploadTerrainIndexedDataWithUV(const float* vertexPositions, u32 vertexCount, const u32* indices, u32 indexCount, const float* uvByIndexF32);
+        bool uploadTerrainIndexedDataWithUV(const float* vertexPositions, u32 vertexCount, const u32* indices, u32 indexCount, const float* uvByIndexF32,
+            const GXColor* colourByIndex = NULL);
         
         float getFPS() const { return mFPS; }
         float getDeltaTime() const { return mDeltaTime; }
@@ -207,6 +218,7 @@ namespace WiiGX
         std::vector<float> mTerrainDirectVertices;
         std::vector<u32> mTerrainDirectIndices;
         std::vector<float> mTerrainDirectUVByIndex;
+        std::vector<GXColor> mTerrainDirectColours;//one for each pair in mTerrainDirectUVByIndex
         std::vector<TerrainChunkBatch> mTerrainChunkBatches;
         std::string mTerrainTextureName;
         bool mTerrainTextureClamp;
@@ -232,12 +244,24 @@ namespace WiiGX
         void buildTerrainLists();
         void freeTerrainLists();
         void renderTerrainLists();
+        void drawTerrainLists(bool seeThrough);
+
+        void applyFog();
 
         float mSceneShift;
+        struct Light { float position[3]; float rgb[3]; float rangeIn, rangeOut; };
+        std::vector<Light> mLights;
+        u8 mCarLightMask;
+        bool mFogEnabled;
+        float mFogStart;
+        float mFogStop;
+        GXColor mFogColor;
         Mtx mGameView;
         float mGameFovy;
         bool mGameCameraValid;
         bool mTerrainListsBuilt;
+        u32 mTextureBytes;//all textures held for GX, and how much of that is their smaller sizes
+        u32 mMipBytes;
         std::vector<TerrainList> mTerrainLists;
         std::map<std::string, GXTexture*> mTextures;
         struct CarModel { DisplayList parts[5]; };

@@ -59,6 +59,10 @@ public:
 
     void processSounds();
 
+#if defined(WII) || defined(__wii__)
+    void setRaisesDust(bool raises){mRaisesDust = raises;}
+#endif
+
 protected:
 
     LinearController<float> mPitchValueLow;
@@ -95,6 +99,11 @@ private:
     static Ogre::NameGenerator nameGenMaterialsParticles;
 
     void adjustWheelsParticles(const Ogre::Quaternion& rot);
+
+#if defined(WII) || defined(__wii__)
+    bool mRaisesDust;
+    void raiseDust(bool isRaceStarted) const;
+#endif
 
 protected:
 

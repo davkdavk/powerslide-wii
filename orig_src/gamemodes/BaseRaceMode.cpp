@@ -24,6 +24,7 @@
 #include "../WiiDebugLog.h"
 #include "../WiiMemoryBudget.h"
 #include "../../wii_stubs/OGRE/WiiGXRenderer.h"
+#include "../../wii_stubs/OGRE/WiiParticles.h"
 #include "../../wii_stubs/WiiInput.h"
 #include <malloc.h>
 #endif
@@ -138,6 +139,12 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
         const Ogre::ColourValue sky = mModeContext.mGameState.getSTRPowerslide().getTrackSkyColor(mModeContext.mGameState.getTrackName());
         WiiGX::Renderer::getInstance().setClearColor(static_cast<u8>(Ogre::Math::Clamp(sky.r, 0.0f, 1.0f) * 255.0f),
             static_cast<u8>(Ogre::Math::Clamp(sky.g, 0.0f, 1.0f) * 255.0f), static_cast<u8>(Ogre::Math::Clamp(sky.b, 0.0f, 1.0f) * 255.0f), 255);
+        // The files say 1000000 for no fog.
+        const Ogre::Vector2 fog = mModeContext.mGameState.getSTRPowerslide().getFogStartEnd(mModeContext.mGameState.getTrackName());
+        if(fog.x < 1000000.0f && fog.y > fog.x)
+            WiiGX::Renderer::getInstance().setFog(fog.x, fog.y, static_cast<u8>(Ogre::Math::Clamp(sky.r, 0.0f, 1.0f) * 255.0f),
+                static_cast<u8>(Ogre::Math::Clamp(sky.g, 0.0f, 1.0f) * 255.0f), static_cast<u8>(Ogre::Math::Clamp(sky.b, 0.0f, 1.0f) * 255.0f));
+        WiiDebugLog("[FOG] %s start=%.0f stop=%.0f\n", mModeContext.mGameState.getTrackName().c_str(), fog.x, fog.y);
     }
 #endif
 #if defined(WII) || defined(__wii__)
@@ -649,6 +656,10 @@ void BaseRaceMode::initTerrain(LoaderListener* loaderListener)
 
 #if defined(WII) || defined(__wii__)
         WiiDebugLog("[RACE] particle tex loaded\n");
+#endif
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        WiiParticles::load(mModeContext.mGameState.getPFLoaderData().getFile("data/tracks/" +
+            mModeContext.mGameState.getSTRPowerslide().getBaseDir(mModeContext.mGameState.getTrackName()) + "/graphst", "partgraph.txt"), particle);
 #endif
 
         Ogre::MaterialManager& materialManager = Ogre::MaterialManager::getSingleton();
@@ -1335,6 +1346,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         const bool accel = !finished && ((sAutoDrive && autoThrottle) || controls.accelerate);
         const bool brake = finished || controls.brake;
         mModeContext.mGameState.getPlayerCar().setAcceleration(accel);
+        mModeContext.mGameState.getPlayerCar().setBrake(brake);
         playerPhysics->setThrottle(accel ? 1.0f : 0.0f);
         playerPhysics->setBrakes(brake ? 1.0f : 0.0f);
         static int sInputLog = 0;
@@ -1462,6 +1474,12 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
                 if(q < opponents)
                     car = &mModeContext.mGameState.getAICar(q);
+                if(const Ogre::SceneNode* body = car->getModelNode())
+                {
+                    const Ogre::Vector3 bp = body->_getDerivedPosition();
+                    const float carAt[3] = {bp.x, bp.y, bp.z};
+                    gx.lightCar(carAt, q == opponents, !mModeContext.mGameState.isSandblasterTrack());
+                }
                 for(int part = 0; part < 5; ++part)
                 {
                     const Ogre::SceneNode* node = part == 0 ? car->getModelNode() : car->getWheelNode(part - 1);
@@ -1489,6 +1507,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                         static_cast<unsigned int>(car->getLapUtils().getCurrentLap()), static_cast<float>(car->getLapUtils().getLapPosition()));
                 }
         }
+        gx.endScene();
         WiiFrontEnd::raceFrame(mModeContext.mGameState, static_cast<int>(mLapController.getTotalPosition(0)),
             static_cast<int>(mLapController.getTotalCars()), mStaticMeshProcesser);
         gx.endFrame();
@@ -1807,6 +1826,38 @@ void BaseRaceMode::timeStepAfter(Physics * physics)
 {
     if(!mModeContext.mGameState.isGamePaused())
     {
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        WiiParticles::step();
+
+        // Only the three nearest opponents throw up dust in the next step.
+        const size_t kDusty = 3;
+        const Ogre::SceneNode* playerNode = mModeContext.mGameState.getPlayerCar().getModelNode();
+        size_t nearest[kDusty];
+        Ogre::Real distance[kDusty];
+        size_t found = 0;
+        for(size_t q = 0; playerNode && q < mModeContext.mGameState.getAICountInRace(); ++q)
+        {
+            PSAICar& car = mModeContext.mGameState.getAICar(q);
+            car.setRaisesDust(false);
+            if(!car.getModelNode())
+                continue;
+            const Ogre::Real d = car.getModelNode()->getPosition().squaredDistance(playerNode->getPosition());
+            size_t at = found < kDusty ? found++ : kDusty;
+            for(; at > 0 && distance[at - 1] > d; --at)
+                if(at < kDusty)
+                {
+                    distance[at] = distance[at - 1];
+                    nearest[at] = nearest[at - 1];
+                }
+            if(at < kDusty)
+            {
+                distance[at] = d;
+                nearest[at] = q;
+            }
+        }
+        for(size_t q = 0; q < found; ++q)
+            mModeContext.mGameState.getAICar(nearest[q]).setRaisesDust(true);
+#endif
         mModeContext.mGameState.getPlayerCar().processSounds();
         processSounds();
     }
