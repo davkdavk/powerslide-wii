@@ -1154,7 +1154,14 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         gx.renderTerrainBuffer();
         gx.endFrame();
         gx.setFramePresentEnabled(false);
-        WiiDebugLog("[RACE] frameStarted: player physics is null, fallback terrain render presented\n");
+        // Do not log every frame: each WiiDebugLog() call opens, appends to and
+        // closes a file on the SD card.
+        static bool sFallbackLogged = false;
+        if(!sFallbackLogged)
+        {
+            sFallbackLogged = true;
+            WiiDebugLog("[RACE] frameStarted: player physics is null, fallback terrain render presented\n");
+        }
         return;
         #else
         if(sTrackOverlayUploaded)

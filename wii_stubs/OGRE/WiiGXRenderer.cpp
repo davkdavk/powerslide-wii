@@ -190,9 +190,23 @@ namespace Ogre
 
 namespace WiiGX
 {
+    // GX drops the low 5 bits of a texture's address, so texel data must start
+    // on a 32 byte boundary. malloc() only guarantees 8.
+    template <typename T>
+    struct GXAlignedAllocator
+    {
+        typedef T value_type;
+        GXAlignedAllocator() {}
+        template <typename U> GXAlignedAllocator(const GXAlignedAllocator<U>&) {}
+        T* allocate(size_t n) { return static_cast<T*>(memalign(32, (n * sizeof(T) + 31u) & ~static_cast<size_t>(31u))); }
+        void deallocate(T* p, size_t) { free(p); }
+        template <typename U> bool operator==(const GXAlignedAllocator<U>&) const { return true; }
+        template <typename U> bool operator!=(const GXAlignedAllocator<U>&) const { return false; }
+    };
+
     struct TerrainTextureCacheEntry
     {
-        std::vector<u16> pixels;
+        std::vector<u16, GXAlignedAllocator<u16> > pixels;
         unsigned int width;
         unsigned int height;
 
@@ -1350,7 +1364,6 @@ namespace WiiGX
 
     void Renderer::renderTerrainBuffer()
     {
-        OSReport("[TERRAIN] render vertCount=%d\n", static_cast<int>(mTerrainVertexCount));
         if(gWiiTerrainDiagStage >= 4)
             updateCameraFromInput();
 
