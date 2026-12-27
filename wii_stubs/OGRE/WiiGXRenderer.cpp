@@ -4,6 +4,7 @@
 
 #include "WiiGXRenderer.h"
 #include <strings.h>
+#include <ogc/lwp_watchdog.h>
 #include "Ogre.h"
 #include "../../orig_src/WiiDebugLog.h"
 #include <gccore.h>
@@ -339,7 +340,7 @@ namespace WiiGX
         memset(gxfifo, 0, 1024*256);
         GX_Init(gxfifo, 1024*256);
 
-        GXColor startupProbeRed = {255, 0, 0, 255};
+        GXColor startupProbeRed = {0, 0, 0, 255};
         GX_SetCopyClear(startupProbeRed, 0x00FFFFFF);
         GX_CopyDisp(sFrameBuffer, GX_TRUE);
         GX_Flush();
@@ -353,9 +354,9 @@ namespace WiiGX
         
         setupGX(rmode);
         
-        mClearColor[0] = 32;
-        mClearColor[1] = 32;
-        mClearColor[2] = 64;
+        mClearColor[0] = 0;
+        mClearColor[1] = 0;
+        mClearColor[2] = 0;
         
         mRotation = 0.0f;
         
@@ -448,6 +449,9 @@ namespace WiiGX
         {
             return;
         }
+        static u64 sFrameStart = 0, sWork = 0;
+        static u32 sFrames = 0;
+        const u64 cpuDone = gettime();
         GX_DrawDone();
         GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
         GX_SetColorUpdate(GX_TRUE);
@@ -457,6 +461,15 @@ namespace WiiGX
         VIDEO_SetNextFramebuffer(sFrameBuffer);
         VIDEO_Flush();
         VIDEO_WaitVSync();
+        if(sFrameStart)
+            sWork += cpuDone - sFrameStart;
+        sFrameStart = gettime();
+        if(++sFrames == 600)
+        {
+            WiiDebugLog("[TIME] CPU work per frame: %u us of 16667\n", static_cast<unsigned int>(ticks_to_microsecs(sWork) / sFrames));
+            sFrames = 0;
+            sWork = 0;
+        }
     }
 
     void Renderer::setFramePresentEnabled(bool enable)
@@ -482,21 +495,6 @@ namespace WiiGX
     {
         if(sScreenMode)
             GX_SetViewport(0, 0, sScreenMode->fbWidth, sScreenMode->efbHeight, 0, 1.0f);
-    }
-
-    void Renderer::clearScene()
-    {
-        clearTerrainBuffer();
-        GX_DrawDone();
-        for(std::map<std::string, CarModel>::iterator car = mCars.begin(); car != mCars.end(); ++car)
-            for(int part = 0; part < 5; ++part)
-                free(car->second.parts[part].data);
-        mCars.clear();
-        for(std::map<std::string, GXTexture*>::iterator t = mTextures.begin(); t != mTextures.end(); ++t)
-            delete t->second;
-        mTextures.clear();
-        mGameCameraValid = false;
-        mPlayerValid = false;
     }
 
     void Renderer::stopWithMessage(const std::string& message)
@@ -943,6 +941,22 @@ namespace WiiGX
     };
 
     // Returns NULL when the game never loaded a texture of that name.
+    // After the definition of GXTexture, or its texels would not be freed.
+    void Renderer::clearScene()
+    {
+        clearTerrainBuffer();
+        GX_DrawDone();
+        for(std::map<std::string, CarModel>::iterator car = mCars.begin(); car != mCars.end(); ++car)
+            for(int part = 0; part < 5; ++part)
+                free(car->second.parts[part].data);
+        mCars.clear();
+        for(std::map<std::string, GXTexture*>::iterator t = mTextures.begin(); t != mTextures.end(); ++t)
+            delete t->second;
+        mTextures.clear();
+        mGameCameraValid = false;
+        mPlayerValid = false;
+    }
+
     Renderer::GXTexture* Renderer::getTexture(const std::string& name, bool clamp)
     {
         const std::string key = name + (clamp ? "|clamp" : "|wrap");

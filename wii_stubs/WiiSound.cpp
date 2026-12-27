@@ -185,7 +185,7 @@ namespace WiiSound
         // The car's three samples cross-fade as the engine speed rises.
         for(int i = 0; i < 3; ++i)
         {
-            const float volume = at(sCurves[i].volume, player.rpm, i == 2 ? 1.0f : 0.0f) * 0.45f;
+            const float volume = at(sCurves[i].volume, player.rpm, i == 2 ? 1.0f : 0.0f) * 0.32f;
             const float pitch = at(sCurves[i].pitch, player.rpm, 1.0f);
             ASND_ChangePitchVoice(VoiceEngine + i, clampPitch(sEngineRate[i] * pitch));
             const int v = clampVolume(volume);
@@ -237,7 +237,7 @@ namespace WiiSound
                 sOtherOnVoice[voice] = car;
             }
             const Car& c = others[car];
-            const float volume = 0.35f * 25.0f / (25.0f + (c.distance > 10.0f ? c.distance - 10.0f : 0.0f));
+            const float volume = 0.28f * 25.0f / (25.0f + (c.distance > 10.0f ? c.distance - 10.0f : 0.0f));
             const float pitch = 0.6f + 0.6f * (c.rpm > 10000.0f ? 1.0f : c.rpm / 10000.0f);
             ASND_ChangePitchVoice(VoiceOther + voice, clampPitch(s->rate * pitch));
             ASND_ChangeVolumeVoice(VoiceOther + voice, clampVolume(volume * (c.pan > 0.0f ? 1.0f - c.pan * 0.8f : 1.0f)),
@@ -253,7 +253,7 @@ namespace WiiSound
         if(sSurface >= 0)
         {
             const Sample* s = get(sRaceSamples, surfaceFile(sSurface));
-            const int v = clampVolume(player.surfaceVolume * 0.6f);
+            const int v = clampVolume(player.surfaceVolume * 0.45f);
             if(s)
                 ASND_ChangePitchVoice(VoiceSurface, clampPitch(s->rate * player.surfacePitch));
             ASND_ChangeVolumeVoice(VoiceSurface, v, v);

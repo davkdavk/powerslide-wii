@@ -31,6 +31,13 @@ UIRace::UIRace(const ModeContext& modeContext) :
     mEngineRPMToRotation.addPoint(10000.0f, -70.0f);
 }
 
+// The Wii build draws its own display (WiiFrontEnd) and never creates these panels.
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    #define WII_NO_OVERLAYS return;
+#else
+    #define WII_NO_OVERLAYS
+#endif
+
 void UIRace::load(  CustomTrayManager* trayMgr, const GameState& gameState)
 {
 
@@ -997,6 +1004,7 @@ void UIRace::load(  CustomTrayManager* trayMgr, const GameState& gameState)
 
 void UIRace::setVisibleTachoNeedleAndPointer(bool isVisible)
 {
+    WII_NO_OVERLAYS
     mNeedle->setVisible(isVisible);
     if(mIsBreakInProgress)
         mPointerArrow->setVisible(isVisible);
@@ -1132,6 +1140,7 @@ void UIRace::initTachoNeedleAndPointer(Ogre::SceneManager * sceneManager, const 
 
 void UIRace::setPointerPosition(Ogre::Real steering, bool isBreaking)
 {
+    WII_NO_OVERLAYS
     Ogre::OverlayManager& om = Ogre::OverlayManager::getSingleton(); 
     Ogre::Real viewportWidth = om.getViewportWidth(); 
 
@@ -1155,6 +1164,7 @@ void UIRace::setPointerPosition(Ogre::Real steering, bool isBreaking)
 
 void UIRace::setVisibleFinishSign(bool isVisible, size_t finishPos)
 {
+    WII_NO_OVERLAYS
     if(isVisible)
     {
         switch(finishPos)
@@ -1180,6 +1190,7 @@ void UIRace::setVisibleFinishSign(bool isVisible, size_t finishPos)
 
 void UIRace::setVisibleCheat(bool isVisible, InputKeyMapping cheat)
 {
+    WII_NO_OVERLAYS
     if(isVisible)
     {
         if(cheat == InputKeyMapping::kmSticky) mPanelSticky->setMaterialName("Test/CheatSticky");
@@ -1337,6 +1348,7 @@ void UIRace::panelHit(Ogre::PanelOverlayElement* panel)
 
 void UIRace::showBeforeStart1()
 {
+    WII_NO_OVERLAYS
     mBeforeStartPanelReadyL->show();
     mBeforeStartPanelReadyC->show();
     mBeforeStartPanelReadyR->show();
@@ -1344,6 +1356,7 @@ void UIRace::showBeforeStart1()
 
 void UIRace::showBeforeStart2()
 {
+    WII_NO_OVERLAYS
     mBeforeStartPanelSetL->show();
     mBeforeStartPanelSetC->show();
     mBeforeStartPanelSetR->show();
@@ -1351,6 +1364,7 @@ void UIRace::showBeforeStart2()
 
 void UIRace::showBeforeStart3()
 {
+    WII_NO_OVERLAYS
     mBeforeStartPanelGoL->show();
     mBeforeStartPanelGoC->show();
     mBeforeStartPanelGoR->show();
@@ -1358,6 +1372,7 @@ void UIRace::showBeforeStart3()
 
 void UIRace::hideAllStart()
 {
+    WII_NO_OVERLAYS
     mBeforeStartPanelReadyL->hide();
     mBeforeStartPanelReadyC->hide();
     mBeforeStartPanelReadyR->hide();
@@ -1374,6 +1389,7 @@ void UIRace::hideAllStart()
 #if defined(__ANDROID__)
 void UIRace::hideAllHelpers()
 {
+    WII_NO_OVERLAYS
     //mArrowHelperLeft->hide();
     //mArrowHelperRight->hide();
     mArrowHelperBottom->hide();
@@ -1382,6 +1398,7 @@ void UIRace::hideAllHelpers()
 
 void UIRace::mousePressed(const Ogre::Vector2& pos)
 {
+    WII_NO_OVERLAYS
 #if defined(__ANDROID__)
     LOGI("UIRace[mousePressed]: Begin"); 
 
@@ -1405,6 +1422,7 @@ void UIRace::mousePressed(const Ogre::Vector2& pos)
 
 void UIRace::mouseReleased(const Ogre::Vector2& pos)
 {
+    WII_NO_OVERLAYS
 #if defined(__ANDROID__)
     LOGI("UIRace[mouseReleased]: Begin"); 
 
@@ -1418,6 +1436,7 @@ void UIRace::mouseMoved(const Ogre::Vector2& pos)
 
 void UIRace::setEngineRPM(Ogre::Real rpm)
 {
+    WII_NO_OVERLAYS
     Ogre::OverlayManager& om = Ogre::OverlayManager::getSingleton(); 
     Ogre::Real viewportWidth = om.getViewportWidth(); 
     Ogre::Real viewportHeight = om.getViewportHeight(); 
@@ -1474,6 +1493,7 @@ std::pair<Ogre::Real, Ogre::Real> UIRace::getTachoDigitOffset(unsigned char digi
 
 void UIRace::setCarSpeed(Ogre::Real speed)
 {
+    WII_NO_OVERLAYS
     speed = Ogre::Math::Abs(speed);
 
     if(!mModeContext.getGameState().isKMPh())
@@ -1617,6 +1637,7 @@ std::pair<Ogre::Real, Ogre::Real> UIRace::getDashDigitOffsetY(unsigned char digi
 
 void UIRace::setCurrentLap(unsigned short lap, unsigned short totallap)
 {
+    WII_NO_OVERLAYS
     if(lap < 1) lap = 1;
 
     if(mModeContext.getGameModeSwitcher()->getMode() != ModeRaceTimetrial)
@@ -1677,6 +1698,7 @@ void UIRace::setCurrentLap(unsigned short lap, unsigned short totallap)
 
 void UIRace::setCarGear(unsigned char gear)
 {
+    WII_NO_OVERLAYS
     if(gear == 255) gear = 'r';
     if(gear == 0) gear = 'n';
 
@@ -1687,6 +1709,7 @@ void UIRace::setCarGear(unsigned char gear)
 
 void UIRace::setCarPos(unsigned char pos, unsigned char totalcars)
 {
+    WII_NO_OVERLAYS
     if(mModeContext.getGameModeSwitcher()->getMode() != ModeRaceTimetrial)
     {
         mTachoTotalCarsDigit2->hide();
@@ -1742,6 +1765,7 @@ void UIRace::setCarPos(unsigned char pos, unsigned char totalcars)
 
 void UIRace::hideAIDashboardCars()
 {
+    WII_NO_OVERLAYS
     for(size_t q = 0; q < mDashboardCarsCount; ++q)
     {
         mDashboardCars[q]->hide();
@@ -1750,6 +1774,7 @@ void UIRace::hideAIDashboardCars()
 
 void UIRace::setPlayerDashBoardSkin(const GameState& gameState)
 {
+    WII_NO_OVERLAYS
     std::string iconName = gameState.getSTRPowerslide().getValue(gameState.getPlayerCar().getCharacterName() + " parameters", "icon", "car0_0s.bmp");
     std::string matName = "Test/" + iconName;
     if(matName != mPlayerDashboardCar->getMaterialName())
@@ -1758,6 +1783,7 @@ void UIRace::setPlayerDashBoardSkin(const GameState& gameState)
 
 void UIRace::setAIDashBoardSkin(const GameState& gameState, size_t aiDashIndex, const std::string& characterName)
 {
+    WII_NO_OVERLAYS
     std::string iconName = gameState.getSTRPowerslide().getValue(characterName + " parameters", "icon", "car0_0s.bmp");
     std::string matName = "Test/" + iconName;
 
@@ -1770,6 +1796,7 @@ void UIRace::setAIDashBoardSkin(const GameState& gameState, size_t aiDashIndex, 
 
 void UIRace::setDashCarPos(size_t aiDashIndex, size_t playerLap, Ogre::Real playerLapPos, size_t aiLap, Ogre::Real aiLapPos)
 {
+    WII_NO_OVERLAYS
     if(aiDashIndex < mDashboardCarsCount)
     {
         //if(playerLap == 0) playerLap = 1;
@@ -1810,6 +1837,7 @@ void UIRace::setDashCarPos(size_t aiDashIndex, size_t playerLap, Ogre::Real play
 
 void UIRace::setRaceTime(const std::string& time)
 {
+    WII_NO_OVERLAYS
     mDashLapTime6->hide();
 
     const unsigned char digit1 = time[7] - '0';
@@ -1883,6 +1911,7 @@ void UIRace::createRearViewMirrorPanelTexture(BaseRaceMode* baseRaceMode, Ogre::
 
 void UIRace::rearViewMirrorPanelTextureRemoveAllViewports()
 {
+    WII_NO_OVERLAYS
     mRearCamTexture->removeAllViewports();
 }
 
@@ -1921,6 +1950,7 @@ void UIRace::createRearViewMirrorPanel(CustomTrayManager* trayMgr, bool isPanelE
 
 void UIRace::setRearViewMirrorPanelMaterial(const Ogre::String& material)
 {
+    WII_NO_OVERLAYS
     if(mRearViewMirrorPanel)
     {
         mRearViewMirrorPanel->setMaterialName(material);
@@ -1930,6 +1960,7 @@ void UIRace::setRearViewMirrorPanelMaterial(const Ogre::String& material)
 
 void UIRace::setRearViewMirrorPanelShow(bool isShow)
 {
+    WII_NO_OVERLAYS
     if(mRearViewMirrorPanel && isShow)
     {
         mRearViewMirrorPanel->show();
@@ -1943,6 +1974,7 @@ void UIRace::setRearViewMirrorPanelShow(bool isShow)
 
 void UIRace::setShowPausedPanel(bool isShow)
 {
+    WII_NO_OVERLAYS
     if(isShow)
     {
         mPausedPanel->show();
@@ -1955,6 +1987,7 @@ void UIRace::setShowPausedPanel(bool isShow)
 
 void UIRace::setShowMiscText(bool isShow)
 {
+    WII_NO_OVERLAYS
     if(isShow)
     {
         mMiscText->show();
@@ -1967,12 +2000,14 @@ void UIRace::setShowMiscText(bool isShow)
 
 void UIRace::setMiscText(const std::string& text, const Ogre::ColourValue& col)
 {
+    WII_NO_OVERLAYS
     mMiscText->setColour(col);
     mMiscText->setCaption(text);
 }
 
 void UIRace::setShowMiscTextRight(bool isShow)
 {
+    WII_NO_OVERLAYS
     if(isShow)
     {
         mMiscTextRight->show();
@@ -1985,11 +2020,13 @@ void UIRace::setShowMiscTextRight(bool isShow)
 
 void UIRace::setMiscTextRight(const std::string& text)
 {
+    WII_NO_OVERLAYS
     mMiscTextRight->setCaption(text);
 }
 
 void UIRace::addMiscPanelText(const std::string& text, const Ogre::ColourValue& col)
 {
+    WII_NO_OVERLAYS
     if(mLoaded)
     {
         for(int q = mMiscTextArraySize - 1; q >0; --q)
@@ -2010,6 +2047,7 @@ void UIRace::addMiscPanelText(const std::string& text, const Ogre::ColourValue& 
 
 void UIRace::clearMiscPanelText()
 {
+    WII_NO_OVERLAYS
     for(int q = 0; q < mMiscTextArraySize; ++q)
     {
         mMiscTextArray[q]->hide();

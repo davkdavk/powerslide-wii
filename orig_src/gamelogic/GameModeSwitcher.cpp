@@ -17,6 +17,11 @@
 #include "../InputHandler.h"
 
 #include "../gamemodes/WiiFrontEnd.h"
+#include "../WiiDebugLog.h"
+#include <malloc.h>
+#if defined(LEAKCHECK)
+void leakReport();
+#endif
 
 GameModeSwitcher::GameModeSwitcher(const ModeContext& modeContext)
     : mContext(modeContext),
@@ -106,6 +111,7 @@ void GameModeSwitcher::startWiiRace()
     mPlayerMode = std::make_shared<SinglePlayerMode>(mContext);
     mPlayerMode->initData(this);
     mPlayerMode->initCamera();
+    WiiDebugLog("[HEAP] race loaded: %u KB in use\n", static_cast<unsigned int>(mallinfo().uordblks / 1024));
 }
 
 void GameModeSwitcher::wiiFrameEnded()
@@ -122,6 +128,10 @@ void GameModeSwitcher::wiiFrameEnded()
         board = FinishBoard::prepareFinishBoard(mContext);
     }
     clear();
+    WiiDebugLog("[HEAP] race cleared: %u KB in use\n", static_cast<unsigned int>(mallinfo().uordblks / 1024));
+#if defined(LEAKCHECK)
+    leakReport();
+#endif
     if(finished)
         action = WiiFrontEnd::results(mContext.getGameState(), board);
     if(action == WiiFrontEnd::BackToMenu)

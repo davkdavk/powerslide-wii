@@ -129,8 +129,15 @@ namespace WiiFrontEnd
 
         std::string carTitle(const GameState& gs, const std::string& driver)
         {
-            const std::string car = gs.getSTRPowerslide().getValue(driver + " parameters", "car", "feral max");
-            const std::vector<std::string> names = gs.getSTRPowerslide().getArrayValue(car + " parameters", "names");
+            std::string car = gs.getSTRPowerslide().getValue(driver + " parameters", "car", "feral max");
+            std::vector<std::string> names = gs.getSTRPowerslide().getArrayValue(car + " parameters", "names");
+            if(names.empty())
+            {
+                // "mustang2" is another body for the "mustang".
+                while(!car.empty() && isdigit(static_cast<unsigned char>(car[car.size() - 1])))
+                    car.resize(car.size() - 1);
+                names = gs.getSTRPowerslide().getArrayValue(car + " parameters", "names");
+            }
             return upper(names.empty() ? car : names[0]);
         }
 
@@ -715,8 +722,8 @@ namespace WiiFrontEnd
                     text(Big, 610, y - 1, 17, ">", kOrange, Center);
                 }
             }
-            text(Small, 330, 372, 13, "UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE", kDim);
-            text(Small, 330, 390, 13, "A OR 2: START", kDim);
+            text(Small, 330, 366, 12, "UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE", kDim);
+            text(Small, 330, 382, 12, "A OR 2: PICK", kDim);
             endScreen();
 
             if(picturesShown > 12)

@@ -327,7 +327,8 @@ namespace Ogre
         explicit FileDataStream(const String& path, bool writeable = false)
             : mWriteable(writeable)
         {
-            std::ios::openmode mode = writeable ? (std::ios::in | std::ios::out | std::ios::binary)
+            // Writing replaces the file, so a shorter one leaves no old text behind.
+            std::ios::openmode mode = writeable ? (std::ios::in | std::ios::out | std::ios::trunc | std::ios::binary)
                                                 : (std::ios::in | std::ios::binary);
             mStream.open(path.c_str(), mode);
             if (!mStream.is_open() && writeable) {
@@ -1524,13 +1525,16 @@ namespace Ogre
             IndexData* indexData = new IndexData();
             void setMaterialName(const String& name) { mMaterialName = name; }
             const String& getMaterialName() const { return mMaterialName; }
-            ~SubMesh() { delete indexData; }
+            ~SubMesh() { delete indexData; delete vertexData; }
         private:
             String mMaterialName;
         };
 
         Mesh() : Resource() {}
         explicit Mesh(const String& name) : Resource(name) {}
+        Mesh(const Mesh&) = delete;
+        Mesh& operator=(const Mesh&) = delete;
+        ~Mesh() { delete sharedVertexData; }
         MeshPtr clone(const String& newName, const String& group)
         {
             MeshPtr m(new Mesh(newName));
