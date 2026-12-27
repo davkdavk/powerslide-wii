@@ -5,13 +5,11 @@ Where this disagrees with ISSUES.md / PROGRESS.md, trust this file.
 
 ## Where things stand
 
-Works, checked in Dolphin 2603a: boot, no crash with or without game files, textured track and car drawn through
-one camera from GPU display lists (`tests/wii/render_test.cpp`, no game files needed).
+Works, checked in Dolphin 2603a with the real `data.pf` and `store.pf`: textured tracks, the player's car with
+the original physics and tuning, chase camera, three opponents driven by the original AI with their own cars and
+skins, lap counting. No bad memory accesses, about 47 MB of MEM2 free. Not yet run on a real Wii.
 
-Written but not yet checked with real game files: player car physics, the game's own chase camera, the car model
-and skin, analogue steering, start grid position, surface types.
-
-Still switched off: AI cars, particles, HUD, menus, sound, TGA/BMP images, start countdown.
+Still switched off: particles, HUD, menus, sound, TGA/BMP images, start countdown, race finish.
 
 ## Fixed on this branch
 
@@ -26,6 +24,9 @@ Still switched off: AI cars, particles, HUD, menus, sound, TGA/BMP images, start
 - Textures 32 byte aligned, as GX requires.
 - INI section and key names ignore case, like the real SimpleIni.
 - SD card writes on every physics step removed.
+- Text files (`terrain.txt` and others) were read as empty, so every surface had no forward grip and the car could
+  not pull away. `DataStream::readLine` and `getAsString` now work.
+- Collision-only surfaces (`defaulttexture`) are no longer drawn; they showed as solid white.
 - The start position comes from the `.phy` file; the racing line is only a fallback.
 
 ## Controls
@@ -36,16 +37,22 @@ Still switched off: AI cars, particles, HUD, menus, sound, TGA/BMP images, start
 | Wiimote + Nunchuk | stick | Z | C | + |
 | Wiimote sideways | D-pad | 2 | 1 | + |
 
-Minus cycles the debug views. An empty `autodrive.txt` on the SD card holds the accelerator down.
+Minus cycles the debug views. An empty `autodrive.txt` in the root of the SD card makes the car drive itself.
+
+## Running it
+
+`./play_dolphin.sh <folder with data.pf and store.pf>` prepares `wii_sd` and starts Dolphin. For a Wii, copy what is
+inside `wii_sd` to the SD card. `sd:/powerslide/player.str` picks the track, driver and number of opponents (3 to
+11). It can be a file saved by the PC game or plain text.
 
 ## Order of work
 
-1. **Run with real files** and fix what shows up: car settles on the road, steers the right way, skin is right.
-2. **AI cars.** Same path as the player; keep the original AI. Give each car its own display lists and skin.
-3. **HUD.** TGA/BMP decoding, one textured quad path for the overlay elements, then text.
-4. **Lighting and distance.** Use the baked vertex colours from the DE2, mipmaps, and fog.
-5. **Sound.** ASND behind the existing `SoundSource` interface, engine loop first.
-6. **Countdown, laps, finish, menus**, then memory and frame rate passes on hardware.
+1. **HUD and countdown.** TGA/BMP decoding, one textured quad path for the overlay elements, then text.
+2. **Race finish and menus**, so tracks and drivers can be picked with the controller.
+3. **Sound.** ASND behind the existing `SoundSource` interface, engine loop first.
+4. **Lighting and distance.** Baked vertex colours from the DE2, mipmaps, and fog.
+5. Particles, suspension arms that move with the wheels.
+6. Frame rate and memory passes on hardware.
 
 Leave out: multiplayer, LUT texture upscaling, shadows, rear view mirror, video, Lua (only supplies render
 settings; replace the reads with constants).

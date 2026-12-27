@@ -57,7 +57,7 @@ fi
 "$APPIMAGE" $BATCH_FLAG -e "$DOL_PATH" \
   -C "Dolphin.Core.WiiSDCard=True" \
   -C "Dolphin.Core.WiiSDCardEnableFolderSync=True" \
-  -C "Dolphin.Core.WiiSDCardSyncFolder=/home/davey/Documents/powerslide/wii_build" \
+  -C "Dolphin.General.WiiSDCardSyncFolder=/home/davey/Documents/powerslide/wii_build" \
   >"$RAW_LOG" 2>&1 &
 DPID=$!
 

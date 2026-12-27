@@ -773,7 +773,9 @@ void BaseRaceMode::initModel(LoaderListener* loaderListener)
             // A real grid slot sits on the road next to the racing line. Anything
             // further away means the .phy file was missing or unreadable.
             const float offX = surfaceX - t.x, offZ = surfaceZ - t.z;
-            if(offX * offX + offZ * offZ > 150.0f * 150.0f)
+            // The stunt, luge and Foxnhound maps are open, so there it says nothing.
+            const bool unread = t.x == 0.0f && t.y == 0.0f && t.z == 0.0f;
+            if(unread || (mModeContext.mGameState.isAITrack() && offX * offX + offZ * offZ > 150.0f * 150.0f))
             {
                 playerSetup->mTrackPosition.setTrans(Ogre::Vector3(surfaceX, surfaceY + 3.0f, surfaceZ));
                 playerSetup->mInitialImpulseLinear = Ogre::Vector3::ZERO;
