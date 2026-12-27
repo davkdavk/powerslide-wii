@@ -26,6 +26,7 @@
 #endif
 
 #include "PFLoader.h"
+#include "../../wii_stubs/WiiFiles.h"
 
 #include "../WiiMemoryBudget.h"
 
@@ -166,27 +167,18 @@ namespace
         WiiTraceLog("[WII_DATA] open '%s'\n", fullPath.c_str());
 #endif
 
-        // Straight from the card into place, in one read: stdio would copy the file
-        // through a small buffer of its own.
-        const int fd = ::open(fullPath.c_str(), O_RDONLY);
-        struct stat info;
-        if(fd < 0 || ::fstat(fd, &info) != 0)
+        size_t fileSize = 0;
+        if(!WiiFiles::find(mappedPath, fileSize))
         {
-#if defined(WII) || defined(__wii__)
             WiiDebugLog("[WII_DATA] missing '%s'\n", fullPath.c_str());
-#endif
-            if(fd >= 0)
-                ::close(fd);
             return Ogre::DataStreamPtr();
         }
-        const size_t fileSize = static_cast<size_t>(info.st_size);
 
         if(isTooBig(relativeDir, file, fileSize))
         {
 #if defined(WII) || defined(__wii__)
             WiiDebugLog("[WII_DATA] budget gate '%s' size=%u -> NullStub\n", fullPath.c_str(), static_cast<unsigned int>(fileSize));
 #endif
-            ::close(fd);
             return makeNullStubStream();
         }
 
@@ -199,20 +191,10 @@ namespace
 #if defined(WII) || defined(__wii__)
             WiiDebugLog("[WII_DATA] alloc failed '%s' size=%u\n", fullPath.c_str(), static_cast<unsigned int>(fileSize));
 #endif
-            ::close(fd);
             return Ogre::DataStreamPtr();
         }
 
-        size_t got = 0;
-        while(got < fileSize)
-        {
-            const ssize_t part = ::read(fd, static_cast<char*>(mem) + got, fileSize - got);
-            if(part <= 0)
-                break;
-            got += part;
-        }
-        ::close(fd);
-        if(got != fileSize)
+        if(!WiiFiles::read(mappedPath, mem, fileSize))
         {
             Wii_Free(mem);
             return Ogre::DataStreamPtr();
@@ -780,10 +762,9 @@ size_t PFLoader::getFileSize(const std::string& relativeDir, const std::string& 
 #if defined(WII) || defined(__wii__)
 #if defined(WII_NATIVE_ASSET_PIPELINE)
     // Ask for the size only. Everyone who calls this has the file open already.
-    const std::string fullPath = "sd:/powerslide/wii_data/" + mapTextureExtensionToTPL(normalizeInternalPath(relativeDir, file));
-    struct stat info;
-    if(::stat(fullPath.c_str(), &info) == 0 && !isTooBig(relativeDir, file, info.st_size))
-        ret = static_cast<size_t>(info.st_size);
+    size_t size = 0;
+    if(WiiFiles::find(mapTextureExtensionToTPL(normalizeInternalPath(relativeDir, file)), size) && !isTooBig(relativeDir, file, size))
+        ret = size;
     return ret;
 #endif
 #endif

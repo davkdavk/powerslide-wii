@@ -5,7 +5,7 @@ Where this disagrees with ISSUES.md / PROGRESS.md, trust this file.
 
 ## Where things stand
 
-Works in Dolphin with the real `data.pf`, `store.pf` and `gameshell.pf`, on all 12 tracks: menu (track, driver,
+Works in Dolphin reading `data.pf`, `store.pf` and `gameshell.pf` straight from the card, on all 12 tracks: menu (track, driver,
 level, opponents, laps, gears), loading screen, start lights, dashboard, up to 11 opponents driven by the original
 AI, lap counting, race finish and results, pause menu, engine, tyre, crash and menu sounds.
 
@@ -53,7 +53,7 @@ Minus cycles the debug views. An empty `autodrive.txt` in the root of the SD car
 
 ## Running it
 
-`./play_dolphin.sh <folder with data.pf, store.pf and gameshell.pf>` prepares `wii_sd` and starts Dolphin. For a Wii, copy what is
+`make dist` makes the zip for the SD card; `README.md` says how to install it. `./play_dolphin.sh <folder with data.pf, store.pf and gameshell.pf>` prepares `wii_sd` and starts Dolphin. For a Wii, copy what is
 inside `wii_sd` to the SD card. Menu choices are kept in
 `sd:/powerslide/wii_settings.txt`.
 

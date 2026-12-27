@@ -108,3 +108,14 @@ info:
 	@echo "Version: $(VERSION)"
 	@echo "DEVKITPPC: $(DEVKITPPC)"
 	@echo "LIBOGC: $(LIBOGC_INC)"
+
+# The files for the SD card, as a zip for a release. Holds no game data.
+dist: all
+	rm -rf $(BUILD)/dist $(BUILD)/powerslide-remake-wii.zip
+	mkdir -p $(BUILD)/dist/apps/powerslide/licenses
+	cp $(BUILD)/powerslide.dol $(BUILD)/dist/apps/powerslide/boot.dol
+	cp hbc/meta.xml hbc/icon.png LICENSE $(BUILD)/dist/apps/powerslide/
+	cp licenses/* $(BUILD)/dist/apps/powerslide/licenses/
+	cd $(BUILD)/dist && zip -qr ../powerslide-remake-wii.zip apps
+
+.PHONY: dist

@@ -144,55 +144,9 @@ int main() {
     const bool gcsdMountOk = fatMountSimple("sd", &__io_gcsda);
     WiiDebugLog("[FAT] fatMountSimple(sd,__io_gcsda) result=%d\n", gcsdMountOk ? 1 : 0);
 
-    struct stat sdStat;
-    WiiDebugLog("[FAT] stat sd:/data.pf=%d\n", stat("sd:/data.pf", &sdStat) == 0 ? 1 : 0);
-    WiiDebugLog("[FAT] stat sd:/powerslide/data.pf=%d\n", stat("sd:/powerslide/data.pf", &sdStat) == 0 ? 1 : 0);
-    WiiDebugLog("[FAT] stat sd:/powerslide/store.pf=%d\n", stat("sd:/powerslide/store.pf", &sdStat) == 0 ? 1 : 0);
-    WiiDebugLog("[FAT] stat sd:/powerslide/gameshell.pf=%d\n", stat("sd:/powerslide/gameshell.pf", &sdStat) == 0 ? 1 : 0);
-    WiiDebugLog("[FAT] stat sd:/apps/powerslide/data.pf=%d\n", stat("sd:/apps/powerslide/data.pf", &sdStat) == 0 ? 1 : 0);
-    WiiDebugLog("[FAT] stat sd:/apps/powerslide/store.pf=%d\n", stat("sd:/apps/powerslide/store.pf", &sdStat) == 0 ? 1 : 0);
-    WiiDebugLog("[FAT] stat sd:/apps/powerslide/gameshell.pf=%d\n", stat("sd:/apps/powerslide/gameshell.pf", &sdStat) == 0 ? 1 : 0);
-    WiiDebugLog("[FAT] stat sd:/apps/Powerslide/data.pf=%d\n", stat("sd:/apps/Powerslide/data.pf", &sdStat) == 0 ? 1 : 0);
-    WiiDebugLog("[FAT] stat sd:/apps/Powerslide/store.pf=%d\n", stat("sd:/apps/Powerslide/store.pf", &sdStat) == 0 ? 1 : 0);
-    WiiDebugLog("[FAT] stat sd:/apps/Powerslide/gameshell.pf=%d\n", stat("sd:/apps/Powerslide/gameshell.pf", &sdStat) == 0 ? 1 : 0);
-
-    FILE* sdProbe = fopen("sd:/data.pf", "rb");
-    WiiDebugLog("[FAT] direct test sd:/data.pf = %d\n", sdProbe ? 1 : 0);
-    if (sdProbe) {
-        fclose(sdProbe);
-    }
-
     printf("libfat: OK\n");
     
     mkdir(PF_DIR, 0777);
-    
-    printf("\nChecking required files in %s/:\n", PF_DIR);
-    
-    bool data_pf = fileExists(PF_DIR "/data.pf");
-    bool gameshell_pf = fileExists(PF_DIR "/gameshell.pf");
-    bool store_pf = fileExists(PF_DIR "/store.pf");
-    
-    printf("  data.pf:      %s\n", data_pf ? "FOUND" : "MISSING");
-    printf("  gameshell.pf: %s\n", gameshell_pf ? "FOUND" : "MISSING");
-    printf("  store.pf:    %s\n", store_pf ? "FOUND" : "MISSING");
-    
-    if (!data_pf || !gameshell_pf || !store_pf) {
-        printf("\nERROR: Required files missing!\n");
-    } else {
-        printf("\nLoading game files...\n");
-        unsigned int size = 0;
-        
-        void *data = loadFile("data.pf", &size);
-        if (data) freeFile(data);
-        
-        void *shell = loadFile("gameshell.pf", &size);
-        if (shell) freeFile(shell);
-        
-        void *store = loadFile("store.pf", &size);
-        if (store) freeFile(store);
-        
-        printf("\nGame files loaded!\n");
-    }
     
     printf("\nInitializing Wii GX Renderer...\n");
     printf("  - Gouraud shading (vertex-based)\n");

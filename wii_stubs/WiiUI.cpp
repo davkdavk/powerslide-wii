@@ -1,4 +1,5 @@
 #include "WiiUI.h"
+#include "WiiFiles.h"
 #include "WiiFontData.h"
 #include "OGRE/WiiGXRenderer.h"
 #include "../orig_src/WiiDebugLog.h"
@@ -30,16 +31,11 @@ namespace WiiUI
 
         bool readFile(const std::string& path, Bytes& out)
         {
-            FILE* f = fopen(path.c_str(), "rb");
-            if(!f)
+            size_t size = 0;
+            if(!WiiFiles::find(path, size) || size == 0)
                 return false;
-            fseek(f, 0, SEEK_END);
-            const long size = ftell(f);
-            fseek(f, 0, SEEK_SET);
-            out.resize(size > 0 ? size : 0);
-            const bool ok = size > 0 && fread(&out[0], 1, size, f) == static_cast<size_t>(size);
-            fclose(f);
-            return ok;
+            out.resize(size);
+            return WiiFiles::read(path, &out[0], size);
         }
 
         bool sizeOk(u32 w, u32 h) { return w > 0 && h > 0 && w <= 1024 && h <= 1024; }
@@ -273,7 +269,7 @@ namespace WiiUI
         Bytes file, rgba;
         int w = 0, h = 0;
         bool alpha = false, ok = false;
-        if(readFile("sd:/powerslide/wii_data/data/" + path, file))
+        if(readFile("data/" + path, file))
         {
             const std::string ext = path.size() > 4 ? path.substr(path.size() - 4) : "";
             ok = strcasecmp(ext.c_str(), ".tex") == 0 ? decodeTex(file, w, h, rgba, alpha)

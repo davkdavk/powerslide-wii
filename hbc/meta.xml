@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>Powerslide Remake Wii</name>
+  <coder>davkdavk, dm999 (Powerslide Remake)</coder>
+  <version>0.6</version>
+  <release_date>20261227</release_date>
+  <short_description>Post-apocalyptic racing. Needs the PC game's files</short_description>
+  <long_description>An unofficial Wii port of dm999's Powerslide Remake, an open source remake of the 1998 racing game by Ratbag.
+
+YOU NEED THE PC GAME. No game files are included. Copy these three files from your copy of Powerslide into the folder "powerslide" on the SD card:
+  data.pf
+  store.pf
+  gameshell.pf
+
+12 tracks, up to 11 opponents with the original's neural network AI, championship, time trial with a ghost.
+
+CONTROLS (steer, accelerate, brake, pause)
+Remote and Nunchuk: stick, Z, C, +
+Remote held sideways: D-pad, 2, 1, +
+Classic Controller: left stick, A, B, +
+GameCube pad: left stick, A, B, Start
+
+Source code: https://github.com/davkdavk/powerslide-wii
+Not connected with or endorsed by the owners of Powerslide.</long_description>
+</app>

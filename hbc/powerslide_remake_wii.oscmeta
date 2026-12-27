@@ -1,0 +1,28 @@
+{
+    "information": {
+        "name": "Powerslide Remake Wii",
+        "author": "davkdavk",
+        "authors": [
+            "dm999"
+        ],
+        "category": "games",
+        "supported_platforms": [
+            "wii"
+        ],
+        "peripherals": [
+            "Wii Remote",
+            "Nunchuk",
+            "Classic Controller",
+            "GameCube Controller",
+            "SDHC"
+        ],
+        "version": "auto"
+    },
+    "source": {
+        "type": "github_release",
+        "format": "zip",
+        "repository": "davkdavk/powerslide-wii",
+        "file": "powerslide-remake-wii.zip"
+    },
+    "treatments": []
+}

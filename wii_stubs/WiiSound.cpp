@@ -1,6 +1,8 @@
 #include "WiiSound.h"
+#include "WiiFiles.h"
 #include "../orig_src/WiiDebugLog.h"
 
+#include <algorithm>
 #include <asndlib.h>
 #include <gccore.h>
 #include <malloc.h>
@@ -38,10 +40,17 @@ namespace WiiSound
             if(found != cache.end())
                 return found->second.data ? &found->second : NULL;
             Sample s = {NULL, 0, 0};
-            FILE* f = fopen(("sd:/powerslide/wii_data/data/" + path).c_str(), "rb");
-            u8 head[80];
-            if(f && fread(head, 1, sizeof(head), f) == sizeof(head) && memcmp(head, "IMPS", 4) == 0)
+            std::vector<u8> file;
+            size_t fileSize = 0;
+            if(WiiFiles::find("data/" + path, fileSize) && fileSize > 80 && fileSize < 4u * 1024 * 1024)
             {
+                file.resize(fileSize);
+                if(!WiiFiles::read("data/" + path, &file[0], fileSize))
+                    file.clear();
+            }
+            if(!file.empty() && memcmp(&file[0], "IMPS", 4) == 0)
+            {
+                const u8* head = &file[0];
                 const u32 length = head[48] | (head[49] << 8) | (head[50] << 16) | (head[51] << 24);
                 const int rate = head[60] | (head[61] << 8) | (head[62] << 16);
                 if(length >= 64 && length < 4u * 1024 * 1024)
@@ -53,13 +62,12 @@ namespace WiiSound
                     s.data = memalign(32, s.size);
                     if(s.data)
                     {
-                        s.size = fread(s.data, 1, s.size, f) & ~31u;
+                        s.size = std::min<u32>(s.size, (fileSize - 80) & ~31u);
+                        memcpy(s.data, head + 80, s.size);
                         DCFlushRange(s.data, s.size);
                     }
                 }
             }
-            if(f)
-                fclose(f);
             if(!s.data)
                 WiiDebugLog("[SOUND] cannot load '%s'\n", path.c_str());
             cache[path] = s;

@@ -1,6 +1,7 @@
 #if defined(WII_NATIVE_ASSET_PIPELINE)
 
 #include "WiiFrontEnd.h"
+#include "../../wii_stubs/WiiFiles.h"
 
 #include <algorithm>
 #include <math.h>
@@ -193,10 +194,9 @@ namespace WiiFrontEnd
             id = id.substr(0, id.find('.'));
             if(!id.empty() && id[id.size() - 1] == 's')
                 id.resize(id.size() - 1);
-            const std::string base = "sd:/powerslide/wii_data/data/gameshell/";
             const std::string person = "char" + id.substr(std::min<size_t>(3, id.size())) + ".bmp";
-            struct stat info;
-            if(stat((base + person).c_str(), &info) == 0)
+            size_t size = 0;
+            if(WiiFiles::find("data/gameshell/" + person, size))
                 return load("gameshell/" + person);
             return load("gameshell/" + id + ".bmp");
         }
@@ -842,26 +842,52 @@ namespace WiiFrontEnd
         }
     }
 
+    // Only what is inside the program: the pictures of the menus are among the missing files.
+    static void stopScreen(const std::string& title, const std::vector<std::string>& lines)
+    {
+        WiiDebugLog("[STOP] %s\n", title.c_str());
+        WiiGX::Renderer::getInstance().setClearColor(20, 10, 4, 255);
+        for(;;)
+        {
+            const WiiInput::Controls in = readControls();
+            if(in.pause || in.accept)
+                exit(0);
+            beginScreen();
+            rect(0, 0, 640, 96, 0x7A2C00FF);
+            text(Big, 48, 40, 32, "POWERSLIDE", kWhite);
+            text(Big, 48, 128, 22, title, kOrange);
+            for(size_t i = 0; i < lines.size(); ++i)
+                text(Small, 48, 178 + i * 26.0f, 15, lines[i], kWhite);
+            text(Small, 48, 420, 13, "PRESS A, 2 OR HOME TO QUIT", kDim);
+            endScreen();
+        }
+    }
+
     void checkFiles(const GameState& gs)
     {
-        const std::string root = "sd:/powerslide/wii_data/";
-        struct stat info;
-        if(stat((root + "powerslide.str").c_str(), &info) != 0)
-            WiiGX::Renderer::getInstance().stopWithMessage(
-                "  Game data not found on the SD card.\n\n"
-                "  Looked for:\n    " + root + "powerslide.str\n\n"
-                "  In Dolphin: Config > Wii, tick Insert SD Card,\n"
-                "  choose the wii_sd folder as SD Sync Folder,\n"
-                "  then press Pack.\n");
+        std::vector<std::string> lines;
+        const std::string missing = WiiFiles::missing();
+        if(!missing.empty())
+        {
+            lines.push_back("This needs the files of the PC game Powerslide.");
+            lines.push_back("Copy these three into a folder named powerslide on the SD card:");
+            lines.push_back("");
+            lines.push_back("    data.pf");
+            lines.push_back("    store.pf");
+            lines.push_back("    gameshell.pf");
+            stopScreen(upper(missing) + " NOT FOUND", lines);
+        }
         const std::string track = gs.getTrackName();
-        const std::string file = root + "data/tracks/" + gs.getSTRPowerslide().getBaseDir(track) + "/" +
+        const std::string file = "data/tracks/" + gs.getSTRPowerslide().getBaseDir(track) + "/" +
             gs.getSTRPowerslide().getValue(track + " parameters", "de2 filename", "?");
-        if(stat(file.c_str(), &info) != 0)
-            WiiGX::Renderer::getInstance().stopWithMessage(
-                "  Track files not found: " + track + "\n\n"
-                "  Looked for:\n    " + file + "\n\n"
-                "  Copy all of the game data to the card.\n"
-                "  In Dolphin, press Pack again afterwards.\n");
+        size_t size = 0;
+        if(!WiiFiles::find(file, size))
+        {
+            lines.push_back("The game files on the SD card are not complete.");
+            lines.push_back("Copy them again. Looked for:");
+            lines.push_back(file);
+            stopScreen("TRACK FILES NOT FOUND", lines);
+        }
     }
 
     void saveProgress(GameState& gs)

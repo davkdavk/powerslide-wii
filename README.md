@@ -1,66 +1,64 @@
-# Wii Build - Powerslide Remake Stub
+# Powerslide Remake Wii
 
-## Requirements
+An unofficial Nintendo Wii port of [Powerslide Remake](https://github.com/dm999/powerslideremake) by dm999, an open
+source remake of *Powerslide* (Ratbag, 1998). It runs as homebrew on a Wii and in the Dolphin emulator.
 
-1. **devkitPro** with devkitPPC installed
-   - Download from: https://devkitpro.org/
-   - Install devkitPPC and libogc
+- All 12 tracks, up to 11 opponents with the original's neural network AI and physics
+- Single race, championship with unlocks, time trial with a ghost, best laps
+- The track's own lighting and fog, car shadows, dust, moving suspension, sound
 
-2. **fat** library (included with devkitPro)
+**You need the PC game.** No game files are included here or in the releases.
+
+## Playing on a Wii
+
+1. Unzip the release onto the SD card. It adds `apps/powerslide`.
+2. Copy `data.pf`, `store.pf` and `gameshell.pf` from your copy of Powerslide into a folder named `powerslide` on the
+   SD card.
+3. Start it from the Homebrew Channel.
+
+```
+sd:/apps/powerslide/boot.dol
+sd:/powerslide/data.pf
+sd:/powerslide/store.pf
+sd:/powerslide/gameshell.pf
+```
+
+Settings, championship progress, ghosts and `debug.log` are kept in `sd:/powerslide`.
+
+## Playing in Dolphin
+
+Put the same files in a folder on the computer. In Config > Wii, tick *Insert SD Card*, set that folder as the *SD Sync
+Folder* and convert it to an SD card file. Then open `boot.dol`.
+
+## Controls
+
+| | Steer | Accelerate | Brake | Pause |
+|---|---|---|---|---|
+| Wii Remote + Nunchuk | stick | Z | C | + or Home |
+| Wii Remote sideways | D-pad | 2 | 1 | + or Home |
+| Classic Controller | left stick | A | B | + |
+| GameCube pad | left stick | A | B | Start |
+
+Menus: the stick or D-pad moves, A or 2 picks, B or 1 goes back.
 
 ## Building
 
-```bash
-cd wii
+Install [devkitPro](https://devkitpro.org) with devkitPPC, libogc and libfat, then:
+
+```
 make
 ```
 
-This will create:
-- `wii_build/powerslide.elf` - ELF binary
-- `wii_build/powerslide.dol` - DOL executable
+The program is `wii_build/powerslide.dol`. `ROADMAP.md` lists what works, what is planned and the test switches.
 
-## Running
+`wii_baker.py` can unpack the `.pf` files into `powerslide/wii_data` for looking at or changing single files. If that
+folder is there, the game uses it in place of the `.pf` files.
 
-Copy `powerslide.dol` to your SD card:
-```
-/apps/powerslide/boot.dol
-```
+## Credits and licences
 
-Or use a USB loader / Homebrew Channel.
+- Powerslide Remake: Dmitry Polubotko (dm999), MIT licence, see `LICENSE`
+- Wii port: davkdavk, with Claude
+- Fonts: Anton and Barlow Condensed, SIL Open Font License, see `licenses/`
+- Uses SimpleIni, libogc, libfat, wiiuse and ASND
 
-## What This Does
-
-This stub version:
-- Initializes Wii video mode
-- Initializes libfat for SD card access
-- Displays a test pattern showing stub status
-- Boots without crashing
-
-## Stub Status
-
-| Component | Status |
-|-----------|--------|
-| OGRE | STUBBED |
-| SFML | STUBBED |
-| OpenAL | STUBBED |
-| OIS | STUBBED |
-| libfat | WORKING |
-
-## Files Created
-
-- `wii/Makefile` - Main build file
-- `wii_stubs/` - Stub headers and linker script
-  - `OGRE/Ogre.h` - OGRE stub
-  - `SFML/Audio.hpp` - SFML Audio stub
-  - `OIS/OISInputManager.h` - OIS stub
-  - `AL/al.h` - OpenAL stub
-  - `stubs.cpp` - Wii entry point
-  - `wii.ld` - Linker script
-
-## Next Steps
-
-To continue development:
-1. Replace stub functions with actual Wii implementations
-2. Add Wii controller support using libogc
-3. Implement graphics using Wii GX or a Wii-specific renderer
-4. Add audio using Wii AX (Wii Sound System)
+Powerslide belongs to its owners. This project is not connected with or endorsed by them.
