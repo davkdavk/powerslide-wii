@@ -5,11 +5,14 @@ Where this disagrees with ISSUES.md / PROGRESS.md, trust this file.
 
 ## Where things stand
 
-Works, checked in Dolphin 2603a with the real `data.pf` and `store.pf`: textured tracks, the player's car with
-the original physics and tuning, chase camera, three opponents driven by the original AI with their own cars and
-skins, lap counting. No bad memory accesses, about 47 MB of MEM2 free. Not yet run on a real Wii.
+Works in Dolphin with the real `data.pf`, `store.pf` and `gameshell.pf`, on all 12 tracks: menu (track, driver,
+level, opponents, laps, gears), loading screen, start lights, dashboard, up to 11 opponents driven by the original
+AI, lap counting, race finish and results, pause menu, engine, tyre, crash and menu sounds.
 
-Still switched off: particles, HUD, menus, sound, TGA/BMP images, start countdown, race finish.
+The first racing build, before the menus and sound, ran on a real Wii at a solid frame rate with a few dips on the
+dam track. Later builds have only been run in Dolphin.
+
+Being worked on: fog, lighting, dust and mipmaps; championship, time trial and unlocks; speed.
 
 ## Fixed on this branch
 
@@ -27,6 +30,9 @@ Still switched off: particles, HUD, menus, sound, TGA/BMP images, start countdow
 - Text files (`terrain.txt` and others) were read as empty, so every surface had no forward grip and the car could
   not pull away. `DataStream::readLine` and `getAsString` now work.
 - Collision-only surfaces (`defaulttexture`) are no longer drawn; they showed as solid white.
+- Memory kept after every race (about 4.5 MB) is released.
+- Short button taps were lost; presses are now worked out from the held buttons.
+- Crash when a race finished.
 - The start position comes from the `.phy` file; the racing line is only a fallback.
 
 ## Controls
@@ -36,25 +42,26 @@ Still switched off: particles, HUD, menus, sound, TGA/BMP images, start countdow
 | Classic Controller | left stick | A | B | + |
 | Wiimote + Nunchuk | stick | Z | C | + |
 | Wiimote sideways | D-pad | 2 | 1 | + |
+| GameCube pad | left stick | A | B | Start |
+
+In menus the stick or D-pad moves and A or 2 picks.
 
 Minus cycles the debug views. An empty `autodrive.txt` in the root of the SD card makes the car drive itself.
 
 ## Running it
 
-`./play_dolphin.sh <folder with data.pf and store.pf>` prepares `wii_sd` and starts Dolphin. For a Wii, copy what is
-inside `wii_sd` to the SD card. `sd:/powerslide/player.str` picks the track, driver and number of opponents (3 to
-11). It can be a file saved by the PC game or plain text.
+`./play_dolphin.sh <folder with data.pf, store.pf and gameshell.pf>` prepares `wii_sd` and starts Dolphin. For a Wii, copy what is
+inside `wii_sd` to the SD card. Menu choices are kept in
+`sd:/powerslide/wii_settings.txt`.
 
 ## Order of work
 
-1. **HUD and countdown.** TGA/BMP decoding, one textured quad path for the overlay elements, then text.
-2. **Race finish and menus**, so tracks and drivers can be picked with the controller.
-3. **Sound.** ASND behind the existing `SoundSource` interface, engine loop first.
-4. **Lighting and distance.** Baked vertex colours from the DE2, mipmaps, and fog.
-5. Particles, suspension arms that move with the wheels.
-6. Frame rate and memory passes on hardware.
+1. Effects: fog, lighting, mipmaps, dust, skid marks, car shadows.
+2. Championship, time trial and unlocks.
+3. Speed, starting with the dam track on a real Wii.
+4. Suspension arms that move with the wheels.
 
-Leave out: multiplayer, LUT texture upscaling, shadows, rear view mirror, video, Lua (only supplies render
+Leave out: multiplayer, LUT texture upscaling, rear view mirror, video, Lua (only supplies render
 settings; replace the reads with constants).
 
 ## Housekeeping

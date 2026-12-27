@@ -779,12 +779,32 @@ namespace WiiFrontEnd
 
         enum MainRow { MainSingle, MainChampionship, MainTrial, MainRecords, MainQuit, MainCount };
 
+        // The original's icons in the black squares, at its positions. Each picture holds four 83 line
+        // states: normal, pointed at, chosen, not available. The first shows the mode, as in the original.
+        enum Icon { IconMode, IconTrack, IconDriver, IconOptions, IconRace, IconExit, IconCount };
+        void iconBar(const char* mode, Icon lit, unsigned int greyed)
+        {
+            static const struct { const char* file; float x, w; } kIcons[IconCount] = {
+                {NULL, 1, 108}, {"track", 116, 94}, {"truck", 212, 106}, {"option", 335, 74}, {"race", 435, 81}, {"exit", 542, 66}};
+            for(int i = 0; i < IconCount; ++i)
+            {
+                const int state = i == lit ? 2 : (greyed & (1u << i)) ? 3 : 0;
+                part(load(std::string("gameshell/") + (i == IconMode ? mode : kIcons[i].file) + ".bmp", BlackKey),
+                    kIcons[i].x, 392, kIcons[i].w, 83, 0, state * 0.25f, 1, (state + 1) * 0.25f);
+            }
+        }
+
+        void hint(const std::string& value)
+        {
+            rect(0, 370, 640, 20, kDark);
+            text(Small, 320, 374, 12, value, kDim, Center);
+        }
+
         MainRow mainScreen()
         {
             static int row = 0;
             const char* const names[MainCount] = {"SINGLE RACE", "CHAMPIONSHIP", "TIME TRIAL", "BEST LAPS", "QUIT"};
-            // Each picture holds the symbol four times: two plain ones, lit, and greyed out.
-            const char* const symbols[MainCount] = {"single", "champ", "time", "race", "exit"};
+            const char* const symbols[MainCount] = {"single", "champ", "time", "single", "single"};
             for(;;)
             {
                 const WiiInput::Controls in = readControls();
@@ -800,19 +820,17 @@ namespace WiiFrontEnd
                 }
                 beginScreen();
                 background();
-                text(Big, 320, 40, 40, "POWERSLIDE", kWhite, Center);
+                text(Big, 320, 38, 40, "POWERSLIDE", kWhite, Center);
                 for(int i = 0; i < MainCount; ++i)
                 {
-                    const float y = 112 + i * 62.0f;
-                    const bool here = i == row;
-                    rect(140, y, 360, 54, here ? kButton : kDark);
-                    const Image* symbol = load(std::string("gameshell/") + symbols[i] + ".bmp", Mask);
-                    const float w = height(symbol) ? width(symbol) * 200.0f / height(symbol) : 0.0f;
-                    part(symbol, 180 - w / 2, y + 2, w, 50, 0, here ? 0.5f : 0.0f, 1, here ? 0.75f : 0.25f);
-                    text(Big, 230, y + 17, 22, names[i], here ? kWhite : kDim);
+                    const float y = 108 + i * 50.0f;
+                    rect(150, y, 340, 43, i == row ? kButton : kDark);
+                    text(Big, 320, y + 11, 21, names[i], i == row ? kWhite : kDim, Center);
                 }
-                rect(0, 426, 640, 28, kDark);
-                text(Small, 320, 433, 14, "UP/DOWN: CHOOSE    A OR 2: PICK", kDim, Center);
+                hint("UP/DOWN: CHOOSE    A OR 2: PICK");
+                // The best laps are among the options in the original.
+                iconBar(symbols[row], row == MainRecords ? IconOptions : row == MainQuit ? IconExit : IconMode,
+                    (1u << IconTrack) | (1u << IconDriver) | (1u << IconRace));
                 endScreen();
             }
             freeImages();
@@ -869,7 +887,7 @@ namespace WiiFrontEnd
 
     namespace
     {
-        enum Row { RowContinue, RowTrack, RowLevel, RowDriver, RowOpponents, RowLaps, RowGears, RowUnits, RowStart };
+        enum Row { RowContinue, RowTrack, RowLevel, RowDriver, RowOpponents, RowLaps, RowGears, RowUnits, RowStart, RowExit };
 
         // The race setup. The three modes share it, each with its own rows. False to go back.
         bool setup(GameState& gs, GameMode mode, const std::vector<std::string>& drivers)
@@ -893,9 +911,11 @@ namespace WiiFrontEnd
                 rows.push_back(RowLaps);
             rows.push_back(RowGears);
             rows.push_back(RowUnits);
+            const int startRow = static_cast<int>(rows.size());
             rows.push_back(RowStart);
-            const int last = static_cast<int>(rows.size()) - 1;
-            const char* const labels[] = {"", "TRACK", "LEVEL", "DRIVER", "OPPONENTS", "LAPS", "GEARS", "SPEED IN", ""};
+            rows.push_back(RowExit);
+            const int last = startRow + 1;
+            const char* const labels[] = {"", "TRACK", "LEVEL", "DRIVER", "OPPONENTS", "LAPS", "GEARS", "SPEED IN", "", "EXIT"};
             const char* const name = champion ? "CHAMPIONSHIP" : trial ? "TIME TRIAL" : "SINGLE RACE";
             const char* const start = champion ? sRunning.on ? "START A NEW ONE" : "START" : trial ? "START TRIAL" : "START RACE";
 
@@ -922,7 +942,7 @@ namespace WiiFrontEnd
                 if(in.pause)
                 {
                     // HOME or + on the menu: nothing to pause, so it moves to START.
-                    row = last;
+                    row = startRow;
                 }
                 if(in.up || in.down)
                 {
@@ -931,7 +951,7 @@ namespace WiiFrontEnd
                 }
                 const int by = in.right ? 1 : in.left ? -1 : 0;
                 const Row at = rows[row];
-                if(by && at != RowStart && at != RowContinue)
+                if(by && at < RowStart && at != RowContinue)
                 {
                     switch(at)
                     {
@@ -955,9 +975,11 @@ namespace WiiFrontEnd
                 if(in.accept)
                 {
                     WiiSound::play(WiiSound::MenuPick);
+                    if(at == RowExit)
+                        exit(0);
                     if(at == RowContinue || (at == RowStart && !levelLocked && !driverLocked))
                         break;
-                    row = at == RowStart ? levelLocked ? 0 : 1 : last;
+                    row = at == RowStart ? levelLocked ? 0 : 1 : startRow;
                     if(champion && sRunning.on && at == RowStart)
                         ++row;
                 }
@@ -972,21 +994,21 @@ namespace WiiFrontEnd
                 if(here == RowDriver)
                 {
                     picture = driverPicture(gs, driver);
-                    const float ph = 270.0f, pw = height(picture) ? ph * width(picture) / height(picture) : 0.0f;
+                    const float ph = 248.0f, pw = height(picture) ? ph * width(picture) / height(picture) : 0.0f;
                     const float fit = pw > 264.0f ? 264.0f / pw : 1.0f;
-                    rect(kLeft, 70, 268, 274, kDark);
-                    image(picture, kLeft + 2 + (264 - pw * fit) / 2, 72 + (270 - ph * fit) / 2, pw * fit, ph * fit, driverLocked ? 0x606060FF : kWhite);
+                    rect(kLeft, 70, 268, 252, kDark);
+                    image(picture, kLeft + 2 + (264 - pw * fit) / 2, 72 + (248 - ph * fit) / 2, pw * fit, ph * fit, driverLocked ? 0x606060FF : kWhite);
                     if(driverLocked)
                         text(Big, kLeft + 134, 190, 30, "LOCKED", kRed, Center);
-                    fitText(Big, kLeft, 354, 20, 268, driverTitle(driver), kWhite);
-                    text(Small, kLeft, 384, 15, carTitle(gs, driver), kDim);
+                    fitText(Big, kLeft, 328, 19, 268, driverTitle(driver), kWhite);
+                    text(Small, kLeft, 352, 14, carTitle(gs, driver), kDim);
                 }
                 else if(champion)
                 {
                     const int level = here == RowContinue ? sRunning.level : levelChoice;
                     const std::vector<std::string> tracks = championshipTracks(gs, level);
-                    rect(kLeft, 70, 268, 274, kDark);
-                    image(load("gameshell/lcup.bmp"), kLeft + 2, 72, 264, 270, level > reached ? 0x606060FF : 0xE0E0E0FF);
+                    rect(kLeft, 70, 268, 252, kDark);
+                    image(load("gameshell/lcup.bmp"), kLeft + 2, 72, 264, 248, level > reached ? 0x606060FF : 0xE0E0E0FF);
                     text(Big, kLeft + 14, 86, 20, kLevels[level], kWhite);
                     if(level > reached)
                         text(Big, kLeft + 254, 86, 20, "LOCKED", kRed, Right);
@@ -1002,7 +1024,7 @@ namespace WiiFrontEnd
                         if(done)
                             text(Small, kLeft + 254, 122 + i * 26.0f, 16, "DONE", colour, Right);
                     }
-                    text(Small, kLeft, 354, 15, driverTitle(here == RowContinue ? sRunning.driver : driver) + "  -  " +
+                    fitText(Small, kLeft, 332, 15, 268, driverTitle(here == RowContinue ? sRunning.driver : driver) + "  -  " +
                         carTitle(gs, here == RowContinue ? sRunning.driver : driver), kDim);
                 }
                 else
@@ -1011,10 +1033,10 @@ namespace WiiFrontEnd
                     image(load("gameshell/track" + number(kTracks[c.track].picture) + ".bmp"), kLeft + 2, 72, 264, 188);
                     text(Big, kLeft, 276, 22, trackTitle(gs, c.track), kWhite);
                     if(timed(c.track))
-                        text(Small, kLeft, 312, 15, "BEST LAP  " + clock(recordTime(gs, kTracks[c.track].name)), kDim);
+                        text(Small, kLeft, 304, 15, "BEST LAP  " + clock(recordTime(gs, kTracks[c.track].name)), kDim);
                     if(!race && !trial)
-                        text(Small, kLeft, timed(c.track) ? 362 : 312, 15, "FREE DRIVING, NO OPPONENTS", kDim);
-                    fitText(Small, kLeft, 337, 15, 268, driverTitle(driver) + "  -  " + carTitle(gs, driver), kDim);
+                        text(Small, kLeft, timed(c.track) ? 350 : 304, 15, "FREE DRIVING, NO OPPONENTS", kDim);
+                    fitText(Small, kLeft, 327, 15, 268, driverTitle(driver) + "  -  " + carTitle(gs, driver), kDim);
                 }
                 if(picture && picture != lastPicture)
                 {
@@ -1024,13 +1046,13 @@ namespace WiiFrontEnd
 
                 for(int i = 0; i <= last; ++i)
                 {
-                    const float y = 80 + i * 36.0f + (i == last ? 6.0f : 0.0f);
-                    const bool lit = i == row, button = rows[i] == RowStart || rows[i] == RowContinue;
+                    const float y = 80 + i * 32.0f + (i >= startRow ? 5.0f : 0.0f);
+                    const bool lit = i == row, button = rows[i] >= RowStart || rows[i] == RowContinue;
                     if(lit)
-                        rect(318, y - 9, 290, 34, button ? kButton : kRowBack);
+                        rect(318, y - 8, 290, 31, button ? kButton : kRowBack);
                     if(button)
                     {
-                        const std::string value = rows[i] == RowStart ? start :
+                        const std::string value = rows[i] == RowExit ? labels[RowExit] : rows[i] == RowStart ? start :
                             "CONTINUE: RACE " + number(gs.getChampionship().getCurrentTrack() + 1);
                         fitText(Big, 463, y - 2, 21, 274, value, rows[i] == RowStart && (levelLocked || driverLocked) ? kDim : kWhite, Center);
                         continue;
@@ -1061,14 +1083,17 @@ namespace WiiFrontEnd
                 }
                 const int needs = levelLocked ? levelChoice : driverLocked ? driverNeeds : 0;
                 if(needs > 3)
-                    text(Small, 326, 356, 15, "LOCKED", kRed);
+                    text(Small, 326, 338, 14, "LOCKED", kRed);
                 else if(needs > 0)
                 {
-                    text(Small, 326, 352, 15, std::string(levelLocked ? "THIS LEVEL" : "THIS DRIVER") + " IS LOCKED.", kRed);
-                    text(Small, 326, 373, 15, std::string("WIN THE ") + kLevels[needs - 1] + " LEVEL FIRST.", kRed);
+                    text(Small, 326, 336, 14, std::string(levelLocked ? "THIS LEVEL" : "THIS DRIVER") + " IS LOCKED.", kRed);
+                    text(Small, 326, 353, 14, std::string("WIN THE ") + kLevels[needs - 1] + " LEVEL FIRST.", kRed);
                 }
-                rect(0, 408, 640, 28, kDark);
-                text(Small, 320, 415, 14, "UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    A OR 2: PICK    B OR 1: BACK", kDim, Center);
+                hint("UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    A OR 2: PICK    B OR 1: BACK");
+                iconBar(champion ? "champ" : trial ? "time" : "single",
+                    here == RowTrack ? IconTrack : here == RowDriver ? IconDriver : here == RowGears || here == RowUnits ? IconOptions :
+                    here == RowStart || here == RowContinue ? IconRace : here == RowExit ? IconExit : IconMode,
+                    champion ? 1u << IconTrack : 0u);
                 endScreen();
 
                 if(picturesShown > 12)

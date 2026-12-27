@@ -39,8 +39,10 @@ namespace WiiInput
         for (int i = 0; i < 4; i++) {
             WPADData* data = WPAD_Data(i);
             static int sPadLog = 0;
-            if(sPadLog < 12 && i == 0 && data)
+            static u32 sLastHeld = 0;
+            if(i == 0 && data && (sPadLog < 2 || (sPadLog < 60 && data->btns_h != sLastHeld)))
             {
+                sLastHeld = data->btns_h;
                 WiiDebugLog("[WII_PAD] err=%d type=%d btns_h=0x%08x btns_d=0x%08x\n",
                     (int)data->err, data->exp.type, data->btns_h, data->btns_d);
                 ++sPadLog;
@@ -55,7 +57,9 @@ namespace WiiInput
                 continue;
             }
             mControllers[i].buttons = data->btns_h;
-            mControllers[i].buttonsDown = data->btns_d;
+            // Worked out here, because reading the controllers more than once a
+            // frame would lose presses.
+            mControllers[i].buttonsDown = data->btns_h & ~mPrevButtons[i];
             mControllers[i].buttonsUp = mPrevButtons[i] & ~data->btns_h;
             mPrevButtons[i] = data->btns_h;
 
