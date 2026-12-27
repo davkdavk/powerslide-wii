@@ -10,6 +10,7 @@
 #include "../WiiProfile.h"
 
 #include "../WiiDebugLog.h"
+#include "../../wii_stubs/OGRE/WiiGXRenderer.h"
 #if defined(WII_PHYSICS_TEST)
 #include <ogc/system.h>
 #include "../tools/Randomizer.h"
@@ -96,12 +97,22 @@ void Physics::timeStep(GameState& gameState)
     if(repeatableTimeStep(gameState))
         return;
 #endif
+#if defined(WII) || defined(__wii__)
+    // One step for each picture the TV shows. Counting time instead drifts against the TV, and then
+    // some pictures move the cars twice and others not at all.
+    mTimeStep2 = static_cast<Ogre::int32>(WiiGX::Renderer::retraces());
+    if(mTimeStep < 0 || mTimeStep2 - mTimeStep > 6 || mTimeStep - mTimeStep2 > 2)
+        mTimeStep = mTimeStep2 - 1;
+    if(mTimeStep2 <= mTimeStep)
+        mTimeStep2 = mTimeStep + 1;
+#else
     Ogre::Real timeFromStartSeconds = mTimer.getMilliseconds() / 1000.0f;
 
     mTimeStep2 = static_cast<Ogre::int32>(timeFromStartSeconds * 60.0f + 1.0f);
 
     if(mTimeStep2 - mTimeStep > 15 || mTimeStep2 < mTimeStep)
         mTimeStep = mTimeStep2 - 15;
+#endif
 
     if(mTimeStep < mTimeStep2)
     {

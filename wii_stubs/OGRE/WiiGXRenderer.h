@@ -78,6 +78,8 @@ namespace WiiGX
         void beginFrame();
         void endFrame();
         void setFramePresentEnabled(bool enable);
+        // How many times the TV has started a new picture. The clock for the game's steps.
+        static u32 retraces();
         
         void setClearColor(u8 r, u8 g, u8 b, u8 a);
         void presentProbeColor(u8 r, u8 g, u8 b, u8 a = 255);

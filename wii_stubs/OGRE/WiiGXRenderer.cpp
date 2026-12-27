@@ -318,18 +318,38 @@ namespace WiiGX
 
     static GXRModeObj* sScreenMode = NULL;
     static void* sFrameBuffer = NULL;
-    static vu8 sReadyForCopy = 0;
-    static void copyBuffers(u32 count __attribute__ ((unused)))
+    // Three pictures: one on the TV, one waiting for the next retrace, one being filled. The TV never
+    // shows a picture while it is written, and one late frame does not hold up the next.
+    static void* sPictures[3] = {NULL, NULL, NULL};
+    static vs32 sShown = 0;
+    static vs32 sWaiting = -1;
+    static vu32 sRetraces = 0;
+    static float sCameraAt[3] = {0.0f, 0.0f, 0.0f};
+
+    static void onRetrace(u32)
     {
-        if (sReadyForCopy == GX_TRUE && sFrameBuffer)
+        sRetraces = sRetraces + 1;
+        if(sWaiting >= 0)
         {
-            GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
-            GX_SetColorUpdate(GX_TRUE);
-            GX_CopyDisp(sFrameBuffer, GX_TRUE);
-            GX_Flush();
-            sReadyForCopy = GX_FALSE;
+            sShown = sWaiting;
+            sWaiting = -1;
         }
     }
+
+    u32 Renderer::retraces()
+    {
+        return sRetraces;
+    }
+
+    // The game runs at 60 steps a second, so a console set to 50 Hz is switched to 60 Hz while it plays.
+    static GXRModeObj* chooseScreenMode()
+    {
+        GXRModeObj* mode = VIDEO_GetPreferredMode(NULL);
+        if((mode->viTVMode >> 2) == VI_PAL)
+            mode = VIDEO_HaveComponentCable() && CONF_GetProgressiveScan() > 0 ? &TVEurgb60Hz480Prog : &TVEurgb60Hz480IntDf;
+        return mode;
+    }
+
     Renderer& Renderer::getInstance()
     {
         static Renderer instance;
@@ -426,15 +446,20 @@ namespace WiiGX
         WPAD_Init();
         PAD_Init();
 
-        sScreenMode = VIDEO_GetPreferredMode(NULL);
+        sScreenMode = chooseScreenMode();
         GXRModeObj* rmode = sScreenMode;
 
-        sFrameBuffer = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
+        for(int i = 0; i < 3; ++i)
+        {
+            sPictures[i] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
+            VIDEO_ClearFrameBuffer(rmode, sPictures[i], COLOR_BLACK);
+        }
+        sFrameBuffer = sPictures[0];
         mXfb = sFrameBuffer;
 
         VIDEO_Configure(rmode);
         VIDEO_SetNextFramebuffer(sFrameBuffer);
-        VIDEO_SetPostRetraceCallback(copyBuffers);
+        VIDEO_SetPostRetraceCallback(onRetrace);
         VIDEO_SetBlack(false);
         VIDEO_Flush();
         VIDEO_WaitVSync();
@@ -552,26 +577,53 @@ namespace WiiGX
         {
             return;
         }
-        static u64 sFrameStart = 0, sWork = 0;
-        static u32 sFrames = 0;
+        static u64 sFrameStart = 0, sCpu = 0, sAll = 0, sCpuMax = 0, sAllMax = 0;
+        static u32 sFrames = 0, sLate = 0, sLastRetrace = 0;
+        static float sWorstAt[3] = {0.0f, 0.0f, 0.0f};
         const u64 cpuDone = gettime();
         GX_DrawDone();
+        const u64 allDone = gettime();
+
+        int next = 0;
+        while(next == sShown || next == sWaiting)
+            ++next;
         GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
         GX_SetColorUpdate(GX_TRUE);
-        GX_CopyDisp(sFrameBuffer, GX_TRUE);
-        GX_Flush();
-        sReadyForCopy = GX_FALSE;
-        VIDEO_SetNextFramebuffer(sFrameBuffer);
+        GX_CopyDisp(sPictures[next], GX_TRUE);
+        GX_DrawDone();
+        while(sWaiting >= 0)
+            VIDEO_WaitVSync();
+        const u32 level = IRQ_Disable();
+        VIDEO_SetNextFramebuffer(sPictures[next]);
         VIDEO_Flush();
-        VIDEO_WaitVSync();
+        sWaiting = next;
+        IRQ_Restore(level);
+
         if(sFrameStart)
-            sWork += cpuDone - sFrameStart;
+        {
+            const u64 cpu = cpuDone - sFrameStart, all = allDone - sFrameStart;
+            sCpu += cpu;
+            sAll += all;
+            if(cpu > sCpuMax)
+                sCpuMax = cpu;
+            if(all > sAllMax)
+            {
+                sAllMax = all;
+                memcpy(sWorstAt, sCameraAt, sizeof(sWorstAt));
+            }
+            if(sRetraces - sLastRetrace > 1)
+                ++sLate;
+        }
+        sLastRetrace = sRetraces;
         sFrameStart = gettime();
         if(++sFrames == 600)
         {
-            WiiDebugLog("[TIME] CPU work per frame: %u us of 16667\n", static_cast<unsigned int>(ticks_to_microsecs(sWork) / sFrames));
-            sFrames = 0;
-            sWork = 0;
+            WiiDebugLog("[TIME] per frame, us of 16683: CPU %u, longest %u; with drawing %u, longest %u at %.0f,%.0f,%.0f; %u of 600 late\n",
+                static_cast<unsigned int>(ticks_to_microsecs(sCpu) / sFrames), static_cast<unsigned int>(ticks_to_microsecs(sCpuMax)),
+                static_cast<unsigned int>(ticks_to_microsecs(sAll) / sFrames), static_cast<unsigned int>(ticks_to_microsecs(sAllMax)),
+                sWorstAt[0], sWorstAt[1], sWorstAt[2], static_cast<unsigned int>(sLate));
+            sFrames = sLate = 0;
+            sCpu = sAll = sCpuMax = sAllMax = 0;
         }
     }
 
@@ -1124,9 +1176,9 @@ namespace WiiGX
             const u8 wrap = (clamp || !powerOfTwo) ? GX_CLAMP : GX_REPEAT;
             GX_InitTexObj(&result->object, &result->pixels[0], w, h, result->withAlpha ? GX_TF_RGBA8 : GX_TF_RGB565, wrap, wrap, levels > 1u ? GX_TRUE : GX_FALSE);
             if(levels > 1u)
-                // The road is seen at a flat angle, where GX picks too small a size: the bias and
-                // two samples along the slope keep it sharp.
-                GX_InitTexObjLOD(&result->object, GX_LIN_MIP_LIN, GX_LINEAR, 0.0f, static_cast<f32>(levels - 1u), -0.5f, GX_FALSE, GX_TRUE, GX_ANISO_2);
+                // The road is seen at a flat angle, where GX picks too small a size: the bias keeps
+                // it sharp. More samples (GX_ANISO_2) look a little better but double the drawing time.
+                GX_InitTexObjLOD(&result->object, GX_LIN_MIP_LIN, GX_LINEAR, 0.0f, static_cast<f32>(levels - 1u), -0.5f, GX_FALSE, GX_TRUE, GX_ANISO_1);
             else
                 GX_InitTexObjLOD(&result->object, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
             GX_InvalidateTexAll();
@@ -1306,6 +1358,7 @@ namespace WiiGX
         makeTransform(mGameView, inverse, back);
         mGameFovy = fovyDegrees;
         mGameCameraValid = true;
+        memcpy(sCameraAt, position, sizeof(sCameraAt));
     }
 
     void Renderer::freeTerrainLists()
