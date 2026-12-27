@@ -146,24 +146,22 @@ namespace Ogre
         {
             for (int i = 0; i < 9; ++i) m[i] = (i % 4 == 0) ? 1.0f : 0.0f;
         }
+        // Returns the zero matrix when singular, like Ogre::Matrix3::Inverse().
         Matrix3 inverse() const
         {
-            Real det = m[0] * (m[4] * m[8] - m[5] * m[7])
-                     - m[1] * (m[3] * m[8] - m[5] * m[6])
-                     + m[2] * (m[3] * m[7] - m[4] * m[6]);
-            if(det == 0.0f)
-                return Matrix3();
-            const Real inv = 1.0f / det;
             Matrix3 r;
-            r.m[0] = (m[4] * m[8] - m[5] * m[7]) * inv;
-            r.m[1] = (m[2] * m[7] - m[1] * m[8]) * inv;
-            r.m[2] = (m[1] * m[5] - m[2] * m[4]) * inv;
-            r.m[3] = (m[5] * m[6] - m[3] * m[8]) * inv;
-            r.m[4] = (m[0] * m[8] - m[2] * m[6]) * inv;
-            r.m[5] = (m[2] * m[3] - m[0] * m[5]) * inv;
-            r.m[6] = (m[3] * m[7] - m[4] * m[6]) * inv;
-            r.m[7] = (m[1] * m[6] - m[0] * m[7]) * inv;
-            r.m[8] = (m[0] * m[4] - m[1] * m[3]) * inv;
+            r.m[0] = m[4] * m[8] - m[5] * m[7];
+            r.m[1] = m[2] * m[7] - m[1] * m[8];
+            r.m[2] = m[1] * m[5] - m[2] * m[4];
+            r.m[3] = m[5] * m[6] - m[3] * m[8];
+            r.m[4] = m[0] * m[8] - m[2] * m[6];
+            r.m[5] = m[2] * m[3] - m[0] * m[5];
+            r.m[6] = m[3] * m[7] - m[4] * m[6];
+            r.m[7] = m[1] * m[6] - m[0] * m[7];
+            r.m[8] = m[0] * m[4] - m[1] * m[3];
+            const Real det = m[0] * r.m[0] + m[1] * r.m[3] + m[2] * r.m[6];
+            const Real inv = std::fabs(det) <= 1e-06f ? 0.0f : 1.0f / det;
+            for (int i = 0; i < 9; ++i) r.m[i] *= inv;
             return r;
         }
         Vector3 operator*(const Vector3& v) const
@@ -176,11 +174,11 @@ namespace Ogre
         Matrix3 operator*(const Matrix3& rhs) const
         {
             Matrix3 r;
-            for(int row = 0; row < 3; ++row)
-                for(int col = 0; col < 3; ++col)
-                    r.m[row * 3 + col] = m[row * 3 + 0] * rhs.m[0 * 3 + col]
-                                       + m[row * 3 + 1] * rhs.m[1 * 3 + col]
-                                       + m[row * 3 + 2] * rhs.m[2 * 3 + col];
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 3; ++col)
+                    r.m[row * 3 + col] = m[row * 3 + 0] * rhs.m[col]
+                                       + m[row * 3 + 1] * rhs.m[3 + col]
+                                       + m[row * 3 + 2] * rhs.m[6 + col];
             return r;
         }
         const Real* operator[](size_t row) const { return &m[row * 3]; }
@@ -240,41 +238,45 @@ namespace Ogre
         }
         Vector3 operator*(const Vector3& v) const
         {
-            const Real uvx = 2.0f * (y * v.z - z * v.y);
-            const Real uvy = 2.0f * (z * v.x - x * v.z);
-            const Real uvz = 2.0f * (x * v.y - y * v.x);
-            return Vector3(
-                v.x + w * uvx + (y * uvz - z * uvy),
-                v.y + w * uvy + (z * uvx - x * uvz),
-                v.z + w * uvz + (x * uvy - y * uvx));
+            const Vector3 qv(x, y, z);
+            Vector3 uv = qv.crossProduct(v);
+            Vector3 uuv = qv.crossProduct(uv);
+            uv *= 2.0f * w;
+            uuv *= 2.0f;
+            return v + uv + uuv;
         }
         Quaternion operator*(const Quaternion& q) const
         {
             return Quaternion(
                 w * q.w - x * q.x - y * q.y - z * q.z,
                 w * q.x + x * q.w + y * q.z - z * q.y,
-                w * q.y - x * q.z + y * q.w + z * q.x,
-                w * q.z + x * q.y - y * q.x + z * q.w);
+                w * q.y + y * q.w + z * q.x - x * q.z,
+                w * q.z + z * q.w + x * q.y - y * q.x);
         }
         Quaternion operator-() const { return Quaternion(-w, -x, -y, -z); }
         Real Dot(const Quaternion& q) const { return w * q.w + x * q.x + y * q.y + z * q.z; }
-        Quaternion Inverse() const { return Quaternion(w, -x, -y, -z); }
+        Quaternion Inverse() const
+        {
+            const Real norm = w * w + x * x + y * y + z * z;
+            if (norm <= 0.0f) return Quaternion(0.0f, 0.0f, 0.0f, 0.0f);
+            const Real inv = 1.0f / norm;
+            return Quaternion(w * inv, -x * inv, -y * inv, -z * inv);
+        }
         void ToAngleAxis(Radian& angle, Vector3& axis) const
         {
-            Real sqLen = x * x + y * y + z * z;
-            if(sqLen > 0.0f)
+            const Real sqr = x * x + y * y + z * z;
+            if (sqr > 0.0f)
             {
-                Real invLen = 1.0f / std::sqrt(sqLen);
-                Real wClamped = w;
-                if(wClamped > 1.0f) wClamped = 1.0f;
-                if(wClamped < -1.0f) wClamped = -1.0f;
-                angle = Radian(2.0f * std::acos(wClamped));
-                axis = Vector3(x * invLen, y * invLen, z * invLen);
+                const Real cw = w < -1.0f ? -1.0f : (w > 1.0f ? 1.0f : w);
+                angle = Radian(2.0f * std::acos(cw));
+                const Real inv = 1.0f / std::sqrt(sqr);
+                axis = Vector3(x * inv, y * inv, z * inv);
             }
             else
             {
+                // Zero rotation: any axis will do, OGRE reports X.
                 angle = Radian(0.0f);
-                axis = Vector3::UNIT_X;
+                axis = Vector3(1.0f, 0.0f, 0.0f);
             }
         }
         void FromAngleAxis(const Radian& angle, const Vector3& axis)
@@ -282,107 +284,85 @@ namespace Ogre
             Real half = angle.valueRadians * 0.5f;
             Real s = std::sin(half);
             Real c = std::cos(half);
-            Vector3 n = axis.normalisedCopy();
+            // OGRE's contract is that the caller passes a unit axis.
             w = c;
-            x = n.x * s;
-            y = n.y * s;
-            z = n.z * s;
+            x = axis.x * s;
+            y = axis.y * s;
+            z = axis.z * s;
         }
-        void ToRotationMatrix(Matrix3& m) const
+        void ToRotationMatrix(Matrix3& r) const
         {
-            const Real tx = 2.0f * x;
-            const Real ty = 2.0f * y;
-            const Real tz = 2.0f * z;
-            const Real twx = tx * w;
-            const Real twy = ty * w;
-            const Real twz = tz * w;
-            const Real txx = tx * x;
-            const Real txy = ty * x;
-            const Real txz = tz * x;
-            const Real tyy = ty * y;
-            const Real tyz = tz * y;
-            const Real tzz = tz * z;
-            m.m[0] = 1.0f - (tyy + tzz);
-            m.m[1] = txy - twz;
-            m.m[2] = txz + twy;
-            m.m[3] = txy + twz;
-            m.m[4] = 1.0f - (txx + tzz);
-            m.m[5] = tyz - twx;
-            m.m[6] = txz - twy;
-            m.m[7] = tyz + twx;
-            m.m[8] = 1.0f - (txx + tyy);
+            const Real tx = x + x, ty = y + y, tz = z + z;
+            const Real twx = tx * w, twy = ty * w, twz = tz * w;
+            const Real txx = tx * x, txy = ty * x, txz = tz * x;
+            const Real tyy = ty * y, tyz = tz * y, tzz = tz * z;
+            r[0][0] = 1.0f - (tyy + tzz); r[0][1] = txy - twz;          r[0][2] = txz + twy;
+            r[1][0] = txy + twz;          r[1][1] = 1.0f - (txx + tzz); r[1][2] = tyz - twx;
+            r[2][0] = txz - twy;          r[2][1] = tyz + twx;          r[2][2] = 1.0f - (txx + tyy);
         }
-        void FromRotationMatrix(const Matrix3& m)
+        void FromRotationMatrix(const Matrix3& r)
         {
-            const Real trace = m.m[0] + m.m[4] + m.m[8];
-            if(trace > 0.0f)
+            const Real trace = r[0][0] + r[1][1] + r[2][2];
+            if (trace > 0.0f)
             {
-                Real s = std::sqrt(trace + 1.0f) * 2.0f;
-                w = 0.25f * s;
-                x = (m.m[7] - m.m[5]) / s;
-                y = (m.m[2] - m.m[6]) / s;
-                z = (m.m[3] - m.m[1]) / s;
-            }
-            else if(m.m[0] > m.m[4] && m.m[0] > m.m[8])
-            {
-                Real s = std::sqrt(1.0f + m.m[0] - m.m[4] - m.m[8]) * 2.0f;
-                w = (m.m[7] - m.m[5]) / s;
-                x = 0.25f * s;
-                y = (m.m[1] + m.m[3]) / s;
-                z = (m.m[2] + m.m[6]) / s;
-            }
-            else if(m.m[4] > m.m[8])
-            {
-                Real s = std::sqrt(1.0f + m.m[4] - m.m[0] - m.m[8]) * 2.0f;
-                w = (m.m[2] - m.m[6]) / s;
-                x = (m.m[1] + m.m[3]) / s;
-                y = 0.25f * s;
-                z = (m.m[5] + m.m[7]) / s;
+                Real root = std::sqrt(trace + 1.0f);
+                w = 0.5f * root;
+                root = 0.5f / root;
+                x = (r[2][1] - r[1][2]) * root;
+                y = (r[0][2] - r[2][0]) * root;
+                z = (r[1][0] - r[0][1]) * root;
             }
             else
             {
-                Real s = std::sqrt(1.0f + m.m[8] - m.m[0] - m.m[4]) * 2.0f;
-                w = (m.m[3] - m.m[1]) / s;
-                x = (m.m[2] + m.m[6]) / s;
-                y = (m.m[5] + m.m[7]) / s;
-                z = 0.25f * s;
+                size_t i = 0;
+                if (r[1][1] > r[0][0]) i = 1;
+                if (r[2][2] > r[i][i]) i = 2;
+                const size_t j = (i + 1) % 3;
+                const size_t k = (i + 2) % 3;
+                Real root = std::sqrt(r[i][i] - r[j][j] - r[k][k] + 1.0f);
+                Real q[3];
+                q[i] = 0.5f * root;
+                root = 0.5f / root;
+                w = (r[k][j] - r[j][k]) * root;
+                q[j] = (r[j][i] + r[i][j]) * root;
+                q[k] = (r[k][i] + r[i][k]) * root;
+                x = q[0]; y = q[1]; z = q[2];
             }
         }
         void FromAxes(const Vector3& xAxis, const Vector3& yAxis, const Vector3& zAxis)
         {
-            Matrix3 m;
-            m.SetColumn(0, xAxis);
-            m.SetColumn(1, yAxis);
-            m.SetColumn(2, zAxis);
-            FromRotationMatrix(m);
+            Matrix3 r;
+            r.FromAxes(xAxis, yAxis, zAxis);
+            FromRotationMatrix(r);
         }
+        // Matches OGRE's Slerp with its default shortestPath = false.
         static Quaternion Slerp(Real t, const Quaternion& p, const Quaternion& q)
         {
-            Real cosom = p.Dot(q);
-            Quaternion q1 = q;
-            if(cosom < 0.0f)
+            const Real cosA = p.Dot(q);
+            Real k0, k1;
+            bool renormalise = false;
+            if (std::fabs(cosA) < 1.0f - 1e-03f)
             {
-                cosom = -cosom;
-                q1 = -q;
-            }
-            Real s0, s1;
-            if(cosom > 0.9995f)
-            {
-                s0 = 1.0f - t;
-                s1 = t;
+                const Real sinA = std::sqrt(1.0f - cosA * cosA);
+                const Real a = std::atan2(sinA, cosA);
+                const Real inv = 1.0f / sinA;
+                k0 = std::sin((1.0f - t) * a) * inv;
+                k1 = std::sin(t * a) * inv;
             }
             else
             {
-                const Real om = std::acos(cosom);
-                const Real sinom = std::sin(om);
-                s0 = std::sin((1.0f - t) * om) / sinom;
-                s1 = std::sin(t * om) / sinom;
+                k0 = 1.0f - t;
+                k1 = t;
+                renormalise = true;
             }
-            return Quaternion(
-                s0 * p.w + s1 * q1.w,
-                s0 * p.x + s1 * q1.x,
-                s0 * p.y + s1 * q1.y,
-                s0 * p.z + s1 * q1.z);
+            Quaternion r(k0 * p.w + k1 * q.w, k0 * p.x + k1 * q.x,
+                         k0 * p.y + k1 * q.y, k0 * p.z + k1 * q.z);
+            if (renormalise)
+            {
+                const Real len = std::sqrt(r.Dot(r));
+                if (len > 0.0f) { r.w /= len; r.x /= len; r.y /= len; r.z /= len; }
+            }
+            return r;
         }
         static const Quaternion IDENTITY;
     };
@@ -408,22 +388,39 @@ namespace Ogre
         Vector3 getTrans() const { return Vector3(m[3], m[7], m[11]); }
         Quaternion extractQuaternion() const
         {
-            Matrix3 rot;
-            rot.m[0] = m[0]; rot.m[1] = m[1]; rot.m[2] = m[2];
-            rot.m[3] = m[4]; rot.m[4] = m[5]; rot.m[5] = m[6];
-            rot.m[6] = m[8]; rot.m[7] = m[9]; rot.m[8] = m[10];
+            Matrix3 r;
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 3; ++col)
+                    r[row][col] = m[row * 4 + col];
             Quaternion q;
-            q.FromRotationMatrix(rot);
+            q.FromRotationMatrix(r);
             return q;
         }
-        Matrix4 inverse() const { return Matrix4(); }
+        Matrix4 inverse() const
+        {
+            const Real s0 = m[0] * m[5] - m[4] * m[1],  s1 = m[0] * m[6] - m[4] * m[2];
+            const Real s2 = m[0] * m[7] - m[4] * m[3],  s3 = m[1] * m[6] - m[5] * m[2];
+            const Real s4 = m[1] * m[7] - m[5] * m[3],  s5 = m[2] * m[7] - m[6] * m[3];
+            const Real c5 = m[10] * m[15] - m[14] * m[11], c4 = m[9] * m[15] - m[13] * m[11];
+            const Real c3 = m[9] * m[14] - m[13] * m[10],  c2 = m[8] * m[15] - m[12] * m[11];
+            const Real c1 = m[8] * m[14] - m[12] * m[10],  c0 = m[8] * m[13] - m[12] * m[9];
+            const Real d = 1.0f / (s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0);
+            return Matrix4(
+                ( m[5] * c5 - m[6] * c4 + m[7] * c3) * d,    (-m[1] * c5 + m[2] * c4 - m[3] * c3) * d,
+                ( m[13] * s5 - m[14] * s4 + m[15] * s3) * d, (-m[9] * s5 + m[10] * s4 - m[11] * s3) * d,
+                (-m[4] * c5 + m[6] * c2 - m[7] * c1) * d,    ( m[0] * c5 - m[2] * c2 + m[3] * c1) * d,
+                (-m[12] * s5 + m[14] * s2 - m[15] * s1) * d, ( m[8] * s5 - m[10] * s2 + m[11] * s1) * d,
+                ( m[4] * c4 - m[5] * c2 + m[7] * c0) * d,    (-m[0] * c4 + m[1] * c2 - m[3] * c0) * d,
+                ( m[12] * s4 - m[13] * s2 + m[15] * s0) * d, (-m[8] * s4 + m[9] * s2 - m[11] * s0) * d,
+                (-m[4] * c3 + m[5] * c1 - m[6] * c0) * d,    ( m[0] * c3 - m[1] * c1 + m[2] * c0) * d,
+                (-m[12] * s3 + m[13] * s1 - m[14] * s0) * d, ( m[8] * s3 - m[9] * s1 + m[10] * s0) * d);
+        }
+        // Like OGRE, only replaces the upper-left 3x3.
         Matrix4& operator=(const Matrix3& mat)
         {
-            for (int i = 0; i < 16; ++i) m[i] = 0.0f;
             m[0] = mat.m[0]; m[1] = mat.m[1]; m[2] = mat.m[2];
             m[4] = mat.m[3]; m[5] = mat.m[4]; m[6] = mat.m[5];
             m[8] = mat.m[6]; m[9] = mat.m[7]; m[10] = mat.m[8];
-            m[15] = 1.0f;
             return *this;
         }
         void setTrans(const Vector3& v)
@@ -436,10 +433,14 @@ namespace Ogre
         {
             Matrix3 rot;
             orientation.ToRotationMatrix(rot);
-            m[0] = rot.m[0] * scale.x; m[1] = rot.m[1] * scale.y; m[2] = rot.m[2] * scale.z; m[3] = position.x;
-            m[4] = rot.m[3] * scale.x; m[5] = rot.m[4] * scale.y; m[6] = rot.m[5] * scale.z; m[7] = position.y;
-            m[8] = rot.m[6] * scale.x; m[9] = rot.m[7] * scale.y; m[10] = rot.m[8] * scale.z; m[11] = position.z;
-            m[12] = 0.0f; m[13] = 0.0f; m[14] = 0.0f; m[15] = 1.0f;
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 3; ++col)
+                    m[row * 4 + col] = scale[col] * rot[row][col];
+            m[3] = position.x;
+            m[7] = position.y;
+            m[11] = position.z;
+            m[12] = m[13] = m[14] = 0.0f;
+            m[15] = 1.0f;
         }
         const Real* operator[](size_t row) const { return &m[row * 4]; }
         Real* operator[](size_t row) { return &m[row * 4]; }
@@ -720,7 +721,12 @@ namespace Ogre
     {
     public:
         explicit SceneNode(const String& n = "") : mName(n), mPos(), mScale(1, 1, 1), mOri() {}
-        SceneNode* createChildSceneNode(const String& n = "") { mChildren.push_back(std::unique_ptr<SceneNode>(new SceneNode(n))); return mChildren.back().get(); }
+        SceneNode* createChildSceneNode(const String& n = "")
+        {
+            mChildren.push_back(std::unique_ptr<SceneNode>(new SceneNode(n)));
+            mChildren.back()->mParent = this;
+            return mChildren.back().get();
+        }
         void attachObject(Entity* e) { if (e) e->_notifyAttached(this); }
         void attachObject(Light* l);
         void attachObject(ManualObject* m);
@@ -734,9 +740,13 @@ namespace Ogre
         const Vector3& getScale() const { return mScale; }
         void setOrientation(const Quaternion& q) { mOri = q; }
         const Quaternion& getOrientation() const { return mOri; }
-        const Vector3& _getDerivedPosition() const { return mPos; }
-        const Vector3& _getDerivedScale() const { return mScale; }
-        const Quaternion& _getDerivedOrientation() const { return mOri; }
+        Vector3 _getDerivedPosition() const
+        {
+            if (!mParent) return mPos;
+            return mParent->_getDerivedOrientation() * (mParent->_getDerivedScale() * mPos) + mParent->_getDerivedPosition();
+        }
+        Vector3 _getDerivedScale() const { return mParent ? mParent->_getDerivedScale() * mScale : mScale; }
+        Quaternion _getDerivedOrientation() const { return mParent ? mParent->_getDerivedOrientation() * mOri : mOri; }
         const String& getName() const { return mName; }
         SceneNode* getParentSceneNode() const { return mParent; }
         void removeAndDestroyChild(const String& name)
@@ -1587,8 +1597,15 @@ namespace Ogre
         if (d >= 1.0f) {
             return Quaternion::IDENTITY;
         }
-        if (d <= -1.0f) {
-            return Quaternion(0.0f, 1.0f, 0.0f, 0.0f);
+        if (d < (1e-6f - 1.0f)) {
+            // Opposite directions: half a turn around any perpendicular axis.
+            Vector3 axis = Vector3::UNIT_X.crossProduct(*this);
+            if (axis.squaredLength() < 1e-12f)
+                axis = Vector3::UNIT_Y.crossProduct(*this);
+            axis.normalise();
+            Quaternion half;
+            half.FromAngleAxis(Radian(3.14159265358979323846f), axis);
+            return half;
         }
         Vector3 c = from.crossProduct(to);
         Real s = std::sqrt((1.0f + d) * 2.0f);
