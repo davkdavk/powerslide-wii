@@ -12,7 +12,11 @@ namespace
     const int kSurfaces = 16;
     const int kCurve = 10;
     // A pool each, so that the opponents never use up the player's.
-    const int kPool = 256;
+    const int kPool = 96;
+    // Near the camera a sprite could cover the screen, so it fades out between these distances. All sprites of
+    // a frame together may cover this many pixels, about four screens, to spare the graphics chip.
+    const float kGone = 8.0f, kFull = 20.0f;
+    const float kMaxPixels = 1200000.0f;
     const float kStep = 1.0f / 60.0f;
     // The file counts in its own steps. At 30 a second its GRAVITY of about -0.11 is the -100 units/s2
     // that the PC version uses.
@@ -253,6 +257,7 @@ namespace WiiParticles
         GX_LoadPosMtxImm(identity, GX_PNMTX0);
         GX_SetCurrentMtx(GX_PNMTX0);
 
+        float pixels = 0.0f;
         for(int p = 0; p < 2; ++p)
             for(int i = 0; i < kPool; ++i)
             {
@@ -260,13 +265,18 @@ namespace WiiParticles
                 if(part.age >= 1.0f)
                     continue;
                 const float z = view[2][0] * part.x + view[2][1] * part.y + view[2][2] * part.z + view[2][3];
-                if(z > -1.0f)
-                    continue;//behind the camera
+                if(z > -kGone)
+                    continue;//too near, or behind the camera
                 const float x = view[0][0] * part.x + view[0][1] * part.y + view[0][2] * part.z + view[0][3];
                 const float y = view[1][0] * part.x + view[1][1] * part.y + view[1][2] * part.z + view[1][3];
                 const Surface& s = sSurfaces[part.surface];
                 const float r = curve(s.size, part.age);
-                const u8 alpha = static_cast<u8>(curve(s.alpha, part.age) * 255.0f);
+                const float across = 480.0f * r / -z;//in pixels, at the usual 90 degrees of view
+                pixels += across * across;
+                if(pixels > kMaxPixels)
+                    break;
+                const float near = z < -kFull ? 1.0f : (-z - kGone) / (kFull - kGone);
+                const u8 alpha = static_cast<u8>(curve(s.alpha, part.age) * near * 255.0f);
                 const u8 u = part.column, v = static_cast<u8>(s.row);
                 GX_Begin(GX_QUADS, GX_VTXFMT4, 4);
                 GX_Position3f32(x - r, y + r, z); GX_Color4u8(s.rgb[0], s.rgb[1], s.rgb[2], alpha); GX_TexCoord2u8(u, v);
