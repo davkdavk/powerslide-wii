@@ -729,7 +729,7 @@ namespace WiiFrontEnd
             const std::vector<std::string> names = scores.getArrayValue(section, "names"), times = scores.getArrayValue(section, "lap times"),
                 drivers = scores.getArrayValue(section, "characters"), own = scores.getArrayValue(section, "4th dimension coefficient");
             const size_t count = std::min(std::min(names.size(), times.size()), std::min(drivers.size(), own.size()));
-            rect(kLeft - 6, 62, kRight - kLeft + 12, 318, kDark);
+            rect(kLeft - 6, 62, kRight - kLeft + 12, 348, kDark);
             for(size_t i = 0; i < count && i < 12; ++i)
             {
                 const float y = 70 + i * 26.0f, time = static_cast<float>(atof(times[i].c_str()));
@@ -1341,7 +1341,7 @@ namespace WiiFrontEnd
                 text(Big, kRight - 4, y, 16, number(e.mPos), colour, Right);
             }
             if(!over)
-                text(Small, 320, 402, 13, "NEXT: " + trackTitle(gs, trackIndex(tracks[championship.getCurrentTrack()])), kDim, Center);
+                text(Small, 326, 66, 14, "NEXT: " + trackTitle(gs, trackIndex(tracks[championship.getCurrentTrack()])), kDim);
             buttons(options, choice);
             endScreen();
         }
