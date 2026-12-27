@@ -1581,6 +1581,10 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
             }
             if(mModeContext.getGameModeSwitcher()->getMode() == ModeRaceTimetrial && mTrialGhost.isVisible() && mModeContext.mGameState.getRaceStarted())
             {
+                const float ghostAt[3] = {mGhostPoint.chassisPos.x, mGhostPoint.chassisPos.y, mGhostPoint.chassisPos.z};
+                gx.lightCar(ghostAt, false, !mModeContext.mGameState.isSandblasterTrack());
+                const float level[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                gx.setCarArms(level);
                 for(int part = 0; part < 5; ++part)
                 {
                     const Ogre::Vector3& gp = part == 0 ? mGhostPoint.chassisPos : mGhostPoint.wheelPos[part - 1];
