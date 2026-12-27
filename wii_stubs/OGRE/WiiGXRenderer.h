@@ -82,6 +82,14 @@ namespace WiiGX
         void setClearColor(u8 r, u8 g, u8 b, u8 a);
         void presentProbeColor(u8 r, u8 g, u8 b, u8 a = 255);
         void clearBuffers();
+        // Shows plain text and waits. HOME, Start or the console's own buttons quit.
+        void stopWithMessage(const std::string& message);
+        // Moves the 3D picture up by this part of the screen's height, to clear the dashboard.
+        void setSceneShift(float shift) { mSceneShift = shift; }
+        void useSceneViewport();
+        void useFullViewport();
+        // Forgets the track, cars and textures of the last race.
+        void clearScene();
         
         void setProjection(const Matrix4x4& proj);
         void setView(const Matrix4x4& view);
@@ -225,6 +233,7 @@ namespace WiiGX
         void freeTerrainLists();
         void renderTerrainLists();
 
+        float mSceneShift;
         Mtx mGameView;
         float mGameFovy;
         bool mGameCameraValid;

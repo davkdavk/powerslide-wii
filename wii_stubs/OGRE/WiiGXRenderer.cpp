@@ -286,6 +286,7 @@ namespace WiiGX
      {
          guMtxIdentity(mGameView);
          mGameFovy = 60.0f;
+         mSceneShift = 0.0f;
          mGameCameraValid = false;
          mTerrainListsBuilt = false;
      }
@@ -319,6 +320,7 @@ namespace WiiGX
     {
         VIDEO_Init();
         WPAD_Init();
+        PAD_Init();
 
         sScreenMode = VIDEO_GetPreferredMode(NULL);
         GXRModeObj* rmode = sScreenMode;
@@ -432,7 +434,7 @@ namespace WiiGX
         GX_SetDrawDone();
         GXColor bg = {mClearColor[0], mClearColor[1], mClearColor[2], 255};
         GX_SetCopyClear(bg, 0x00FFFFFF);
-        GX_SetViewport(0, 0, sScreenMode->fbWidth, sScreenMode->efbHeight, 0, 1.0f);
+        useSceneViewport();
         GX_InvVtxCache();
         GX_InvalidateTexAll();
     }
@@ -468,6 +470,57 @@ namespace WiiGX
         mClearColor[1] = g;
         mClearColor[2] = b;
         mClearColor[3] = a;
+    }
+
+    void Renderer::useSceneViewport()
+    {
+        if(sScreenMode)
+            GX_SetViewport(0, -mSceneShift * sScreenMode->efbHeight, sScreenMode->fbWidth, sScreenMode->efbHeight, 0, 1.0f);
+    }
+
+    void Renderer::useFullViewport()
+    {
+        if(sScreenMode)
+            GX_SetViewport(0, 0, sScreenMode->fbWidth, sScreenMode->efbHeight, 0, 1.0f);
+    }
+
+    void Renderer::clearScene()
+    {
+        clearTerrainBuffer();
+        GX_DrawDone();
+        for(std::map<std::string, CarModel>::iterator car = mCars.begin(); car != mCars.end(); ++car)
+            for(int part = 0; part < 5; ++part)
+                free(car->second.parts[part].data);
+        mCars.clear();
+        for(std::map<std::string, GXTexture*>::iterator t = mTextures.begin(); t != mTextures.end(); ++t)
+            delete t->second;
+        mTextures.clear();
+        mGameCameraValid = false;
+        mPlayerValid = false;
+    }
+
+    void Renderer::stopWithMessage(const std::string& message)
+    {
+        WiiDebugLog("[STOP] %s\n", message.c_str());
+        if(!sScreenMode)
+            init();
+        GX_DrawDone();
+        VIDEO_SetPostRetraceCallback(NULL);
+        VIDEO_ClearFrameBuffer(sScreenMode, sFrameBuffer, COLOR_BLACK);
+        console_init(sFrameBuffer, 40, 40, sScreenMode->fbWidth - 80, sScreenMode->xfbHeight - 80,
+            sScreenMode->fbWidth * VI_DISPLAY_PIX_SZ);
+        VIDEO_SetNextFramebuffer(sFrameBuffer);
+        VIDEO_SetBlack(false);
+        VIDEO_Flush();
+        printf("\n\n  POWERSLIDE\n\n%s\n\n  Press HOME (or START) to quit.\n", message.c_str());
+        for(;;)
+        {
+            WPAD_ScanPads();
+            PAD_ScanPads();
+            if((WPAD_ButtonsDown(0) & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) || (PAD_ButtonsDown(0) & PAD_BUTTON_START))
+                exit(0);
+            VIDEO_WaitVSync();
+        }
     }
 
     void Renderer::presentProbeColor(u8 r, u8 g, u8 b, u8 a)

@@ -665,3 +665,14 @@ std::vector<Ogre::Real> PSBaseCar::convertSplinePoints(const std::vector<std::st
 
     return ret;
 }
+
+std::vector<float> PSBaseCar::getSoundCurve(const std::string& name) const
+{
+    const std::vector<Ogre::Real> points = convertSplinePoints(getCarArrayValueParameter("", name));
+    // Only the pitches are scaled; the volumes are used as they are.
+    const float scale = name.compare(0, 9, "frequency") == 0 ? getCarParameter("", name + " hscale", true) : 1.0f;
+    std::vector<float> res;
+    for(size_t q = 0; q < points.size(); ++q)
+        res.push_back(points[q] * scale);
+    return res;
+}

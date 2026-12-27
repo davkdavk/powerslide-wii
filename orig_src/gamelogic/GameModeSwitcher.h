@@ -33,6 +33,10 @@ public:
     void frameStarted(const Ogre::FrameEvent &evt);
     void frameRenderingQueued(const Ogre::FrameEvent &evt);
     void frameEnded();
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    void startWiiRace();
+    void wiiFrameEnded();
+#endif
 
     void switchMode(GameMode nextMode);
     void recreateMenu();

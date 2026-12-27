@@ -13,6 +13,7 @@
 #include "../loaders/LLTLoader.h"
 #include "../loaders/PHYLoader.h"
 #include "../loaders/AILoader.h"
+#include "WiiFrontEnd.h"
 #include "../gamelogic/RacingGridGeneration.h"
 #include "../loaders/TerrainLoader.h"
 #include "../loaders/ParticlesLoader.h"
@@ -145,6 +146,11 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
 
     if(loaderListener)
         loaderListener->loadState(1.0f, "all loaded");
+
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    WiiFrontEnd::raceStarting(mModeContext.mGameState);
+    mModeContext.mGameState.resetBeforeStartTimer();
+#endif
 
 #ifndef NO_OPENAL
     const STRPowerslide& strPowerslide = mModeContext.getGameState().getSTRPowerslide();
@@ -550,6 +556,20 @@ void BaseRaceMode::clearScene()
     mCameraMan.reset();
 
     mModeContext.mTrayMgr->getTraysLayer()->remove3D(mModeContext.mGameState.getArrowNode());
+
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    WiiFrontEnd::raceEnded();
+    // The OGRE layer has a single scene manager, so there is only one to delete.
+    mModeContext.mWindow->removeAllViewports();
+    mModeContext.mRoot->destroySceneManager(mSceneMgr);
+    mSceneMgr = NULL;
+    mSceneMgrCarUI = NULL;
+    WiiGX::Renderer::getInstance().clearScene();
+    Ogre::TextureManager::getSingleton().clear();
+    Ogre::MeshManager::getSingleton().clear();
+    Ogre::MaterialManager::getSingleton().clear();
+    return;
+#endif
 
     mSceneMgr->clearScene();
     mModeContext.mWindow->removeAllViewports();
@@ -1179,6 +1199,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         #if defined(WII_NATIVE_ASSET_PIPELINE)
         WiiInput::Update();
         WiiGX::Renderer& gx = WiiGX::Renderer::getInstance();
+        gx.setSceneShift(0.1244f);//the height of the dashboard
         gx.setFramePresentEnabled(true);
         gx.beginFrame();
         gx.renderTerrainBuffer();
@@ -1232,8 +1253,9 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
             }
             WiiDebugLog("[WII_AUTO] autodrive=%d\n", sAutoDrive ? 1 : 0);
         }
-        WiiInput::InputManager& wiiIn = WiiInput::InputManager::getInstance();
-        if(!mModeContext.mGameState.getRaceStarted())
+        // The lights change at 0.2, 4.2 and 6.2 seconds.
+        if(!mModeContext.mGameState.getRaceStarted() && !mModeContext.mGameState.isGamePaused() &&
+            mModeContext.mGameState.getBeforeStartTimerTime() > 6200)
         {
             mModeContext.mGameState.getPlayerCar().raceStarted();
             mModeContext.mGameState.getPlayerCar().getLapUtils().resetLapTimer();
@@ -1246,25 +1268,24 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 aiCar.getLapUtils().resetLapTimer();
             }
             mModeContext.mGameState.setRaceStarted(true);
-            WiiDebugLog("[WII_RACE] auto-started for Wii bring-up\n");
+            WiiDebugLog("[WII_RACE] started\n");
         }
-        // Classic Controller or Nunchuk stick; or a Wiimote held sideways, where
-        // the D-pad's up and down point left and right.
-        float steer = wiiIn.getStickX(0);
+        const WiiInput::Controls& controls = WiiInput::getControls();
+        const bool finished = mModeContext.mGameState.getRaceFinished();
+        float steer = controls.steer;
         bool autoThrottle = true;
-        if(wiiIn.isButtonPressed(0, WPAD_BUTTON_UP))
-            steer = -1.0f;
-        if(wiiIn.isButtonPressed(0, WPAD_BUTTON_DOWN))
-            steer = 1.0f;
         if(sAutoDrive)
         {
             // Test mode: follow the line recorded for the first AI car, which
             // goes round the posts and rocks. It is stored in physics space.
             PSPlayerCar& car = mModeContext.mGameState.getPlayerCar();
             static std::vector<Ogre::Vector3> sLine;
+            static std::string sLineTrack;
             static unsigned int sFrame = 0;
-            if(sLine.empty())
+            if(sLine.empty() || sLineTrack != mModeContext.mGameState.getTrackName())
             {
+                sLine.clear();
+                sLineTrack = mModeContext.mGameState.getTrackName();
                 const std::vector<AIData>& data = mModeContext.mGameState.getAICar(0).getAIData().aiData;
                 for(size_t q = 0; q < data.size(); ++q)
                     sLine.push_back(Ogre::Vector3(data[q].pos.x, data[q].pos.y, -data[q].pos.z));
@@ -1311,23 +1332,11 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         }
         // In the physics code a left turn is positive.
         playerPhysics->setSteering(-steer);
-        const bool accel = (sAutoDrive && autoThrottle)
-            || wiiIn.isButtonPressed(0, WiiInput::InputManager::CLASSIC_BTN_A)
-            || wiiIn.isButtonPressed(0, WiiInput::InputManager::NUNCHUK_BTN_Z)
-            || wiiIn.isButtonPressed(0, WPAD_BUTTON_2);
-        const bool brake = wiiIn.isButtonPressed(0, WiiInput::InputManager::CLASSIC_BTN_B)
-            || wiiIn.isButtonPressed(0, WiiInput::InputManager::NUNCHUK_BTN_C)
-            || wiiIn.isButtonPressed(0, WPAD_BUTTON_1);
+        const bool accel = !finished && ((sAutoDrive && autoThrottle) || controls.accelerate);
+        const bool brake = finished || controls.brake;
         mModeContext.mGameState.getPlayerCar().setAcceleration(accel);
         playerPhysics->setThrottle(accel ? 1.0f : 0.0f);
         playerPhysics->setBrakes(brake ? 1.0f : 0.0f);
-        if(wiiIn.isButtonJustPressed(0, WiiInput::InputManager::CLASSIC_BTN_PLUS | WPAD_BUTTON_PLUS))
-        {
-            if(mModeContext.mGameState.isGamePaused())
-                mModeContext.mGameState.resetGamePaused();
-            else
-                mModeContext.mGameState.setGamePaused();
-        }
         static int sInputLog = 0;
         if(sInputLog < 5)
         {
@@ -1414,6 +1423,20 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         // The game's own chase camera, updated by the physics step above.
         if(haveCar && mCamera)
         {
+            if(mModeContext.mGameState.getRaceFinished())
+            {
+                // Watch from beside the finish line.
+                Ogre::Vector3 back = mCamera->getPosition() - carPos;
+                if(back.length() > 1.0f)
+                {
+                    back.normalise();
+                    Ogre::Vector3 side = Ogre::Vector3::UNIT_Y.crossProduct(back);
+                    side.normalise();
+                    Ogre::Quaternion look;
+                    look.FromAxes(side, back.crossProduct(side), back);
+                    mCamera->setOrientation(look);
+                }
+            }
             const Ogre::Vector3& cp = mCamera->getPosition();
             const Ogre::Quaternion& cq = mCamera->getOrientation();
             const float camPos[3] = {cp.x, cp.y, cp.z};
@@ -1427,6 +1450,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 ++sCamLog;
             }
         }
+        gx.setSceneShift(0.1244f);//the height of the dashboard
         gx.setFramePresentEnabled(true);
         gx.beginFrame();
         gx.renderTerrainBuffer();
@@ -1465,6 +1489,8 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                         static_cast<unsigned int>(car->getLapUtils().getCurrentLap()), static_cast<float>(car->getLapUtils().getLapPosition()));
                 }
         }
+        WiiFrontEnd::raceFrame(mModeContext.mGameState, static_cast<int>(mLapController.getTotalPosition(0)),
+            static_cast<int>(mLapController.getTotalCars()), mStaticMeshProcesser);
         gx.endFrame();
         gx.setFramePresentEnabled(false);
     }
@@ -2017,6 +2043,10 @@ void BaseRaceMode::onLapFinished()
         Ogre::Real lastLapTime = gameState.getPlayerCar().getLapUtils().getLastLapTime();
         std::string time = Tools::SecondsToString(lastLapTime);
         std::string lapS = Conversions::DMToString(lap);
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        if(lap >= 1 && lap < gameState.getLapsCount())
+            WiiFrontEnd::message((lap + 1 == gameState.getLapsCount() ? std::string("LAST LAP     ") : "LAP " + lapS + "     ") + time);
+#endif
         mUIRace->addMiscPanelText("Lap finished " + Ogre::String(lapS) + ": [" + Ogre::String(time) + "]", gameState.getSTRPowerslide().getTrackTimeTrialColor(gameState.getTrackName()));
 
         if(mModeContext.getGameModeSwitcher()->getMode() == ModeRaceTimetrial)
@@ -2083,6 +2113,9 @@ void BaseRaceMode::onLapFinished()
                 if(isBestBeaten)
                 {
                     std::string bestTime = Tools::SecondsToString(gameState.getPlayerCar().getLapUtils().getBestLapTime());
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+                    WiiFrontEnd::message("NEW TRACK RECORD     " + bestTime);
+#endif
                     mUIRace->addMiscPanelText("Track record updated: [" + bestTime + "]", Ogre::ColourValue::Red);
                 }
             }

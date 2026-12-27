@@ -68,6 +68,8 @@ public:
     std::string getBackRWheelColliderString(){return mWheelBackRColliderString;}
 
     virtual size_t getCurrentLap() const = 0;
+    // One value per 1000 rpm: "frequency 0" to "2" and "volume 0" to "2".
+    std::vector<float> getSoundCurve(const std::string& name) const;
     virtual Ogre::Real getLapPosition() const = 0;
 
 protected:

@@ -16,6 +16,8 @@
 
 #include "../InputHandler.h"
 
+#include "../gamemodes/WiiFrontEnd.h"
+
 GameModeSwitcher::GameModeSwitcher(const ModeContext& modeContext)
     : mContext(modeContext),
     mGameMode(ModeMenu), mIsSwitchMode(false),
@@ -89,23 +91,44 @@ GameModeSwitcher::GameModeSwitcher(const ModeContext& modeContext)
     mIsInitialLoadPassed = true;
 
 #if defined(WII) || defined(__wii__)
-    switchMode(ModeRaceSingle);
-    WiiGX::Renderer::getInstance().presentProbeColor(0, 255, 255, 255);
+    mMenuMode.reset();
+    WiiFrontEnd::menu(mContext.getGameState());
+    startWiiRace();
+#endif
+}
 
-    // Wii bring-up: force immediate transition state so frameEnded enters race init branch.
-    mGameMode = ModeMenu;
-    mGameModeNext = ModeRaceSingle;
-    mIsSwitchMode = true;
-
-    WiiGX::Renderer::getInstance().presentProbeColor(0, 240, 255, 255);
-    frameEnded();
-
-    // Prevent re-entry: after initial switch, lock to race mode.
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+void GameModeSwitcher::startWiiRace()
+{
     mGameMode = ModeRaceSingle;
     mGameModeNext = ModeRaceSingle;
     mIsSwitchMode = false;
-#endif
+    mPlayerMode = std::make_shared<SinglePlayerMode>(mContext);
+    mPlayerMode->initData(this);
+    mPlayerMode->initCamera();
 }
+
+void GameModeSwitcher::wiiFrameEnded()
+{
+    WiiFrontEnd::Action action = WiiFrontEnd::takeAction();
+    if(action == WiiFrontEnd::Nothing)
+        return;
+
+    finishBoardVec board;
+    const bool finished = mContext.mGameState.getRaceFinished();
+    if(finished)
+    {
+        mContext.setLapController(mPlayerMode->getLapController());
+        board = FinishBoard::prepareFinishBoard(mContext);
+    }
+    clear();
+    if(finished)
+        action = WiiFrontEnd::results(mContext.getGameState(), board);
+    if(action == WiiFrontEnd::BackToMenu)
+        WiiFrontEnd::menu(mContext.getGameState());
+    startWiiRace();
+}
+#endif
 
 GameModeSwitcher::~GameModeSwitcher()
 {
@@ -141,18 +164,14 @@ void GameModeSwitcher::frameRenderingQueued(const Ogre::FrameEvent &evt)
  */
 void GameModeSwitcher::frameEnded()
 {
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    wiiFrameEnded();
+    return;
+#endif
+
     bool modeRace = mGameMode == ModeRaceSingle || mGameMode == ModeRaceChampionship || mGameMode == ModeRaceTimetrial ||mGameMode == ModeRaceMulti;
     bool modeRaceNext = mGameModeNext == ModeRaceSingle || mGameModeNext == ModeRaceChampionship || mGameModeNext == ModeRaceTimetrial || mGameModeNext == ModeRaceMulti;
 
-#if defined(WII_NATIVE_ASSET_PIPELINE)
-    if(modeRace)
-    {
-        // Native Wii terrain bring-up: keep race mode stable even when
-        // vehicle/physics init is intentionally stubbed.
-        mGameModeNext = mGameMode;
-        mIsSwitchMode = false;
-    }
-#endif
 
     if(mIsRecreate)
     {
@@ -717,11 +736,8 @@ void GameModeSwitcher::clear()
 void GameModeSwitcher::loadState(float percent, const std::string& info)
 {
 #if defined(WII) || defined(__wii__)
-    if(!mIsInitialLoadPassed)
-    {
-        WiiGX::Renderer::getInstance().presentProbeColor(16, 16, 136, 255);
-        return;
-    }
+    WiiFrontEnd::loading(mContext.getGameState(), percent);
+    return;
 #endif
 
     //consume input events

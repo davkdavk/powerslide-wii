@@ -1265,6 +1265,7 @@ namespace Ogre
     {
     public:
         static TextureManager& getSingleton() { static TextureManager tm; return tm; }
+        void clear() { mTextures.clear(); }
         static TextureManager* getSingletonPtr() { return &getSingleton(); }
         TexturePtr loadImage(const String& name, const String& group, const Image& image, TextureType type, int mipmaps = 0)
         {
@@ -1641,6 +1642,7 @@ namespace Ogre
     {
     public:
         static MeshManager& getSingleton() { static MeshManager m; return m; }
+        void clear() { mMeshes.clear(); }
         MeshPtr createManual(const String& name, const String& group)
         {
             MeshPtr m(new Mesh(name));
@@ -1668,6 +1670,7 @@ namespace Ogre
 
         static MaterialManager& getSingleton() { static MaterialManager m; return m; }
         static MaterialManager* getSingletonPtr() { return &getSingleton(); }
+        void clear() { mResources.clear(); }
 
         MaterialPtr create(const String& name, const String& group = "General")
         {

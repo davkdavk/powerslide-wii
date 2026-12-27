@@ -44,7 +44,7 @@ export LD	:=	$(CXX)
 
 
 # Libraries - order matters!
-LIBS		:=	-lfat -lwiiuse -lbte -logc -lm
+LIBS		:=	-lfat -lasnd -lwiiuse -lbte -logc -lm
 
 # Library paths  
 LIBPATHS	:=	-L$(LIBOGC_LIB) -L$(DEVKITPPC)/lib

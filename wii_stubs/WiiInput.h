@@ -109,6 +109,18 @@ namespace WiiInput
     
     void Init();
     void Update();
+
+    // What the player wants, whichever controller is in use: Wii Remote on its
+    // side, with a Nunchuk, Classic Controller, or GameCube controller.
+    struct Controls
+    {
+        // Held. steer is -1 left to 1 right; buttons ramp up like a real wheel.
+        float steer;
+        bool accelerate, brake;
+        // True for one frame. Directions repeat while held.
+        bool up, down, left, right, accept, back, pause;
+    };
+    const Controls& getControls();
 }
 
 #endif
