@@ -2,9 +2,11 @@
 #define CHAMPIONSHIP
 
 #include <map>
+#include <stdio.h>
 #include <vector>
 
 #include "FinishBoard.h"
+#include "../Enums.h"
 #include "../includes/OgreInclude.h"
 
 class ModeContext;
@@ -27,6 +29,13 @@ public:
 
     bool getIsShownLeaderboard() const{ return mIsShownLeaderboardAfterFinish;}
     void setShownLeaderboard(){mIsShownLeaderboardAfterFinish = true;}
+
+    // For the save file: the races done and everybody's points so far.
+    void write(FILE* file) const;
+    bool read(FILE* file);
+
+    // Races in a championship of this level.
+    static size_t getTracksCount(AIStrength strength);
 
     static std::string getAwardString(int index, const ModeContext& modeContext, size_t carIndex, size_t trackIndex = 0);
     static std::string getUnlockedString(int index);

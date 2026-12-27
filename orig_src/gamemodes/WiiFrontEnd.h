@@ -15,11 +15,18 @@ class StaticMeshProcesser;
 
 namespace WiiFrontEnd
 {
-    enum Action { Nothing, Restart, BackToMenu };
+    enum Action
+    {
+        Nothing, Restart, BackToMenu,
+        LeaveRace,  // championship: this race is lost, the next one follows
+        GiveUp,     // championship: over
+        QuitGame
+    };
 
-    // Shows the menu until a race is chosen, and puts the choices in gameState.
-    void menu(GameState& gameState);
-    void loading(const GameState& gameState, float done);
+    // Shows the menus until a race is chosen, and puts the choices in gameState.
+    // Returns ModeRaceSingle, ModeRaceTimetrial or ModeRaceChampionship.
+    GameMode menu(GameState& gameState);
+    void loading(GameState& gameState, float done);
 
     // Stops with an explanation if the files for this race are not on the card.
     void checkFiles(const GameState& gameState);
@@ -33,7 +40,18 @@ namespace WiiFrontEnd
 
     // What the player chose in the pause screen, or after the finish.
     Action takeAction();
-    Action results(const GameState& gameState, const finishBoardVec& board);
+
+    // These return true if the player wants to race on, false for the menu.
+    bool results(const GameState& gameState, const finishBoardVec& board, bool championship);
+    bool standings(GameState& gameState, const finishBoardVec& board);
+    bool trialRecords(GameState& gameState, float bestLap);
+    // The end of a championship, or a trophy.
+    bool awards(bool won, const std::vector<std::string>& lines, bool offerRetry);
+
+    // Level, trophies and the championship under way are kept in wii_progress.txt.
+    // player.str belongs to the PC game and is only read.
+    void saveProgress(GameState& gameState);
+    void keepChampionship(GameState& gameState, bool running);
 }
 
 #endif

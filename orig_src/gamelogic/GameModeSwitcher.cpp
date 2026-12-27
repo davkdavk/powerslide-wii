@@ -97,17 +97,24 @@ GameModeSwitcher::GameModeSwitcher(const ModeContext& modeContext)
 
 #if defined(WII) || defined(__wii__)
     mMenuMode.reset();
-    WiiFrontEnd::menu(mContext.getGameState());
-    startWiiRace();
+    startWiiRace(WiiFrontEnd::menu(mContext.getGameState()));
 #endif
 }
 
 #if defined(WII_NATIVE_ASSET_PIPELINE)
-void GameModeSwitcher::startWiiRace()
+void GameModeSwitcher::startWiiRace(GameMode mode)
 {
-    mGameMode = ModeRaceSingle;
-    mGameModeNext = ModeRaceSingle;
+    GameState& gameState = mContext.getGameState();
+    mGameMode = mode;
+    mGameModeNext = mode;
     mIsSwitchMode = false;
+    if(mode == ModeRaceChampionship)
+    {
+        const std::vector<std::string> availTracks = gameState.getSTRPowerslide().getArrayValue("", "available tracks");
+        gameState.setRaceParameters(availTracks[gameState.getChampionship().getCurrentTrack()], gameState.getAIStrength());
+        gameState.setAICountInRace(gameState.getAICount());
+        WiiFrontEnd::checkFiles(gameState);
+    }
     mPlayerMode = std::make_shared<SinglePlayerMode>(mContext);
     mPlayerMode->initData(this);
     mPlayerMode->initCamera();
@@ -116,27 +123,108 @@ void GameModeSwitcher::startWiiRace()
 
 void GameModeSwitcher::wiiFrameEnded()
 {
-    WiiFrontEnd::Action action = WiiFrontEnd::takeAction();
+    const WiiFrontEnd::Action action = WiiFrontEnd::takeAction();
     if(action == WiiFrontEnd::Nothing)
         return;
 
-    finishBoardVec board;
-    const bool finished = mContext.mGameState.getRaceFinished();
+    GameState& gameState = mContext.getGameState();
+    const GameMode mode = mGameMode;
+    const float bestLap = gameState.getPlayerCar().getLapUtils().getBestLapTime();
+    // Leaving a championship race early counts as coming last, as on the PC.
+    const bool finished = gameState.getRaceFinished() || (mode == ModeRaceChampionship && action == WiiFrontEnd::LeaveRace);
     if(finished)
     {
         mContext.setLapController(mPlayerMode->getLapController());
-        board = FinishBoard::prepareFinishBoard(mContext);
+        mContext.setFinishBoard(FinishBoard::prepareFinishBoard(mContext));
     }
     clear();
     WiiDebugLog("[HEAP] race cleared: %u KB in use\n", static_cast<unsigned int>(mallinfo().uordblks / 1024));
 #if defined(LEAKCHECK)
     leakReport();
 #endif
-    if(finished)
-        action = WiiFrontEnd::results(mContext.getGameState(), board);
-    if(action == WiiFrontEnd::BackToMenu)
-        WiiFrontEnd::menu(mContext.getGameState());
-    startWiiRace();
+
+    if(mode == ModeRaceTimetrial)
+        gameState.updateHiscores(gameState.getPlayerCar().getCharacterName(), gameState.getPlayerName(), bestLap);
+    if(mode == ModeRaceSingle)
+        wiiHotLap(bestLap);
+    if(action == WiiFrontEnd::QuitGame)
+        exit(0);
+
+    bool raceOn = action == WiiFrontEnd::Restart;
+    if(mode == ModeRaceTimetrial && !raceOn)
+        raceOn = WiiFrontEnd::trialRecords(gameState, bestLap);
+    else if(mode == ModeRaceChampionship && finished)
+        raceOn = wiiChampionshipRaceOver(bestLap);
+    else if(mode == ModeRaceChampionship && !raceOn)
+        WiiFrontEnd::keepChampionship(gameState, false);//given up
+    else if(finished)
+        raceOn = WiiFrontEnd::results(gameState, mContext.getFinishBoard(), false);
+
+    startWiiRace(raceOn ? mode : WiiFrontEnd::menu(gameState));
+}
+
+// A lap under Ratbag's own time earns a trophy once per track.
+void GameModeSwitcher::wiiHotLap(float bestLap)
+{
+    size_t trackIndex;
+    if(!Championship::checkEmergentGunBeaten(mContext, bestLap, trackIndex))
+        return;
+    mContext.getGameState().getPlayerData().fruit[trackIndex + Championship::mBeatEmergentGunFruitOffset] = true;
+    WiiFrontEnd::saveProgress(mContext.getGameState());
+    WiiFrontEnd::awards(true, std::vector<std::string>(1, Championship::getAwardString(10, mContext, 0, trackIndex)), false);
+}
+
+// The same steps as for the PC in frameEnded() and UIMainMenu::switchState().
+bool GameModeSwitcher::wiiChampionshipRaceOver(float bestLap)
+{
+    GameState& gameState = mContext.getGameState();
+    Championship& championship = gameState.getChampionship();
+    championship.trackFinished(mContext, bestLap);
+
+    std::vector<std::string> lines;
+    if(championship.isFinished() && championship.isFruitsAvailable())
+    {
+        const std::vector<size_t> fruits = championship.getAvailableFruits();
+        STRPlayerSettings::PlayerData& playerData = gameState.getPlayerData();
+        const bool unlocked = fruits[0] < Championship::mEveryWinnerFruitOffset;
+        if(unlocked)
+            playerData.level = static_cast<AIStrength>(Ogre::Math::Clamp(playerData.level + 1, 0, 3));
+        for(size_t q = 0; q < fruits.size(); ++q)
+        {
+            const size_t fruit = fruits[q];
+            playerData.fruit[fruit] = true;
+            // Awards 0-7 have a line each; the others share one per kind and name the car or track.
+            if(fruit < Championship::mExpertCarFruitOffset)
+                lines.push_back(Championship::getAwardString(fruit, mContext, 0));
+            else if(fruit < Championship::mInsaneCarFruitOffset)
+                lines.push_back(Championship::getAwardString(8, mContext, fruit - Championship::mExpertCarFruitOffset));
+            else if(fruit < Championship::mBeatEmergentGunFruitOffset)
+                lines.push_back(Championship::getAwardString(9, mContext, fruit - Championship::mInsaneCarFruitOffset));
+            else if(fruit < static_cast<size_t>(Championship::mBrusselFruitOffset))
+                lines.push_back(Championship::getAwardString(10, mContext, 0, fruit - Championship::mBeatEmergentGunFruitOffset));
+            else
+                lines.push_back(Championship::getAwardString(11, mContext, 0));
+            if(q == 0 && unlocked)
+                lines.push_back(Championship::getUnlockedString(fruit));
+        }
+    }
+    // Saved before any screen, in case the console is switched off there.
+    WiiFrontEnd::keepChampionship(gameState, !championship.isFinished());
+    WiiDebugLog("[CHAMP] race %u done, finished=%d level=%d awards=%u\n", static_cast<unsigned int>(championship.getCurrentTrack()),
+        championship.isFinished() ? 1 : 0, static_cast<int>(gameState.getPlayerData().level), static_cast<unsigned int>(lines.size()));
+
+    WiiFrontEnd::results(gameState, mContext.getFinishBoard(), true);
+    const finishBoardVec leaderboard = championship.getLeaderboard();
+    const bool raceOn = WiiFrontEnd::standings(gameState, leaderboard);
+    if(!championship.isFinished())
+        return raceOn;
+
+    const bool won = leaderboard[0].mIsPlayer;
+    if(!WiiFrontEnd::awards(won, lines, !won))
+        return false;
+    championship.init();
+    WiiFrontEnd::keepChampionship(gameState, true);
+    return true;
 }
 #endif
 

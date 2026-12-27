@@ -16,6 +16,45 @@ void Championship::init()
 
 }
 
+void Championship::write(FILE* file) const
+{
+    fprintf(file, "%u %u %s %u\n", static_cast<unsigned int>(mCurrentTrack), static_cast<unsigned int>(mUserPoints),
+        mUserCharacter.empty() ? "-" : mUserCharacter.c_str(), static_cast<unsigned int>(mCharToPoints.size()));
+    for(std::map<std::string, size_t>::const_iterator i = mCharToPoints.begin(); i != mCharToPoints.end(); ++i)
+        fprintf(file, "%s %u\n", (*i).first.c_str(), static_cast<unsigned int>((*i).second));
+    fprintf(file, "%u", static_cast<unsigned int>(mAvailableEmergentGunBeatenTracks.size()));
+    for(size_t q = 0; q < mAvailableEmergentGunBeatenTracks.size(); ++q)
+        fprintf(file, " %u", static_cast<unsigned int>(mAvailableEmergentGunBeatenTracks[q]));
+    fprintf(file, "\n");
+}
+
+bool Championship::read(FILE* file)
+{
+    init();
+    unsigned int track, points, amount;
+    char name[64];
+    if(fscanf(file, "%u %u %63s %u", &track, &points, name, &amount) != 4 || track >= 8 || amount > 11)
+        return false;
+    mCurrentTrack = track;
+    mUserPoints = points;
+    mUserCharacter = name;
+    for(unsigned int q = 0; q < amount; ++q)
+    {
+        if(fscanf(file, "%63s %u", name, &points) != 2)
+            return false;
+        mCharToPoints[name] = points;
+    }
+    if(fscanf(file, "%u", &amount) != 1 || amount > 8)
+        return false;
+    for(unsigned int q = 0; q < amount; ++q)
+    {
+        if(fscanf(file, "%u", &points) != 1 || points < mBeatEmergentGunFruitOffset || points >= static_cast<unsigned int>(mBrusselFruitOffset))
+            return false;
+        mAvailableEmergentGunBeatenTracks.push_back(points);
+    }
+    return true;
+}
+
 void Championship::trackFinished(const ModeContext& modeContext, Ogre::Real bestLap)
 {
     mIsShownLeaderboardAfterFinish = false;
@@ -59,25 +98,8 @@ void Championship::trackFinished(const ModeContext& modeContext, Ogre::Real best
     //check finished
     {
 
-        AIStrength strength = modeContext.getGameState().getAIStrength();
-
-        if(strength == Easy)
-        {
-            if(mCurrentTrack >= 3)
-                mIsFinished = true;
-        }
-
-        if(strength == Medium)
-        {
-            if(mCurrentTrack >= 5)
-                mIsFinished = true;
-        }
-
-        if(strength == Hard || strength == Insane)
-        {
-            if(mCurrentTrack >= 8)
-                mIsFinished = true;
-        }
+        if(mCurrentTrack >= getTracksCount(modeContext.getGameState().getAIStrength()))
+            mIsFinished = true;
     }
 
     //check fruts
@@ -156,6 +178,11 @@ void Championship::trackFinished(const ModeContext& modeContext, Ogre::Real best
 
     }
 
+}
+
+size_t Championship::getTracksCount(AIStrength strength)
+{
+    return strength == Easy ? 3 : strength == Medium ? 5 : 8;
 }
 
 size_t Championship::getPointsFromPosition(size_t position) const
