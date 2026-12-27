@@ -38,6 +38,11 @@ public:
 
     std::string getCharacterName() const{return mCharacterName;}
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    // Writes a new best lap to the card. Called when the player leaves, as it is too slow for while driving.
+    void saveIfNew(const std::string& dataDir);
+#endif
+
     static const std::string mFileName;
 
 private:
@@ -56,6 +61,8 @@ private:
 
     Ogre::Real mGhostBestLapTime;
     bool mIsGhostVisible;
+    bool mIsNew;            // best lap not on the card yet
+    size_t mPlaybackIndex;  // where the last search ended
 
     GhostData mTimedPositions;
     GhostData mTimedPositionsPrev;

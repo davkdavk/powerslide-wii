@@ -34,7 +34,6 @@ public:
     void frameRenderingQueued(const Ogre::FrameEvent &evt);
     void frameEnded();
 #if defined(WII_NATIVE_ASSET_PIPELINE)
-    void startWiiRace();
     void wiiFrameEnded();
 #endif
 
@@ -103,6 +102,12 @@ private:
 
     void clear();
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    void startWiiRace(GameMode mode);
+    // True to race on, false for the menu.
+    bool wiiChampionshipRaceOver(float bestLap);
+    void wiiHotLap(float bestLap);
+#endif
 };
 
 #endif

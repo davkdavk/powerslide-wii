@@ -1,6 +1,10 @@
 
 #include "TrialGhost.h"
 
+#include <algorithm>
+#include <stdio.h>
+#include <string.h>
+
 #include "../tools/Tools.h"
 #include "../tools/SectionsFile.h"
 
@@ -8,6 +12,36 @@
 
 namespace{
     const size_t maxRecordedSamples = 10000;
+
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    // The PC writes its structures as they are in memory, in the PC's byte order, with all tracks in
+    // one file. Here each track has its own file, so that saving one does not rewrite the rest.
+    // It starts with this number, so a file in the other byte order is refused.
+    const Ogre::uint32 kGhostMagic = 0x50534731;//PSG1
+    const size_t kGhostFloats = 1 + 7 * (InitialVehicleSetup::mWheelsAmount + 1);
+    // Points are blended when played, so 30 a second is enough and saves memory.
+    const Ogre::Real kGhostStep = 1.0f / 31.0f;
+
+    std::string ghostFile(const std::string& dataDir, const std::string& trackName)
+    {
+        std::string name = trackName;
+        std::replace(name.begin(), name.end(), ' ', '_');
+        return dataDir + "/wii_ghost_" + name + ".dat";
+    }
+
+    float* put(float* to, const Ogre::Vector3& v, const Ogre::Quaternion& r)
+    {
+        const float all[7] = {v.x, v.y, v.z, r.w, r.x, r.y, r.z};
+        return std::copy(all, all + 7, to);
+    }
+
+    const float* get(const float* from, Ogre::Vector3& v, Ogre::Quaternion& r)
+    {
+        v = Ogre::Vector3(from[0], from[1], from[2]);
+        r = Ogre::Quaternion(from[3], from[4], from[5], from[6]);
+        return from + 7;
+    }
+#endif
 }
 
 const std::string TrialGhost::mFileName = "hiscores.dat";
@@ -27,6 +61,14 @@ GhostPos::GhostPos(PSBaseGraphicsVehicle& playerCar)
     }
 }
 
+namespace{
+    // The same rotation can be written with either sign; take the one that turns the short way.
+    Ogre::Quaternion nearer(const Ogre::Quaternion& to, const Ogre::Quaternion& from)
+    {
+        return from.Dot(to) < 0.0f ? -to : to;
+    }
+}
+
 GhostPos GhostPos::lerp(const GhostPos& other, Ogre::Real min, Ogre::Real max, Ogre::Real cur) const
 {
     GhostPos ret;
@@ -34,13 +76,13 @@ GhostPos GhostPos::lerp(const GhostPos& other, Ogre::Real min, Ogre::Real max, O
     Ogre::Real step = (cur - min) / (max - min);
 
     ret.chassisPos = Tools::lerp(chassisPos, other.chassisPos, step);
-    ret.chassisRot = Ogre::Quaternion::Slerp(step, chassisRot, other.chassisRot);
+    ret.chassisRot = Ogre::Quaternion::Slerp(step, chassisRot, nearer(other.chassisRot, chassisRot));
     //ret.chassisRot = Tools::lerp(chassisRot, other.chassisRot, step);
 
     for(size_t q = 0; q < InitialVehicleSetup::mWheelsAmount; ++q)
     {
         ret.wheelPos[q] = Tools::lerp(wheelPos[q], other.wheelPos[q], step);
-        ret.wheelRot[q] = Ogre::Quaternion::Slerp(step, wheelRot[q], other.wheelRot[q]);
+        ret.wheelRot[q] = Ogre::Quaternion::Slerp(step, wheelRot[q], nearer(other.wheelRot[q], wheelRot[q]));
         //ret.wheelRot[q] = Tools::lerp(wheelRot[q], other.wheelRot[q], step);
     }
 
@@ -53,6 +95,8 @@ void TrialGhost::init(const std::string& dataDir, const std::string& trackName, 
     mTimedPositionsPrev.clear();
     mGhostBestLapTime = 0.0f;
     mIsGhostVisible = false;
+    mIsNew = false;
+    mPlaybackIndex = 0;
 
     mTimeIncWeightingRecord.clear();
     mPrevTimeRecord = 0.0f;
@@ -71,6 +115,10 @@ void TrialGhost::init(const std::string& dataDir, const std::string& trackName, 
 
 void TrialGhost::storePoint(const GhostPos& pos, Ogre::Real time)
 {
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    if(!mTimedPositions.empty() && time - mPrevTimeRecord < kGhostStep)
+        return;
+#endif
     if(mTimedPositions.size() < maxRecordedSamples)
     {
         Ogre::Real timeDiff = time - mPrevTimeRecord;
@@ -129,7 +177,11 @@ GhostPos TrialGhost::getInterpolatedPoint(Ogre::Real time)
     {
         res = mTimedPositionsPrev[0].second;
 
-        for(size_t q = 0; q < mTimedPositionsPrev.size() - 1; ++q)
+        // Time only runs forward within a lap, so carry on from the last place found.
+        if(mPlaybackIndex >= mTimedPositionsPrev.size() || mWeightedTimePlayback < mTimedPositionsPrev[mPlaybackIndex].first)
+            mPlaybackIndex = 0;
+
+        for(size_t q = mPlaybackIndex; q + 1 < mTimedPositionsPrev.size(); ++q)
         {
             Ogre::Real timeA = mTimedPositionsPrev[q + 0].first;
             Ogre::Real timeB = mTimedPositionsPrev[q + 1].first;
@@ -137,6 +189,7 @@ GhostPos TrialGhost::getInterpolatedPoint(Ogre::Real time)
             if(mWeightedTimePlayback >= timeA && mWeightedTimePlayback < timeB)
             {
                 res = mTimedPositionsPrev[q + 0].second.lerp(mTimedPositionsPrev[q + 1].second, timeA, timeB, mWeightedTimePlayback);
+                mPlaybackIndex = q;
 
                 break;
             }
@@ -191,6 +244,7 @@ void TrialGhost::swapData()
 void TrialGhost::clearCurrent()
 {
     mTimedPositions.clear();
+    mPlaybackIndex = 0;
 
     mTimeIncWeightingRecord.clear();
     mPrevTimeRecord = 0.0f;
@@ -254,6 +308,78 @@ void TrialGhost::load()
     }
 }
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+void TrialGhost::saveBinToFile(const std::string& dataDir)
+{
+    mIsNew = true;
+}
+
+void TrialGhost::saveIfNew(const std::string& dataDir)
+{
+    if(!mIsNew || mTimedPositionsPrev.empty())
+        return;
+    mIsNew = false;
+
+    std::vector<float> data(mTimedPositionsPrev.size() * kGhostFloats);
+    float* to = &data[0];
+    for(size_t q = 0; q < mTimedPositionsPrev.size(); ++q)
+    {
+        const GhostPos& pos = mTimedPositionsPrev[q].second;
+        *to++ = mTimedPositionsPrev[q].first;
+        to = put(to, pos.chassisPos, pos.chassisRot);
+        for(size_t w = 0; w < InitialVehicleSetup::mWheelsAmount; ++w)
+            to = put(to, pos.wheelPos[w], pos.wheelRot[w]);
+    }
+
+    FILE* f = fopen(ghostFile(dataDir, mTrackName).c_str(), "wb");
+    if(!f)
+        return;
+    const Ogre::uint32 head[2] = {kGhostMagic, static_cast<Ogre::uint32>(mTimedPositionsPrev.size())};
+    char name[32] = "";
+    strncpy(name, mCharacterName.c_str(), sizeof(name) - 1);
+    fwrite(head, sizeof(head), 1, f);
+    fwrite(&mGhostBestLapTime, sizeof(float), 1, f);
+    fwrite(name, sizeof(name), 1, f);
+    fwrite(&data[0], sizeof(float), data.size(), f);
+    fclose(f);
+}
+
+void TrialGhost::loadBinFromFile(const std::string& dataDir)
+{
+    FILE* f = fopen(ghostFile(dataDir, mTrackName).c_str(), "rb");
+    if(!f)
+        return;
+    Ogre::uint32 head[2] = {0, 0};
+    float best = 0.0f;
+    char name[32] = "";
+    std::vector<float> data;
+    bool ok = fread(head, sizeof(head), 1, f) == 1 && head[0] == kGhostMagic && head[1] > 0 && head[1] <= maxRecordedSamples &&
+        fread(&best, sizeof(float), 1, f) == 1 && best > 0.0f && fread(name, sizeof(name), 1, f) == 1;
+    if(ok)
+    {
+        data.resize(head[1] * kGhostFloats);
+        ok = fread(&data[0], sizeof(float), data.size(), f) == data.size();
+    }
+    fclose(f);
+    if(!ok)
+        return;
+
+    mTimedPositionsPrev.resize(head[1]);
+    const float* from = &data[0];
+    for(size_t q = 0; q < mTimedPositionsPrev.size(); ++q)
+    {
+        GhostPos& pos = mTimedPositionsPrev[q].second;
+        mTimedPositionsPrev[q].first = *from++;
+        from = get(from, pos.chassisPos, pos.chassisRot);
+        for(size_t w = 0; w < InitialVehicleSetup::mWheelsAmount; ++w)
+            from = get(from, pos.wheelPos[w], pos.wheelRot[w]);
+    }
+    name[sizeof(name) - 1] = 0;
+    mCharacterName = name;
+    mGhostBestLapTime = best;
+    mIsGhostVisible = true;
+}
+#else
 void TrialGhost::saveBinToFile(const std::string& dataDir)
 {
     SectionsFile sectionFile;
@@ -274,3 +400,4 @@ void TrialGhost::loadBinFromFile(const std::string& dataDir)
         mIsGhostVisible = true;
     }
 }
+#endif

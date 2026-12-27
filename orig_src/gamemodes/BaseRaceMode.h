@@ -166,6 +166,9 @@ private:
     TrialGhost mTrialGhost;
     bool mGhostVisible;
     bool mGhostUserVisible;
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    GhostPos mGhostPoint;//where the ghost is drawn
+#endif
 };
 
 

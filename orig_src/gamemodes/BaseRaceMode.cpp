@@ -533,6 +533,11 @@ void BaseRaceMode::initScene(LoaderListener* loaderListener)
 
 void BaseRaceMode::clearScene()
 {
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    if(mModeContext.getGameModeSwitcher()->getMode() == ModeRaceTimetrial)
+        mTrialGhost.saveIfNew(mModeContext.getGameState().getDataDir());
+#endif
+
     mUIRace->clearMiscPanelText();
     mUIRace->setVisibleFinishSign(false);
     mUIRace->setVisibleCheat(false, kmEmpty);
@@ -859,7 +864,15 @@ void BaseRaceMode::initModel(LoaderListener* loaderListener)
     if(mModeContext.getGameModeSwitcher()->getMode() == ModeRaceTimetrial)
     {
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[RACE] skipping ghost init on Wii\n");
+        const std::string player = mModeContext.getGameState().getPlayerCar().getCharacterName();
+        mTrialGhost.init(mModeContext.getGameState().getDataDir(), mModeContext.getGameState().getTrackNameAsOriginal(), player);
+        // The renderer draws cars by driver, so all the ghost needs is its driver's car loaded.
+        if(mTrialGhost.isVisible() && mTrialGhost.getCharacterName() != player)
+        {
+            Ogre::Entity* parts[5];
+            mModelsPool.getCopyOfVehicle(mModeContext.getGameState(), mTrialGhost.getCharacterName(), parts);
+        }
+        WiiDebugLog("[GHOST] stored=%d driver=%s\n", mTrialGhost.isVisible() ? 1 : 0, mTrialGhost.getCharacterName().c_str());
 #else
         mTrialGhost.init(mModeContext.getGameState().getDataDir(), mModeContext.getGameState().getTrackNameAsOriginal(), mModeContext.getGameState().getPlayerCar().getCharacterName());
 
@@ -1270,9 +1283,10 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
             }
             WiiDebugLog("[WII_AUTO] autodrive=%d\n", sAutoDrive ? 1 : 0);
         }
-        // The lights change at 0.2, 4.2 and 6.2 seconds.
+        // The lights change at 0.2, 4.2 and 6.2 seconds. A time trial has none.
+        const bool trial = mModeContext.getGameModeSwitcher()->getMode() == ModeRaceTimetrial;
         if(!mModeContext.mGameState.getRaceStarted() && !mModeContext.mGameState.isGamePaused() &&
-            mModeContext.mGameState.getBeforeStartTimerTime() > 6200)
+            (trial || mModeContext.mGameState.getBeforeStartTimerTime() > 6200))
         {
             mModeContext.mGameState.getPlayerCar().raceStarted();
             mModeContext.mGameState.getPlayerCar().getLapUtils().resetLapTimer();
@@ -1306,6 +1320,9 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 const std::vector<AIData>& data = mModeContext.mGameState.getAICar(0).getAIData().aiData;
                 for(size_t q = 0; q < data.size(); ++q)
                     sLine.push_back(Ogre::Vector3(data[q].pos.x, data[q].pos.y, -data[q].pos.z));
+                // No opponents are loaded in a time trial; the lap markers will do.
+                if(data.empty() || trial)
+                    sLine = car.getLapUtils().getTrackPositionsDebug();
             }
             if(car.getModelNode() && sLine.size() > 2)
             {
@@ -1560,6 +1577,17 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                     const float partPos[3] = {np.x, np.y, np.z};
                     const float partRot[4] = {nq.w, nq.x, nq.y, nq.z};
                     gx.renderCarPart(car->getCharacterName(), part, partPos, partRot);
+                }
+            }
+            if(mModeContext.getGameModeSwitcher()->getMode() == ModeRaceTimetrial && mTrialGhost.isVisible() && mModeContext.mGameState.getRaceStarted())
+            {
+                for(int part = 0; part < 5; ++part)
+                {
+                    const Ogre::Vector3& gp = part == 0 ? mGhostPoint.chassisPos : mGhostPoint.wheelPos[part - 1];
+                    const Ogre::Quaternion& gq = part == 0 ? mGhostPoint.chassisRot : mGhostPoint.wheelRot[part - 1];
+                    const float partPos[3] = {gp.x, gp.y, gp.z};
+                    const float partRot[4] = {gq.w, gq.x, gq.y, gq.z};
+                    gx.renderCarPart(mTrialGhost.getCharacterName(), part, partPos, partRot);
                 }
             }
             static unsigned int sRaceFrame = 0;
@@ -1949,6 +1977,9 @@ void BaseRaceMode::timeStepAfter(Physics * physics)
             if(mTrialGhost.isVisible() && mModeContext.mGameState.getGhostEnabled())
             {
                 GhostPos ghostPoint = mTrialGhost.getInterpolatedPoint(lapTime);
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+                mGhostPoint = ghostPoint;
+#else
                 if(mGhostVisible)
                 {
                     mGhost.repositionVehicle(ghostPoint.chassisPos, ghostPoint.chassisRot, ghostPoint.wheelPos, ghostPoint.wheelRot);
@@ -1971,6 +2002,7 @@ void BaseRaceMode::timeStepAfter(Physics * physics)
                     mGhost.setVisibility(false);
                     mGhostUser.setVisibility(false);
                 }
+#endif
             }
         }
     }
@@ -2170,7 +2202,12 @@ void BaseRaceMode::onLapFinished()
         std::string time = Tools::SecondsToString(lastLapTime);
         std::string lapS = Conversions::DMToString(lap);
 #if defined(WII_NATIVE_ASSET_PIPELINE)
-        if(lap >= 1 && lap < gameState.getLapsCount())
+        if(mModeContext.getGameModeSwitcher()->getMode() == ModeRaceTimetrial)
+        {
+            const bool best = lap > 1 && lastLapTime <= gameState.getPlayerCar().getLapUtils().getBestLapTime();
+            WiiFrontEnd::message((best ? std::string("BEST LAP     ") : "LAP " + lapS + "     ") + time);
+        }
+        else if(lap >= 1 && lap < gameState.getLapsCount())
             WiiFrontEnd::message((lap + 1 == gameState.getLapsCount() ? std::string("LAST LAP     ") : "LAP " + lapS + "     ") + time);
 #endif
         mUIRace->addMiscPanelText("Lap finished " + Ogre::String(lapS) + ": [" + Ogre::String(time) + "]", gameState.getSTRPowerslide().getTrackTimeTrialColor(gameState.getTrackName()));
@@ -2182,6 +2219,10 @@ void BaseRaceMode::onLapFinished()
             mUIRace->setMiscText(bestTime);
             mUIRace->setShowMiscText(true);
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+            mTrialGhost.lapFinished(bestLapTime, gameState.getDataDir(), gameState.isSupercar(), gameState.getPlayerCar().getCharacterName());
+            WiiDebugLog("[TRIAL] lap %u last=%.2f best=%.2f\n", static_cast<unsigned int>(lap), static_cast<float>(lastLapTime), static_cast<float>(bestLapTime));
+#else
             if(gameState.getGhostEnabled())
             {
                 bool isBestBeaten = mTrialGhost.lapFinished(bestLapTime, gameState.getDataDir(), gameState.isSupercar(), mGhostUser.getCharacterName());
@@ -2204,6 +2245,8 @@ void BaseRaceMode::onLapFinished()
                     }
                 }
             }
+
+#endif
 
             if (gameState.isLugeTrack())
             {
