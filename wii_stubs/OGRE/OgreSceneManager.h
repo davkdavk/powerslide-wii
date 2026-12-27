@@ -1072,7 +1072,7 @@ namespace Ogre
 
             guMtxIdentity(modelView);
             guMtxTransApply(modelView, modelView, 0.0f, 0.0f, -50.0f);
-            guMtxConcat(view, modelView, modelView);
+            c_guMtxConcat(view, modelView, modelView);
             GX_LoadPosMtxImm(modelView, GX_PNMTX0);
             GX_SetCurrentMtx(GX_PNMTX0);
 

@@ -26,6 +26,21 @@
     #pragma warning(disable:4996)
 #endif
 
+#if defined(WII) || defined(__wii__)
+namespace
+{
+    // The baked light was made for 3dfx cards, whose output was brightened by a gamma curve.
+    // 1.0 gives the PC remake's darker picture.
+    const float kLightGamma = 1.3f;
+
+    u8 trackLight(float value)
+    {
+        return static_cast<u8>(powf(Ogre::Math::Clamp(value, 0.0f, 1.0f), 1.0f / kLightGamma) * 255.0f + 0.5f);
+    }
+}
+#endif
+
+
 Ogre::NameGenerator StaticMeshProcesser::nameGenRigidBodies("RigidBody");
 
 StaticMeshProcesser::StaticMeshProcesser()
@@ -820,9 +835,9 @@ Ogre::Entity* StaticMeshProcesser::createMesh(  lua_State * pipeline,
                 for(size_t c = 0; c < colourByIndex.size(); ++c)
                 {
                     const Ogre::ColourValue lit = c < mshData.plainColors.size() ? mshData.plainColors[c] : Ogre::ColourValue::White;
-                    colourByIndex[c].r = static_cast<u8>(Ogre::Math::Clamp(lit.r, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    colourByIndex[c].g = static_cast<u8>(Ogre::Math::Clamp(lit.g, 0.0f, 1.0f) * 255.0f + 0.5f);
-                    colourByIndex[c].b = static_cast<u8>(Ogre::Math::Clamp(lit.b, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    colourByIndex[c].r = trackLight(lit.r);
+                    colourByIndex[c].g = trackLight(lit.g);
+                    colourByIndex[c].b = trackLight(lit.b);
                     colourByIndex[c].a = 255;
                 }
                 terrainVerts.resize(vertexCount * 3);
