@@ -613,8 +613,8 @@ namespace WiiFrontEnd
             }
         }
 
-        enum { RowTrack, RowDriver, RowLevel, RowOpponents, RowLaps, RowGears, RowUnits, RowStart, RowCount };
-        const char* const labels[RowCount] = {"TRACK", "DRIVER", "LEVEL", "OPPONENTS", "LAPS", "GEARS", "SPEED IN", "START RACE"};
+        enum { RowTrack, RowDriver, RowLevel, RowOpponents, RowLaps, RowGears, RowUnits, RowStart, RowExit, RowCount };
+        const char* const labels[RowCount] = {"TRACK", "DRIVER", "LEVEL", "OPPONENTS", "LAPS", "GEARS", "SPEED IN", "START RACE", "EXIT"};
         // Big pictures of drivers are dropped as others are looked at, to bound memory.
         int picturesShown = 0;
         Image* lastPicture = NULL;
@@ -634,7 +634,7 @@ namespace WiiFrontEnd
                 WiiSound::play(WiiSound::MenuMove);
             }
             const int by = in.right ? 1 : in.left ? -1 : 0;
-            if(by && row != RowStart)
+            if(by && row < RowStart)
             {
                 switch(row)
                 {
@@ -653,6 +653,8 @@ namespace WiiFrontEnd
                 WiiSound::play(WiiSound::MenuPick);
                 if(row == RowStart)
                     break;
+                if(row == RowExit)
+                    exit(0);
                 row = RowStart;
             }
 
@@ -690,11 +692,11 @@ namespace WiiFrontEnd
 
             for(int i = 0; i < RowCount; ++i)
             {
-                const float y = 74 + i * 36.0f + (i == RowStart ? 6.0f : 0.0f);
+                const float y = 74 + i * 32.0f + (i >= RowStart ? 5.0f : 0.0f);
                 const bool here = i == row;
                 if(here)
-                    rect(322, y - 9, 296, 34, i == RowStart ? 0xC24A00E0 : 0xFF8A0038);
-                if(i == RowStart)
+                    rect(322, y - 8, 296, 31, i >= RowStart ? 0xC24A00E0 : 0xFF8A0038);
+                if(i >= RowStart)
                 {
                     text(Big, 470, y - 2, 21, labels[i], kWhite, Center);
                     continue;
@@ -722,8 +724,27 @@ namespace WiiFrontEnd
                     text(Big, 610, y - 1, 17, ">", kOrange, Center);
                 }
             }
-            text(Small, 330, 366, 12, "UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE", kDim);
-            text(Small, 330, 382, 12, "A OR 2: PICK", kDim);
+            text(Small, 330, 364, 11, "UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE", kDim);
+            text(Small, 330, 379, 11, "A OR 2: PICK", kDim);
+
+            // The original's icons in the black squares, at its positions. Each picture holds
+            // four 83 line states: normal, pointed at, chosen, not available.
+            {
+                static const struct { const char* file; float x, w; int first, last; } kIcons[] = {
+                    {"single", 1, 108, RowLevel, RowLaps},
+                    {"track", 116, 94, RowTrack, RowTrack},
+                    {"truck", 212, 106, RowDriver, RowDriver},
+                    {"option", 335, 74, RowGears, RowUnits},
+                    {"race", 435, 81, RowStart, RowStart},
+                    {"exit", 542, 66, RowExit, RowExit}};
+                for(size_t i = 0; i < sizeof(kIcons) / sizeof(kIcons[0]); ++i)
+                {
+                    const bool here = row >= kIcons[i].first && row <= kIcons[i].last;
+                    const int state = here ? 2 : (i == 0 && !race) ? 3 : 0;
+                    part(load(std::string("gameshell/") + kIcons[i].file + ".bmp", BlackKey),
+                        kIcons[i].x, 392, kIcons[i].w, 83, 0, state * 0.25f, 1, (state + 1) * 0.25f);
+                }
+            }
             endScreen();
 
             if(picturesShown > 12)
