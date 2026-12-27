@@ -1535,6 +1535,13 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                     const float carAt[3] = {bp.x, bp.y, bp.z};
                     gx.lightCar(carAt, q == opponents, !mModeContext.mGameState.isSandblasterTrack());
                 }
+                {
+                    const PhysicsVehicle* vehicle = car->getPhysicsVehicle();
+                    float arms[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    for(int w = 0; vehicle && w < 4; ++w)
+                        arms[w] = vehicle->getSuspensionHeight(w);
+                    gx.setCarArms(arms);
+                }
                 for(int part = 0; part < 5; ++part)
                 {
                     const Ogre::SceneNode* node = part == 0 ? car->getModelNode() : car->getWheelNode(part - 1);

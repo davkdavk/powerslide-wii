@@ -136,6 +136,11 @@ namespace WiiGX
         // Call after the track and before the cars. The ground is the plane through a point with a normal, up.
         void drawCarShadow(const std::string& car, const float position[3], const float orientation[4],
             const float ground[3], const float normal[3]);
+        // A corner of the body that moves with a wheel (back right, back left, front right, front left).
+        // Call before uploadCarPart().
+        void addCarArm(const std::string& car, int wheel, const float point[3]);
+        // How far down each wheel is, for the car drawn next.
+        void setCarArms(const float down[4]) { memcpy(mCarArms, down, sizeof(mCarArms)); }
         // Part 0 is the body, 1..4 the wheels.
         void renderCarPart(const std::string& car, int part, const float position[3], const float orientation[4]);
         void setTerrainTextureName(const std::string& textureName);
@@ -257,6 +262,7 @@ namespace WiiGX
         struct Light { float position[3]; float rgb[3]; float rangeIn, rangeOut; };
         std::vector<Light> mLights;
         u8 mCarLightMask;
+        float mCarArms[4];
         bool mFogEnabled;
         float mFogStart;
         float mFogStop;
@@ -269,7 +275,16 @@ namespace WiiGX
         u32 mMipBytes;
         std::vector<TerrainList> mTerrainLists;
         std::map<std::string, GXTexture*> mTextures;
-        struct CarModel { DisplayList parts[5]; std::vector<float> shadow; };
+        struct ArmPoint { float position[3]; int wheel; };
+        // Wheel is -1 for a corner that stays where it is.
+        struct ArmVertex { float position[3]; float uv[2]; s8 normal[3]; s8 wheel; };
+        struct CarModel
+        {
+            DisplayList parts[5];
+            std::vector<float> shadow;
+            std::vector<ArmPoint> armPoints;
+            std::vector<ArmVertex> arms;//triangles of the body with a corner that moves
+        };
         std::map<std::string, CarModel> mCars;
     };
     
