@@ -16,6 +16,11 @@
 #include <sstream>
 #include <list>
 #include <cassert>
+#include <chrono>
+
+#if defined(WII) || defined(__wii__)
+#include <ogc/lwp_watchdog.h>
+#endif
 
 #ifndef GL_VENDOR
 #define GL_VENDOR 0x1F00
@@ -44,7 +49,7 @@ namespace Ogre
 {
     enum { MEMCATEGORY_GENERAL = 0 };
 
-    typedef unsigned char int8;
+    typedef signed char int8;
 
     template <typename T>
     class SharedPtr
@@ -190,11 +195,21 @@ namespace Ogre
     class Timer
     {
     public:
-        Timer() : mTicks(0) {}
-        void reset() { mTicks = 0; }
-        unsigned long getMilliseconds() { mTicks += 16; return mTicks; }
+        Timer() { reset(); }
+        void reset() { mStart = nowMicroseconds(); }
+        unsigned long getMilliseconds() { return static_cast<unsigned long>((nowMicroseconds() - mStart) / 1000u); }
+        unsigned long getMicroseconds() { return static_cast<unsigned long>(nowMicroseconds() - mStart); }
     private:
-        unsigned long mTicks;
+        static unsigned long long nowMicroseconds()
+        {
+#if defined(WII) || defined(__wii__)
+            return ticks_to_microsecs(gettime());
+#else
+            return static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+        }
+        unsigned long long mStart;
     };
 
     class DataStream
@@ -637,7 +652,11 @@ namespace Ogre
         {
             if (!mFrameListener) return;
             FrameEvent evt;
+            Timer frameTimer;
             while (true) {
+                const Real elapsed = frameTimer.getMicroseconds() * 1e-6f;
+                frameTimer.reset();
+                evt.timeSinceLastEvent = evt.timeSinceLastFrame = elapsed;
                 if (!mFrameListener->frameStarted(evt)) break;
                 if (!mFrameListener->frameRenderingQueued(evt)) break;
                 if (mWindow) {
@@ -938,6 +957,10 @@ namespace Ogre
                 {
                     const size_t i = pixel * 3;
                     return ColourValue(mData[i + 2] / 255.0f, mData[i + 1] / 255.0f, mData[i + 0] / 255.0f, 1.0f);
+                }
+                case PF_R8:
+                {
+                    return ColourValue(mData[pixel] / 255.0f, 0.0f, 0.0f, 1.0f);
                 }
                 default:
                 {

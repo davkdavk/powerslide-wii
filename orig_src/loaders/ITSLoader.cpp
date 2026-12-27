@@ -1,6 +1,8 @@
 
 #include "ITSLoader.h"
 
+#include "../tools/Endian.h"
+
 namespace
 {
     typedef unsigned int DWORD;
@@ -34,6 +36,8 @@ size_t ITSLoader::load(const PFLoader& pfLoader, const std::string& subfolder, c
 
         header head;
         fileToLoad->read(&head, sizeof(header));
+        head.bpp = Endian::fromLE16(&head.bpp);
+        head.length = Endian::fromLE32(&head.length);
         size_t bufLen = head.length * head.bpp;
 
         std::vector<BYTE> buf(bufLen);
@@ -45,7 +49,7 @@ size_t ITSLoader::load(const PFLoader& pfLoader, const std::string& subfolder, c
 
         for(size_t q = 0; q < head.length; ++q)
         {
-            short tmpval = static_cast<char>(buf[q]);
+            short tmpval = static_cast<signed char>(buf[q]);
             tmpval <<= 0x8;
             rawData[q] = tmpval;
         }

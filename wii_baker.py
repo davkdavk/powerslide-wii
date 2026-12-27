@@ -241,7 +241,8 @@ def bake_entry(fp, entry: PFFileEntry, out_root: Path, tpl_conv: str):
     out_path = out_root / clean_name
     ext = out_path.suffix.lower()
 
-    if ext in {".vtx", ".msh", ".phy", ".de2"}:
+    # .de2 and .phy stay little endian: DE2Loader and PHYLoader do the conversion.
+    if ext in {".vtx", ".msh"}:
         stream_flip_32(fp, entry.offset, entry.length, out_path)
     elif ext in {".idx"}:
         stream_flip_16(fp, entry.offset, entry.length, out_path)

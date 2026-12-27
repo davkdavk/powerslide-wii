@@ -1,6 +1,8 @@
 
 #include "TRALoader.h"
 
+#include "../tools/Endian.h"
+
 #include <vector>
 
 
@@ -12,10 +14,9 @@ bool TRALoader::load(const Ogre::DataStreamPtr& fileToLoad, CommonIncludes::shar
     {
         typedef unsigned char BYTE;
 
-        Ogre::uint32 ver, height, width;
-        fileToLoad->read(&ver, 4);
-        fileToLoad->read(&height, 4);
-        fileToLoad->read(&width, 4);
+        const Ogre::uint32 ver = Endian::readLE32(fileToLoad);
+        const Ogre::uint32 height = Endian::readLE32(fileToLoad);
+        const Ogre::uint32 width = Endian::readLE32(fileToLoad);
 
         if(!ver)//check version
         {

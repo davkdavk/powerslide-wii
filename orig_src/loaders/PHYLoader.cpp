@@ -2,6 +2,7 @@
 #include "PHYLoader.h"
 
 #include "../tools/Conversions.h"
+#include "../tools/Endian.h"
 
 void PHYLoader::load(GameState& gameState) const
 {
@@ -21,8 +22,7 @@ void PHYLoader::load(GameState& gameState) const
         {
             InitialVehicleSetup initialVehicleSetup = initialSetups[q];
 
-            Ogre::uint32 something;
-            fileToLoad->read(&something, 4);
+            Endian::readLE32(fileToLoad);//unknown
 
             Ogre::Vector3 rotX;
             Ogre::Vector3 rotY;
@@ -33,28 +33,44 @@ void PHYLoader::load(GameState& gameState) const
             Ogre::Vector3 impulseRotInc;
             Ogre::Vector3 impulseLinearInc;
 
-            fileToLoad->read(&rotX, 4 * 3);
-            fileToLoad->read(&rotY, 4 * 3);
-            fileToLoad->read(&rotZ, 4 * 3);
-            fileToLoad->read(&pos, 4 * 3);
-            fileToLoad->read(&impulseRot, 4 * 3);
-            fileToLoad->read(&impulseLinear, 4 * 3);
-            fileToLoad->read(&impulseRotInc, 4 * 3);
-            fileToLoad->read(&impulseLinearInc, 4 * 3);
+            // The original files are little endian, but earlier versions of
+            // wii_baker.py byte swapped them. The first axis has unit length,
+            // which tells the two apart.
+            const Ogre::uint32 rawAxis[3] = { Endian::readLE32(fileToLoad), Endian::readLE32(fileToLoad), Endian::readLE32(fileToLoad) };
+            rotX = Ogre::Vector3(Endian::asFloat(rawAxis[0]), Endian::asFloat(rawAxis[1]), Endian::asFloat(rawAxis[2]));
+            const bool isSwapped = !(Ogre::Math::Abs(rotX.squaredLength() - 1.0f) < 0.01f);
+            if(isSwapped)
+                rotX = Ogre::Vector3(Endian::asFloat(Endian::swap32(rawAxis[0])), Endian::asFloat(Endian::swap32(rawAxis[1])), Endian::asFloat(Endian::swap32(rawAxis[2])));
 
-            Ogre::Real tmp;
-            fileToLoad->read(&tmp, 4);
-            fileToLoad->read(&tmp, 4);
-            Ogre::uint32 gear;
-            fileToLoad->read(&gear, 4);
-            ++gear;
+            const auto readReal = [&fileToLoad, isSwapped]()
+            {
+                const Ogre::uint32 raw = Endian::readLE32(fileToLoad);
+                return Endian::asFloat(isSwapped ? Endian::swap32(raw) : raw);
+            };
+            const auto readVec3 = [&readReal](Ogre::Vector3& v)
+            {
+                v.x = readReal();
+                v.y = readReal();
+                v.z = readReal();
+            };
+
+            readVec3(rotY);
+            readVec3(rotZ);
+            readVec3(pos);
+            readVec3(impulseRot);
+            readVec3(impulseLinear);
+            readVec3(impulseRotInc);
+            readVec3(impulseLinearInc);
+
+            readReal();
+            readReal();
+            Endian::readLE32(fileToLoad);//gear
 
             for(size_t qq = 0; qq < InitialVehicleSetup::mWheelsAmount; ++qq)
             {
-                Ogre::Vector3 wheelData;
-                fileToLoad->read(&initialVehicleSetup.mSuspensionDataWheel[InitialVehicleSetup::mWheelsAmount - qq - 1], 4 * 3);//FL, FR, RL, RR
-                Ogre::Vector2 wheelDataTmp;
-                fileToLoad->read(&wheelDataTmp, 4 * 2);
+                readVec3(initialVehicleSetup.mSuspensionDataWheel[InitialVehicleSetup::mWheelsAmount - qq - 1]);//FL, FR, RL, RR
+                readReal();
+                readReal();
             }
 
             Ogre::Matrix4 transform(

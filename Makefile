@@ -34,6 +34,9 @@ CFLAGS		:=	-g -O2 -Wall $(MACHDEP) \
 			-Igame/lua \
 			-I$(LIBOGC_INC) $(INCLUDE) \
 			-DNO_OPENAL -DWII -D__wii__ -DGEKKO -DNO_OGRE_PLUGINS -DOGRE_STATIC_LIB -DWII_FULL_BUILD -DWII_NATIVE_ASSET_PIPELINE -DNDEBUG
+# The game stores -1 in plain chars; PowerPC chars are unsigned by default.
+CFLAGS		+=	-fsigned-char
+
 CXXFLAGS	:=	$(CFLAGS) -fno-exceptions -fno-rtti -std=gnu++17
 
 # Linker
