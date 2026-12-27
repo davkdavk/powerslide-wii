@@ -3,6 +3,7 @@
  */
 
 #include "WiiGXRenderer.h"
+#include "WiiParticles.h"
 #include <strings.h>
 #include <ogc/lwp_watchdog.h>
 #include "Ogre.h"
@@ -1017,6 +1018,7 @@ namespace WiiGX
     void Renderer::clearScene()
     {
         clearTerrainBuffer();
+        WiiParticles::clear();
         GX_DrawDone();
         for(std::map<std::string, CarModel>::iterator car = mCars.begin(); car != mCars.end(); ++car)
             for(int part = 0; part < 5; ++part)
@@ -1191,6 +1193,11 @@ namespace WiiGX
 
     void Renderer::endScene()
     {
+        if(mGameCameraValid)
+        {
+            loadPerspective(mGameFovy);
+            WiiParticles::draw(mGameView);
+        }
         const GXColor none = {0, 0, 0, 0};
         GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, kNear, kFar, none);
     }

@@ -24,6 +24,7 @@
 #include "../WiiDebugLog.h"
 #include "../WiiMemoryBudget.h"
 #include "../../wii_stubs/OGRE/WiiGXRenderer.h"
+#include "../../wii_stubs/OGRE/WiiParticles.h"
 #include "../../wii_stubs/WiiInput.h"
 #include <malloc.h>
 #endif
@@ -655,6 +656,10 @@ void BaseRaceMode::initTerrain(LoaderListener* loaderListener)
 
 #if defined(WII) || defined(__wii__)
         WiiDebugLog("[RACE] particle tex loaded\n");
+#endif
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        WiiParticles::load(mModeContext.mGameState.getPFLoaderData().getFile("data/tracks/" +
+            mModeContext.mGameState.getSTRPowerslide().getBaseDir(mModeContext.mGameState.getTrackName()) + "/graphst", "partgraph.txt"), particle);
 #endif
 
         Ogre::MaterialManager& materialManager = Ogre::MaterialManager::getSingleton();
@@ -1341,6 +1346,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         const bool accel = !finished && ((sAutoDrive && autoThrottle) || controls.accelerate);
         const bool brake = finished || controls.brake;
         mModeContext.mGameState.getPlayerCar().setAcceleration(accel);
+        mModeContext.mGameState.getPlayerCar().setBrake(brake);
         playerPhysics->setThrottle(accel ? 1.0f : 0.0f);
         playerPhysics->setBrakes(brake ? 1.0f : 0.0f);
         static int sInputLog = 0;
@@ -1820,6 +1826,38 @@ void BaseRaceMode::timeStepAfter(Physics * physics)
 {
     if(!mModeContext.mGameState.isGamePaused())
     {
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        WiiParticles::step();
+
+        // Only the three nearest opponents throw up dust in the next step.
+        const size_t kDusty = 3;
+        const Ogre::SceneNode* playerNode = mModeContext.mGameState.getPlayerCar().getModelNode();
+        size_t nearest[kDusty];
+        Ogre::Real distance[kDusty];
+        size_t found = 0;
+        for(size_t q = 0; playerNode && q < mModeContext.mGameState.getAICountInRace(); ++q)
+        {
+            PSAICar& car = mModeContext.mGameState.getAICar(q);
+            car.setRaisesDust(false);
+            if(!car.getModelNode())
+                continue;
+            const Ogre::Real d = car.getModelNode()->getPosition().squaredDistance(playerNode->getPosition());
+            size_t at = found < kDusty ? found++ : kDusty;
+            for(; at > 0 && distance[at - 1] > d; --at)
+                if(at < kDusty)
+                {
+                    distance[at] = distance[at - 1];
+                    nearest[at] = nearest[at - 1];
+                }
+            if(at < kDusty)
+            {
+                distance[at] = d;
+                nearest[at] = q;
+            }
+        }
+        for(size_t q = 0; q < found; ++q)
+            mModeContext.mGameState.getAICar(nearest[q]).setRaisesDust(true);
+#endif
         mModeContext.mGameState.getPlayerCar().processSounds();
         processSounds();
     }
