@@ -22,6 +22,7 @@
 
 #if defined(WII) || defined(__wii__)
 #include "../WiiDebugLog.h"
+#include "../WiiProfile.h"
 #include "../WiiMemoryBudget.h"
 #include "../../wii_stubs/OGRE/WiiGXRenderer.h"
 #include "../../wii_stubs/OGRE/WiiParticles.h"
@@ -71,6 +72,7 @@ BaseRaceMode::~BaseRaceMode()
 void BaseRaceMode::initData(LoaderListener* loaderListener)
 {
     Ogre::LogManager::getSingleton().logMessage(Ogre::LML_NORMAL, "[BaseRaceMode::initData]: Enter");
+    WiiProfile::mark("menu");
 #if defined(WII) || defined(__wii__)
     WiiGX::Renderer::getInstance().presentProbeColor(192, 0, 0, 255);
 #endif
@@ -96,6 +98,7 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
 
     if(loaderListener)
         loaderListener->loadState(0.2f, "scene inited");
+    WiiProfile::mark("scene, laps, AI");
 
     loadResources();
 #if defined(WII) || defined(__wii__)
@@ -110,6 +113,7 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
 #endif
 
     initTerrain(loaderListener);
+    WiiProfile::mark("track");
 #if defined(WII) || defined(__wii__)
     WiiGX::Renderer::getInstance().presentProbeColor(192, 128, 0, 255);
 #endif
@@ -118,6 +122,7 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
         loaderListener->loadState(0.8f, "models loading");
 
     initModel(loaderListener);
+    WiiProfile::mark("cars");
 #if defined(WII) || defined(__wii__)
     WiiGX::Renderer::getInstance().presentProbeColor(192, 160, 0, 255);
 #endif
@@ -153,6 +158,7 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
 
     if(loaderListener)
         loaderListener->loadState(1.0f, "all loaded");
+    WiiProfile::mark("rest");
 
 #if defined(WII_NATIVE_ASSET_PIPELINE)
     WiiFrontEnd::raceStarting(mModeContext.mGameState);
@@ -1464,6 +1470,8 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         }
         gx.setSceneShift(0.1244f);//the height of the dashboard
         gx.setFramePresentEnabled(true);
+        {
+        WiiProfile::Scope profile(WiiProfile::Render);
         gx.beginFrame();
         gx.renderTerrainBuffer();
         if(haveCar)
@@ -1508,8 +1516,13 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 }
         }
         gx.endScene();
+        }
+        {
+        WiiProfile::Scope profile(WiiProfile::Hud);
         WiiFrontEnd::raceFrame(mModeContext.mGameState, static_cast<int>(mLapController.getTotalPosition(0)),
             static_cast<int>(mLapController.getTotalCars()), mStaticMeshProcesser);
+        }
+        WiiProfile::frame();
         gx.endFrame();
         gx.setFramePresentEnabled(false);
     }

@@ -135,14 +135,14 @@ namespace DE2
     {
         const size_t pos = stream->tell();
         const size_t streamSize = stream->size();
-        WiiDebugLog("[DE2] %s tell=%u\n", tag, static_cast<unsigned int>(pos));
+        WiiTraceLog("[DE2] %s tell=%u\n", tag, static_cast<unsigned int>(pos));
         for(int i = 0; i < wordCount; ++i)
         {
             if(pos + static_cast<size_t>((i + 1) * 4) > streamSize)
                 break;
             Ogre::uint32 word = 0;
             stream->read(&word, 4);
-            WiiDebugLog("[DE2] %s word[%d]=%08x\n", tag, i, static_cast<unsigned int>(word));
+            WiiTraceLog("[DE2] %s word[%d]=%08x\n", tag, i, static_cast<unsigned int>(word));
         }
         stream->seek(pos);
     }
@@ -237,7 +237,7 @@ namespace DE2
         if(stream.get() && stream->isReadable())
         {
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] read start size=%u\n", static_cast<unsigned int>(stream->size()));
+            WiiTraceLog("[DE2] read start size=%u\n", static_cast<unsigned int>(stream->size()));
 #endif
             BYTE ch=1;
             Ogre::uint32 temp;
@@ -258,7 +258,7 @@ namespace DE2
 
             DataDE2.Vertexes = readU32LE(stream);
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] vertexCount=%u\n", static_cast<unsigned int>(DataDE2.Vertexes));
+            WiiTraceLog("[DE2] vertexCount=%u\n", static_cast<unsigned int>(DataDE2.Vertexes));
 #endif
             DataDE2.Data_Vertexes.clear();
             DataDE2.Data_Vertexes.resize(DataDE2.Vertexes);
@@ -278,7 +278,7 @@ namespace DE2
             }
             DataDE2.TexCoordsDecal = readU32LE(stream);
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] texDecal=%u\n", static_cast<unsigned int>(DataDE2.TexCoordsDecal));
+            WiiTraceLog("[DE2] texDecal=%u\n", static_cast<unsigned int>(DataDE2.TexCoordsDecal));
 #endif
             if(DataDE2.TexCoordsDecal!=0)
             {
@@ -305,7 +305,7 @@ namespace DE2
             }
             DataDE2.TexCoords = readU32LE(stream);
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] texCoordsPrelit=%u\n", static_cast<unsigned int>(DataDE2.TexCoords));
+            WiiTraceLog("[DE2] texCoordsPrelit=%u\n", static_cast<unsigned int>(DataDE2.TexCoords));
 #endif
             if(DataDE2.TexCoords==0)
             {
@@ -318,7 +318,7 @@ namespace DE2
                 DataDE2.Data_Texture_Coord.resize(DataDE2.TexCoords);
 
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[DE2] prelit loop begin count=%u\n", static_cast<unsigned int>(DataDE2.TexCoords));
+                WiiTraceLog("[DE2] prelit loop begin count=%u\n", static_cast<unsigned int>(DataDE2.TexCoords));
 #endif
 
                 for(Ogre::uint32 q=0;q<DataDE2.TexCoords;q++)
@@ -335,7 +335,7 @@ namespace DE2
 #if defined(WII) || defined(__wii__)
                     if(q == 0)
                     {
-                        WiiDebugLog("[DE2] prelit first uv=(%.3f,%.3f,%.3f) mask=%08x\n",
+                        WiiTraceLog("[DE2] prelit first uv=(%.3f,%.3f,%.3f) mask=%08x\n",
                             DataDE2.Data_Texture_Coord[q].uv,
                             DataDE2.Data_Texture_Coord[q].uw,
                             DataDE2.Data_Texture_Coord[q].uz,
@@ -343,7 +343,7 @@ namespace DE2
                     }
                     if(q + 1 == DataDE2.TexCoords)
                     {
-                        WiiDebugLog("[DE2] prelit loop end\n");
+                        WiiTraceLog("[DE2] prelit loop end\n");
                     }
 #endif
                }
@@ -351,25 +351,25 @@ namespace DE2
 
             //Lit TexVerts
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] before lit Find_xV4 tell=%u\n", static_cast<unsigned int>(stream->tell()));
+            WiiTraceLog("[DE2] before lit Find_xV4 tell=%u\n", static_cast<unsigned int>(stream->tell()));
             dumpNextWords(stream, "after_prelit", 8);
 #endif
             if(!Find_xV4(stream,1))
             {
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[DE2] lit texverts marker missing, assuming zero and continuing\n");
+                WiiTraceLog("[DE2] lit texverts marker missing, assuming zero and continuing\n");
 #endif
                 temp = 0;
             }
             else
             {
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[DE2] after lit Find_xV4 tell=%u\n", static_cast<unsigned int>(stream->tell()));
+                WiiTraceLog("[DE2] after lit Find_xV4 tell=%u\n", static_cast<unsigned int>(stream->tell()));
 #endif
                 temp = readU32LE(stream);
             }
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] texCoordsLit=%u\n", static_cast<unsigned int>(temp));
+            WiiTraceLog("[DE2] texCoordsLit=%u\n", static_cast<unsigned int>(temp));
 #endif
             if(!DataDE2.TexCoorTypeOne)
             {
@@ -399,7 +399,7 @@ namespace DE2
             }
             Ogre::uint32 ligthsCount = readU32LE(stream);
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] lights=%u\n", static_cast<unsigned int>(ligthsCount));
+            WiiTraceLog("[DE2] lights=%u\n", static_cast<unsigned int>(ligthsCount));
 #endif
             for(Ogre::uint32 q = 0; q < ligthsCount; ++q)
             {
@@ -430,7 +430,7 @@ namespace DE2
             }
             DataDE2.Parts = readU32LE(stream);
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] parts=%u\n", static_cast<unsigned int>(DataDE2.Parts));
+            WiiTraceLog("[DE2] parts=%u\n", static_cast<unsigned int>(DataDE2.Parts));
 #endif
             DataDE2.Data_Parts.clear();
             DataDE2.Data_Parts.resize(DataDE2.Parts);
@@ -452,7 +452,7 @@ namespace DE2
 #if defined(WII) || defined(__wii__)
                 if(q == 0)
                 {
-                    WiiDebugLog("[DE2] part0 header main=%u tris=%u tell=%u\n",
+                    WiiTraceLog("[DE2] part0 header main=%u tris=%u tell=%u\n",
                         static_cast<unsigned int>(DataDE2.Data_Parts[q].IsMainPart),
                         static_cast<unsigned int>(DataDE2.Data_Parts[q].Triangles),
                         static_cast<unsigned int>(stream->tell()));
@@ -477,7 +477,7 @@ namespace DE2
 #if defined(WII) || defined(__wii__)
                 if(q == 0)
                 {
-                    WiiDebugLog("[DE2] part0 triangles parsed tell=%u\n", static_cast<unsigned int>(stream->tell()));
+                    WiiTraceLog("[DE2] part0 triangles parsed tell=%u\n", static_cast<unsigned int>(stream->tell()));
                 }
 #endif
 
@@ -485,7 +485,7 @@ namespace DE2
 #if defined(WII) || defined(__wii__)
                 if(q == 0)
                 {
-                    WiiDebugLog("[DE2] part0 collision switcher=%u tell=%u\n",
+                    WiiTraceLog("[DE2] part0 collision switcher=%u tell=%u\n",
                         static_cast<unsigned int>(switcher),
                         static_cast<unsigned int>(stream->tell()));
                 }
@@ -516,7 +516,7 @@ namespace DE2
 #if defined(WII) || defined(__wii__)
                 if(q == 0)
                 {
-                    WiiDebugLog("[DE2] part0 end tell=%u\n", static_cast<unsigned int>(stream->tell()));
+                    WiiTraceLog("[DE2] part0 end tell=%u\n", static_cast<unsigned int>(stream->tell()));
                 }
 #endif
             }
@@ -533,7 +533,7 @@ namespace DE2
             DataDE2.CollisionInfo_Global.resize(1);//root element
             loadViewHierInfo(DataDE2, DataDE2.CollisionInfo_Global[0], stream);
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] viewHierarchy parsed tell=%u\n", static_cast<unsigned int>(stream->tell()));
+            WiiTraceLog("[DE2] viewHierarchy parsed tell=%u\n", static_cast<unsigned int>(stream->tell()));
 #endif
 
             //texture names
@@ -560,7 +560,7 @@ namespace DE2
                 }
             }
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] texture names parsed count=%u tell=%u\n",
+            WiiTraceLog("[DE2] texture names parsed count=%u tell=%u\n",
                 static_cast<unsigned int>(DataDE2.TexturePathCount),
                 static_cast<unsigned int>(stream->tell()));
 #endif
@@ -594,7 +594,7 @@ namespace DE2
                 }
             }
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] terrain names parsed count=%u tell=%u\n",
+            WiiTraceLog("[DE2] terrain names parsed count=%u tell=%u\n",
                 static_cast<unsigned int>(DataDE2.TerranPathCount),
                 static_cast<unsigned int>(stream->tell()));
 #endif
@@ -631,7 +631,7 @@ namespace DE2
                 }
             }
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[DE2] lods parsed realParts=%u lodIdx=%u tell=%u\n",
+            WiiTraceLog("[DE2] lods parsed realParts=%u lodIdx=%u tell=%u\n",
                 static_cast<unsigned int>(DataDE2.RealPartsCount),
                 static_cast<unsigned int>(DataDE2.indexesForHighestLODS.size()),
                 static_cast<unsigned int>(stream->tell()));
@@ -648,33 +648,56 @@ namespace DE2
         }
     }
 
-    int FindVertex(const std::vector<DE2_Vertex>& Vertexes, const DE2_Vertex& Vertex, size_t From)
+    bool isSame(const DE2_Vertex& a, const DE2_Vertex& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+    bool isSame(const DE2_TextureCoord& a, const DE2_TextureCoord& b) { return a.uv == b.uv && a.uw == b.uw && a.uz == b.uz; }
+
+    Ogre::uint32 hashOf(float a, float b, float c)
     {
-        for (size_t q = From; q < Vertexes.size(); q++)
+        // Adding zero turns -0 into 0, as they compare equal.
+        const float values[3] = {a + 0.0f, b + 0.0f, c + 0.0f};
+        Ogre::uint32 bits[3];
+        std::memcpy(bits, values, sizeof(bits));
+        const Ogre::uint32 h = (bits[0] * 31u + bits[1]) * 31u + bits[2];
+        return (h * 2654435761u) >> 21;
+    }
+    Ogre::uint32 hashOf(const DE2_Vertex& v) { return hashOf(v.x, v.y, v.z); }
+    Ogre::uint32 hashOf(const DE2_TextureCoord& v) { return hashOf(v.uv, v.uw, v.uz); }
+
+    // The different values of one part. find() gives the first equal one without
+    // comparing all of them.
+    template<class T>
+    class UniqueValues
+    {
+    public:
+        UniqueValues() : mFirst(2048, -1) {}
+
+        int find(const T& value) const
         {
-            if(
-                Vertexes[q].x == Vertex.x      &&
-                Vertexes[q].y == Vertex.y      &&
-                Vertexes[q].z == Vertex.z
-            ) return q;
+            for(int q = mFirst[hashOf(value)]; q != -1; q = mNext[q])
+                if(isSame(mValues[q], value))
+                    return q;
+            return -1;
         }
 
-    return -1;
-    }
-
-    int FindTexCoor(const std::vector<DE2_TextureCoord>& TexCoord, const DE2_TextureCoord& TriCoor, int From)
-    {
-        for (size_t q = From; q < TexCoord.size(); q++)
+        int add(const T& value)
         {
-                if(
-                    TexCoord[q].uv == TriCoor.uv   &&
-                    TexCoord[q].uw == TriCoor.uw   &&
-                    TexCoord[q].uz == TriCoor.uz
-                ) return q;
+            const int index = static_cast<int>(mValues.size());
+            mValues.push_back(value);
+            mNext.push_back(-1);
+            int* link = &mFirst[hashOf(value)];
+            while(*link != -1)
+                link = &mNext[*link];
+            *link = index;
+            return index;
         }
 
-    return -1;
-    }
+        size_t size() const { return mValues.size(); }
+        const T& operator[](size_t q) const { return mValues[q]; }
+
+    private:
+        std::vector<T> mValues;
+        std::vector<int> mFirst, mNext;
+    };
 
     void processPart(const DE2_File& DataDE2, size_t PartIndex, MSHData& mshData)
     {
@@ -686,8 +709,8 @@ namespace DE2
 
         if(PartIndex >= 0 && PartIndex < DataDE2.Parts)
         {
-            std::vector<DE2_Vertex> Vertexes;
-            std::vector<DE2_TextureCoord> TexC;
+            UniqueValues<DE2_Vertex> Vertexes;
+            UniqueValues<DE2_TextureCoord> TexC;
             std::vector<DE2_Triangle> TriTex;
 
             const Ogre::uint32 numTriangles = DataDE2.Data_Parts[PartIndex].Triangles;
@@ -695,7 +718,7 @@ namespace DE2
             static int sProcessLogCounter = 0;
             if(sProcessLogCounter < 5)
             {
-                WiiDebugLog("[DE2] processPart[%u] numTriangles=%u\n",
+                WiiTraceLog("[DE2] processPart[%u] numTriangles=%u\n",
                     static_cast<unsigned int>(PartIndex),
                     static_cast<unsigned int>(numTriangles));
                 sProcessLogCounter++;
@@ -718,88 +741,22 @@ namespace DE2
                 Ogre::uint32 t2=DataDE2.Data_Parts[PartIndex].Data_Triangles[q].t2;
 
 
-                int It_0=FindTexCoor(TexC, DataDE2.Data_Texture_Coord[t0],0);
-                int It_1=FindTexCoor(TexC, DataDE2.Data_Texture_Coord[t1],0);
-                int It_2=FindTexCoor(TexC, DataDE2.Data_Texture_Coord[t2],0);
+                const std::vector<DE2_TextureCoord>& coords = isdecal ? DataDE2.Data_Texture_Coord_Decal : DataDE2.Data_Texture_Coord;
 
-                if(isdecal)
-                {
-                    It_0=FindTexCoor(TexC, DataDE2.Data_Texture_Coord_Decal[t0],0);
-                    It_1=FindTexCoor(TexC, DataDE2.Data_Texture_Coord_Decal[t1],0);
-                    It_2=FindTexCoor(TexC, DataDE2.Data_Texture_Coord_Decal[t2],0);
-                }
+                // All three are looked up before any is added.
+                int It_0 = TexC.find(coords[t0]);
+                int It_1 = TexC.find(coords[t1]);
+                int It_2 = TexC.find(coords[t2]);
+                if(It_0 == -1) It_0 = TexC.add(coords[t0]);
+                if(It_1 == -1) It_1 = TexC.add(coords[t1]);
+                if(It_2 == -1) It_2 = TexC.add(coords[t2]);
 
-                int Iv_0=FindVertex(Vertexes, DataDE2.Data_Vertexes[v0],0);
-                int Iv_1=FindVertex(Vertexes, DataDE2.Data_Vertexes[v1],0);
-                int Iv_2=FindVertex(Vertexes, DataDE2.Data_Vertexes[v2],0);
-
-                if(It_0 == -1)
-                {
-                    if(isdecal)
-                    {
-                        TexC.push_back(DataDE2.Data_Texture_Coord_Decal[t0]);
-                    }
-                    else
-                    {
-                        TexC.push_back(DataDE2.Data_Texture_Coord[t0]);
-                    }
-
-                    It_0 = TexC.size() - 1;
-                }
-
-                if(It_1==-1)
-                {
-                    if(isdecal)
-                    {
-                        TexC.push_back(DataDE2.Data_Texture_Coord_Decal[t1]);
-                    }
-                    else
-                    {
-                        TexC.push_back(DataDE2.Data_Texture_Coord[t1]);
-                    }
-
-                    It_1 = TexC.size() - 1;
-                }
-
-
-                if(It_2==-1)
-                {
-                    if(isdecal)
-                    {
-                        TexC.push_back(DataDE2.Data_Texture_Coord_Decal[t2]);
-                    }
-                    else
-                    {
-                        TexC.push_back(DataDE2.Data_Texture_Coord[t2]);
-                    }
-
-                    It_2 = TexC.size() - 1;
-                }
-
-
-                Iv_0=FindVertex(Vertexes, DataDE2.Data_Vertexes[v0],0);
-                Iv_1=FindVertex(Vertexes, DataDE2.Data_Vertexes[v1],0);
-                Iv_2=FindVertex(Vertexes, DataDE2.Data_Vertexes[v2],0);
-
-
-                if(Iv_0==-1)
-                {
-                    Vertexes.push_back(DataDE2.Data_Vertexes[v0]);
-                    Iv_0 = Vertexes.size() - 1;
-                }
-
-                if(Iv_1==-1)
-                {
-                    Vertexes.push_back(DataDE2.Data_Vertexes[v1]);
-                    Iv_1 = Vertexes.size() - 1;
-                }
-
-                if(Iv_2==-1)
-                {
-                    Vertexes.push_back(DataDE2.Data_Vertexes[v2]);
-                    Iv_2 = Vertexes.size() - 1;
-                }
-
+                int Iv_0 = Vertexes.find(DataDE2.Data_Vertexes[v0]);
+                int Iv_1 = Vertexes.find(DataDE2.Data_Vertexes[v1]);
+                int Iv_2 = Vertexes.find(DataDE2.Data_Vertexes[v2]);
+                if(Iv_0 == -1) Iv_0 = Vertexes.add(DataDE2.Data_Vertexes[v0]);
+                if(Iv_1 == -1) Iv_1 = Vertexes.add(DataDE2.Data_Vertexes[v1]);
+                if(Iv_2 == -1) Iv_2 = Vertexes.add(DataDE2.Data_Vertexes[v2]);
 
                 DE2_Triangle TriTemp;
                 TriTemp.t0=It_0;
@@ -820,7 +777,7 @@ namespace DE2
             if(mshData.vertCount == 0 || mshData.triCount == 0)
             {
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[DE2] processPart[%u] EMPTY: verts=%u tris=%u\n",
+                WiiTraceLog("[DE2] processPart[%u] EMPTY: verts=%u tris=%u\n",
                     static_cast<unsigned int>(PartIndex),
                     static_cast<unsigned int>(mshData.vertCount),
                     static_cast<unsigned int>(mshData.triCount));
@@ -878,7 +835,7 @@ namespace DE2
             static int sDe2ContractLogs = 0;
             if(sDe2ContractLogs < 64)
             {
-                WiiDebugLog("[CONTRACT][DE2] part=%u verts=%u tris=%u maxIdx=%u nonFinite=%u bbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f)\n",
+                WiiTraceLog("[CONTRACT][DE2] part=%u verts=%u tris=%u maxIdx=%u nonFinite=%u bbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f)\n",
                     static_cast<unsigned int>(PartIndex),
                     static_cast<unsigned int>(mshData.vertCount),
                     static_cast<unsigned int>(mshData.triCount),
@@ -986,7 +943,7 @@ namespace DE2
 bool DE2Loader::load(std::vector<MSHData>& parts, const Ogre::DataStreamPtr& fileToLoad, bool isTerrain)
 {
 #if defined(WII) || defined(__wii__)
-    WiiDebugLog("[DE2] load entry stream=%p readable=%d size=%u\n",
+    WiiTraceLog("[DE2] load entry stream=%p readable=%d size=%u\n",
         fileToLoad.get(),
         (fileToLoad.get() && fileToLoad->isReadable()) ? 1 : 0,
         fileToLoad.get() ? static_cast<unsigned int>(fileToLoad->size()) : 0);
@@ -998,13 +955,13 @@ bool DE2Loader::load(std::vector<MSHData>& parts, const Ogre::DataStreamPtr& fil
     if(fileToLoad.get() && fileToLoad->isReadable())
     {
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[DE2] load calling readDE2\n");
+        WiiTraceLog("[DE2] load calling readDE2\n");
 #endif
         mDE2.Clear();
         readDE2(fileToLoad, mDE2);
 
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[DE2] load summary realParts=%u lodIdx=%u parts=%u tex=%u decal=%u\n",
+        WiiTraceLog("[DE2] load summary realParts=%u lodIdx=%u parts=%u tex=%u decal=%u\n",
             static_cast<unsigned int>(mDE2.RealPartsCount),
             static_cast<unsigned int>(mDE2.indexesForHighestLODS.size()),
             static_cast<unsigned int>(mDE2.Parts),
@@ -1031,7 +988,7 @@ bool DE2Loader::load(std::vector<MSHData>& parts, const Ogre::DataStreamPtr& fil
 #if defined(WII) || defined(__wii__)
             if(q < 5)
             {
-                WiiDebugLog("[DE2] part[%u] lodIndex=%d parts=%u\n",
+                WiiTraceLog("[DE2] part[%u] lodIndex=%d parts=%u\n",
                     static_cast<unsigned int>(q),
                     partIndex,
                     static_cast<unsigned int>(mDE2.Data_Parts.size()));
@@ -1048,51 +1005,6 @@ bool DE2Loader::load(std::vector<MSHData>& parts, const Ogre::DataStreamPtr& fil
                 continue;
             }
             processPart(mDE2, partIndex, mshData);
-#if defined(WII) || defined(__wii__)
-            if(q < 5)
-            {
-                WiiDebugLog("[DE2] part[%u] processed verts=%u tris=%u\n",
-                    static_cast<unsigned int>(q),
-                    static_cast<unsigned int>(mshData.vertCount),
-                    static_cast<unsigned int>(mshData.triCount));
-            }
-#endif
-#if defined(WII) || defined(__wii__)
-            if(q < 5)
-            {
-                WiiDebugLog("[DE2] part[%u] processed verts=%u tris=%u\n",
-                    static_cast<unsigned int>(q),
-                    static_cast<unsigned int>(mshData.vertCount),
-                    static_cast<unsigned int>(mshData.triCount));
-            }
-#endif
-#if defined(WII) || defined(__wii__)
-            if(q < 5)
-            {
-                WiiDebugLog("[DE2] part[%u] processed verts=%u tris=%u\n",
-                    static_cast<unsigned int>(q),
-                    static_cast<unsigned int>(mshData.vertCount),
-                    static_cast<unsigned int>(mshData.triCount));
-            }
-#endif
-#if defined(WII) || defined(__wii__)
-            if(q < 5)
-            {
-                WiiDebugLog("[DE2] part[%u] processed verts=%u tris=%u\n",
-                    static_cast<unsigned int>(q),
-                    static_cast<unsigned int>(mshData.vertCount),
-                    static_cast<unsigned int>(mshData.triCount));
-            }
-#endif
-#if defined(WII) || defined(__wii__)
-            if(q < 5)
-            {
-                WiiDebugLog("[DE2] part[%u] processed verts=%u tris=%u\n",
-                    static_cast<unsigned int>(q),
-                    static_cast<unsigned int>(mshData.vertCount),
-                    static_cast<unsigned int>(mshData.triCount));
-            }
-#endif
 
             mshData.preallocatePlainData(isTerrain);
             for(size_t qq = 0; qq < mshData.triCount; ++qq)

@@ -54,6 +54,9 @@ public:
 
 private:
 
+#if defined(WII_PHYSICS_TEST)
+    bool repeatableTimeStep(GameState& gameState);
+#endif
     void internalTimeStep(GameState& gameState);
 
     void processCarsCollisions(PhysicsVehicle* vehicle);

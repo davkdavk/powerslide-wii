@@ -7,9 +7,19 @@
 
 #include "../loaders/DE2.h"
 
+// One box of the collision tree, 32 bytes: a cache line of the Wii.
+struct CollisionNode
+{
+    DE2::AABB mAABB;
+    int mNext;//first node that is not below this one
+    short mIndex;//of a leaf: triangle, or part in the tree of the whole track
+    bool mIsLeaf;
+};
+
 struct FoundCollision
 {
-    const DE2::DE2_CollisionInfo* mCollision;
+    const CollisionNode* mNode;
+    Ogre::Vector3 mPointA, mPointC, mPointB;
     Ogre::Vector3 mNormal;
     Ogre::Real mDistance;
     short mPartIndex;
@@ -47,21 +57,23 @@ public:
 private:
 
     //for spheres
-    void broadSearch(const DE2::DE2_CollisionInfo& subTree, const Ogre::Vector3& pos);
-    void narrowSearch(const DE2::DE2_CollisionInfo& leaf, const Ogre::Vector3& pos, short partIndex);
+    void addNodes(const DE2::DE2_CollisionInfo& info);
+    bool isNear(const DE2::AABB& aabb, const Ogre::Vector3& pos) const;
+    void broadSearch(int node, int end, const Ogre::Vector3& pos);
+    void narrowSearch(int node, int end, const Ogre::Vector3& pos, short partIndex);
 
-    Ogre::Real collide(const Ogre::Vector3& spherePos, Ogre::Real radius, size_t batchNum, Ogre::Real tol = 0.0f) const;
+    Ogre::Real collide(const Ogre::Vector3& spherePos, Ogre::Real radius, const FoundCollision& found) const;
     bool absLess(Ogre::Real found, Ogre::Real tol) const;
     Ogre::Real diffDotP(const Ogre::Vector3& diffProjNorm, const Ogre::Vector3& point) const;
     Ogre::Real diffDotP(const Ogre::Vector3& diffProjNorm, const Ogre::Vector3& point, const Ogre::Vector3& point2) const;
-    bool checkAverage(const Ogre::Vector3& averagedPos, Ogre::Real averageLen, size_t batchNum) const;
+    bool checkAverage(const Ogre::Vector3& averagedPos, Ogre::Real averageLen, const FoundCollision& found) const;
 
     Ogre::Vector3 convert(const DE2::DE2_Vertex& val) const;
     Ogre::Vector2 convert(const DE2::DE2_TextureCoord& val) const;
-    Ogre::Vector3 getOnlyNegative(const Ogre::Vector3& a, const Ogre::Vector3& b) const;
 
-    std::vector<DE2::DE2_CollisionInfo> mCollisionParts;
-    std::vector<DE2::DE2_CollisionInfo> mCollisionGobal;
+    std::vector<CollisionNode> mNodes;//the trees of all parts, then the tree of the whole track
+    std::vector<int> mPartRoots;//index in mNodes
+    int mRoot;//of the whole track, index in mNodes
     std::vector<DE2::DE2_Part> mDataParts;//amount = parts
     std::vector<DE2::DE2_Vertex> mDataVertexes;
     std::vector<DE2::DE2_TextureCoord> mDataTextureCoord;
@@ -74,9 +86,7 @@ private:
 
     //for point
     bool checkPointCollision(const DE2::AABB& aabb, const Ogre::Ray& ray, const Ogre::Vector3& dirRecip) const;
-    void pointBroadSearch(const DE2::DE2_CollisionInfo& subTree,
-        const Ogre::Ray& ray, const Ogre::Vector3& dirRecip);
-    void pointNarrowSearch(const DE2::DE2_CollisionInfo& leaf,
+    void pointSearch(int node, int end,
         const Ogre::Ray& ray, const Ogre::Vector3& dirRecip,
         short partIndex);
     void pointCollisionFinal(const Ogre::Ray& ray,

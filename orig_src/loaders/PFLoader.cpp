@@ -12,6 +12,8 @@
 #include <direct.h>
 #else
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #endif
 
 #if defined(WII) || defined(__wii__)
@@ -149,6 +151,11 @@ namespace
         return trackDir || terrainFile;
     }
 
+    static bool isTooBig(const std::string& relativeDir, const std::string& file, size_t fileSize)
+    {
+        return !isTrackOrTerrainRequest(relativeDir, file) && fileSize > (512u * 1024u);
+    }
+
     static Ogre::DataStreamPtr openLooseWiiDataFile(const std::string& relativeDir, const std::string& file)
     {
         const std::string internalPath = normalizeInternalPath(relativeDir, file);
@@ -156,49 +163,35 @@ namespace
         const std::string fullPath = "sd:/powerslide/wii_data/" + mappedPath;
 
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[WII_DATA] open '%s'\n", fullPath.c_str());
+        WiiTraceLog("[WII_DATA] open '%s'\n", fullPath.c_str());
 #endif
 
-        FILE* fp = std::fopen(fullPath.c_str(), "rb");
-        if(!fp)
+        // Straight from the card into place, in one read: stdio would copy the file
+        // through a small buffer of its own.
+        const int fd = ::open(fullPath.c_str(), O_RDONLY);
+        struct stat info;
+        if(fd < 0 || ::fstat(fd, &info) != 0)
         {
 #if defined(WII) || defined(__wii__)
             WiiDebugLog("[WII_DATA] missing '%s'\n", fullPath.c_str());
 #endif
+            if(fd >= 0)
+                ::close(fd);
             return Ogre::DataStreamPtr();
         }
+        const size_t fileSize = static_cast<size_t>(info.st_size);
 
-        if(std::fseek(fp, 0, SEEK_END) != 0)
-        {
-            std::fclose(fp);
-            return Ogre::DataStreamPtr();
-        }
-
-        const long endPos = std::ftell(fp);
-        if(endPos < 0)
-        {
-            std::fclose(fp);
-            return Ogre::DataStreamPtr();
-        }
-        const size_t fileSize = static_cast<size_t>(endPos);
-
-        if(!isTrackOrTerrainRequest(relativeDir, file) && fileSize > (512u * 1024u))
+        if(isTooBig(relativeDir, file, fileSize))
         {
 #if defined(WII) || defined(__wii__)
             WiiDebugLog("[WII_DATA] budget gate '%s' size=%u -> NullStub\n", fullPath.c_str(), static_cast<unsigned int>(fileSize));
 #endif
-            std::fclose(fp);
+            ::close(fd);
             return makeNullStubStream();
         }
 
         // WII_NATIVE_ASSET_PIPELINE: allow all files through as loose files
         // No size gate for vehicle/cars/objects/physics files
-
-        if(std::fseek(fp, 0, SEEK_SET) != 0)
-        {
-            std::fclose(fp);
-            return Ogre::DataStreamPtr();
-        }
 
         void* mem = Wii_Alloc(fileSize, 32);
         if(!mem)
@@ -206,12 +199,19 @@ namespace
 #if defined(WII) || defined(__wii__)
             WiiDebugLog("[WII_DATA] alloc failed '%s' size=%u\n", fullPath.c_str(), static_cast<unsigned int>(fileSize));
 #endif
-            std::fclose(fp);
+            ::close(fd);
             return Ogre::DataStreamPtr();
         }
 
-        const size_t got = std::fread(mem, 1, fileSize, fp);
-        std::fclose(fp);
+        size_t got = 0;
+        while(got < fileSize)
+        {
+            const ssize_t part = ::read(fd, static_cast<char*>(mem) + got, fileSize - got);
+            if(part <= 0)
+                break;
+            got += part;
+        }
+        ::close(fd);
         if(got != fileSize)
         {
             Wii_Free(mem);
@@ -219,7 +219,7 @@ namespace
         }
 
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[WII_DATA] loaded '%s' size=%u mem_used=%u\n",
+        WiiTraceLog("[WII_DATA] loaded '%s' size=%u mem_used=%u\n",
             fullPath.c_str(),
             static_cast<unsigned int>(fileSize),
             static_cast<unsigned int>(Wii_GetAllocatedBytes()));
@@ -352,13 +352,13 @@ namespace
     static Ogre::DataStreamPtr openRawFile(const std::string& path)
     {
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[PF] fopen path='%s'\n", path.c_str());
+        WiiTraceLog("[PF] fopen path='%s'\n", path.c_str());
 #endif
 
         FILE* fp = std::fopen(path.c_str(), "rb");
 
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[PF] fopen result path='%s' ok=%d\n", path.c_str(), fp ? 1 : 0);
+        WiiTraceLog("[PF] fopen result path='%s' ok=%d\n", path.c_str(), fp ? 1 : 0);
 #endif
 
         if(!fp)
@@ -513,7 +513,7 @@ bool PFLoader::init(const std::string& file, const std::string& dataDir)
 #if defined(WII_NATIVE_ASSET_PIPELINE)
     fileSystem.clear();
     fileSystem.push_back(PF::PackedFileItem(".", 1, 0));
-    WiiDebugLog("[WII_DATA] PF init bypass '%s' -> loose files in sd:/powerslide/wii_data\n", mFileName.c_str());
+    WiiTraceLog("[WII_DATA] PF init bypass '%s' -> loose files in sd:/powerslide/wii_data\n", mFileName.c_str());
     return true;
 #endif
 #endif
@@ -556,7 +556,7 @@ bool PFLoader::init(const std::string& file, const std::string& dataDir)
         pushCandidate("sd:/apps/powerslide-remake/" + mFileName);
         pushCandidate("sd:/apps/PowerslideRemake/" + mFileName);
 
-        WiiDebugLog("[PF] init begin file='%s' dataDir='%s' candidates=%u\n",
+        WiiTraceLog("[PF] init begin file='%s' dataDir='%s' candidates=%u\n",
             mFileName.c_str(),
             mDataDir.c_str(),
             static_cast<unsigned int>(candidates.size()));
@@ -578,7 +578,7 @@ bool PFLoader::init(const std::string& file, const std::string& dataDir)
             Ogre::LogManager::getSingleton().logMessage(Ogre::LML_NORMAL, "[PFLoader::init]: Trying file path " + Ogre::String(fullPath.c_str()));
 
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[PF] init try[%u/%u] '%s'\n",
+            WiiTraceLog("[PF] init try[%u/%u] '%s'\n",
                 static_cast<unsigned int>(i + 1),
                 static_cast<unsigned int>(candidates.size()),
                 fullPath.c_str());
@@ -590,11 +590,11 @@ bool PFLoader::init(const std::string& file, const std::string& dataDir)
             {
 #if defined(WII) || defined(__wii__)
                 appendWiiPFTrace("open_ok", fullPath);
-                WiiDebugLog("[PF] init open_ok '%s'\n", fullPath.c_str());
+                WiiTraceLog("[PF] init open_ok '%s'\n", fullPath.c_str());
 #endif
                 mResolvedFilePath = makeAbsolutePath(fullPath);
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[PF] init resolved '%s'\n", mResolvedFilePath.c_str());
+                WiiTraceLog("[PF] init resolved '%s'\n", mResolvedFilePath.c_str());
 #endif
                 stream = streamtmp;
             }
@@ -602,7 +602,7 @@ bool PFLoader::init(const std::string& file, const std::string& dataDir)
             {
 #if defined(WII) || defined(__wii__)
                 appendWiiPFTrace("open_fail", fullPath);
-                WiiDebugLog("[PF] init open_fail '%s'\n", fullPath.c_str());
+                WiiTraceLog("[PF] init open_fail '%s'\n", fullPath.c_str());
 #endif
             }
         }
@@ -737,7 +737,7 @@ Ogre::DataStreamPtr PFLoader::getFile(const std::string& relativeDir, const std:
 #if defined(WII) || defined(__wii__)
         if(file == "laptrack.lpf" || file == "LAPTRACK.LPF" || file == "laptrack.LPF" || file == "powerslide.str")
         {
-            WiiDebugLog("[PF] getFile req dir='%s' file='%s' fs=%u\n", relativeDir.c_str(), file.c_str(), static_cast<unsigned int>(fileSystem.size()));
+            WiiTraceLog("[PF] getFile req dir='%s' file='%s' fs=%u\n", relativeDir.c_str(), file.c_str(), static_cast<unsigned int>(fileSystem.size()));
         }
 #endif
         ret = openPackedStream();
@@ -779,12 +779,11 @@ size_t PFLoader::getFileSize(const std::string& relativeDir, const std::string& 
 
 #if defined(WII) || defined(__wii__)
 #if defined(WII_NATIVE_ASSET_PIPELINE)
-    Ogre::DataStreamPtr s = Wii_SafeOpen(relativeDir, file);
-    if(s.get() && s->isReadable())
-    {
-        ret = s->size();
-        s->close();
-    }
+    // Ask for the size only. Everyone who calls this has the file open already.
+    const std::string fullPath = "sd:/powerslide/wii_data/" + mapTextureExtensionToTPL(normalizeInternalPath(relativeDir, file));
+    struct stat info;
+    if(::stat(fullPath.c_str(), &info) == 0 && !isTooBig(relativeDir, file, info.st_size))
+        ret = static_cast<size_t>(info.st_size);
     return ret;
 #endif
 #endif
@@ -828,7 +827,7 @@ size_t PFLoader::findFile(const std::string& relativeDir, const std::string& fil
         (relativeDir.find("tracks") != std::string::npos || relativeDir.empty());
     if(traceLLT)
     {
-        WiiDebugLog("[PF] findFile dir='%s' file='%s' parts=%u root='%s' next=%u\n",
+        WiiTraceLog("[PF] findFile dir='%s' file='%s' parts=%u root='%s' next=%u\n",
             relativeDir.c_str(),
             file.c_str(),
             static_cast<unsigned int>(vPath.size()),
@@ -893,7 +892,7 @@ size_t PFLoader::findFile(const std::string& relativeDir, const std::string& fil
 #if defined(WII) || defined(__wii__)
             if(traceLLT)
             {
-                WiiDebugLog("[PF] found file '%s' offset=%u size=%u\n",
+                WiiTraceLog("[PF] found file '%s' offset=%u size=%u\n",
                     fileSystem[probe].Name.c_str(),
                     static_cast<unsigned int>(res),
                     static_cast<unsigned int>(fileSize));

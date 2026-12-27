@@ -36,6 +36,14 @@ CFLAGS		:=	-g -O2 -Wall $(MACHDEP) \
 			-DNO_OPENAL -DWII -D__wii__ -DGEKKO -DNO_OGRE_PLUGINS -DOGRE_STATIC_LIB -DWII_FULL_BUILD -DWII_NATIVE_ASSET_PIPELINE -DNDEBUG
 # The game stores -1 in plain chars; PowerPC chars are unsigned by default.
 CFLAGS		+=	-fsigned-char
+# make VERBOSE=1 keeps the step by step log messages.
+ifeq ($(VERBOSE),1)
+CFLAGS		+=	-DWII_VERBOSE_LOG
+endif
+# make TESTS=1 adds timers and a repeatable physics run (see Physics::timeStep).
+ifeq ($(TESTS),1)
+CFLAGS		+=	-DWII_PROFILE -DWII_PHYSICS_TEST
+endif
 
 CXXFLAGS	:=	$(CFLAGS) -fno-exceptions -fno-rtti -std=gnu++17
 

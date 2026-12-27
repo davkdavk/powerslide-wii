@@ -11,7 +11,7 @@ ExclusionLoader::ExclusionLoader() : mNameGenNodes("Scene/Node/Exclusion/Name")
 void ExclusionLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool isDebugExclusion) const
 {
 #if defined(WII) || defined(__wii__)
-    WiiDebugLog("[EXCL] load start\n");
+    WiiTraceLog("[EXCL] load start\n");
 #endif
 
     std::string excludeFile = gameState.getSTRPowerslide().getExclusionFile(gameState.getTrackName());
@@ -23,7 +23,7 @@ void ExclusionLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, b
     if(fileToLoad.get() && fileToLoad->isReadable())
     {
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[EXCL] file open ok '%s'\n", excludeFile.c_str());
+        WiiTraceLog("[EXCL] file open ok '%s'\n", excludeFile.c_str());
 #endif
         gameState.getExclusions().clear();
 
@@ -187,7 +187,7 @@ void ExclusionLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, b
         fileToLoad->close();
 
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[EXCL] load end exclusions=%u\n", static_cast<unsigned int>(gameState.getExclusions().size()));
+        WiiTraceLog("[EXCL] load end exclusions=%u\n", static_cast<unsigned int>(gameState.getExclusions().size()));
 #endif
     }
 #if defined(WII) || defined(__wii__)

@@ -20,7 +20,7 @@ namespace
 void ParticlesLoader::load(GameState& gameState) const
 {
 #if defined(WII) || defined(__wii__)
-    WiiDebugLog("[PART] load start\n");
+    WiiTraceLog("[PART] load start\n");
 #endif
 
     Ogre::DataStreamPtr fileToLoad = gameState.getPFLoaderData().getFile("data/tracks/" + gameState.getSTRPowerslide().getBaseDir(gameState.getTrackName()) + "/graphst", "partgraph.txt");
@@ -91,7 +91,7 @@ void ParticlesLoader::load(GameState& gameState) const
         fileToLoad->close();
 
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[PART] load end particles=%u\n", static_cast<unsigned int>(gameState.getParticles().size()));
+        WiiTraceLog("[PART] load end particles=%u\n", static_cast<unsigned int>(gameState.getParticles().size()));
 #endif
     }
     else

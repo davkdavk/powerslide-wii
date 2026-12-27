@@ -58,8 +58,11 @@ void AILoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool isD
 {
     mIsLoaded = false;
 
+#if defined(WII_PHYSICS_TEST)
+    Randomizer::GetInstance().InitSeed(1);
+#endif
 #if defined(WII) || defined(__wii__)
-    WiiDebugLog("[AI] load start\n");
+    WiiTraceLog("[AI] load start\n");
 #endif
 
     std::string folderWithData = "chareasy";
@@ -284,7 +287,7 @@ void AILoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool isD
                 }
 
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[AI] rec%u points=%u\n", static_cast<unsigned int>(w), static_cast<unsigned int>(recPointCount));
+                WiiTraceLog("[AI] rec%u points=%u\n", static_cast<unsigned int>(w), static_cast<unsigned int>(recPointCount));
 #endif
 
                 if(isDebugAI)
@@ -394,6 +397,6 @@ void AILoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool isD
     mIsLoaded = true;
 
 #if defined(WII) || defined(__wii__)
-    WiiDebugLog("[AI] load end aiCount=%u\n", static_cast<unsigned int>(gameState.getAICountInRace()));
+    WiiTraceLog("[AI] load end aiCount=%u\n", static_cast<unsigned int>(gameState.getAICountInRace()));
 #endif
 }

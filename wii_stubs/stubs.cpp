@@ -107,61 +107,6 @@ static void freeFile(void *data) {
     }
 }
 
-static void drawTestCube() {
-    Renderer& gx = Renderer::getInstance();
-    
-    Material mat;
-    mat.diffuse = Color(200, 100, 100);
-    mat.ambient = Color(50, 25, 25);
-    gx.setMaterial(mat);
-    
-    Vertex cube[] = {
-        {Vec3(-1, -1,  1), Vec3(0, 0, 1), Color(255, 0, 0), 0, 0},
-        {Vec3( 1, -1,  1), Vec3(0, 0, 1), Color(255, 0, 0), 1, 0},
-        {Vec3( 1,  1,  1), Vec3(0, 0, 1), Color(255, 0, 0), 1, 1},
-        {Vec3(-1,  1,  1), Vec3(0, 0, 1), Color(255, 0, 0), 0, 1},
-        
-        {Vec3(-1, -1, -1), Vec3(0, 0, -1), Color(0, 255, 0), 0, 0},
-        {Vec3(-1,  1, -1), Vec3(0, 0, -1), Color(0, 255, 0), 1, 0},
-        {Vec3( 1,  1, -1), Vec3(0, 0, -1), Color(0, 255, 0), 1, 1},
-        {Vec3( 1, -1, -1), Vec3(0, 0, -1), Color(0, 255, 0), 0, 1},
-        
-        {Vec3(-1,  1, -1), Vec3(0, 1, 0), Color(0, 0, 255), 0, 0},
-        {Vec3(-1,  1,  1), Vec3(0, 1, 0), Color(0, 0, 255), 1, 0},
-        {Vec3( 1,  1,  1), Vec3(0, 1, 0), Color(0, 0, 255), 1, 1},
-        {Vec3( 1,  1, -1), Vec3(0, 1, 0), Color(0, 0, 255), 0, 1},
-        
-        {Vec3(-1, -1, -1), Vec3(0, -1, 0), Color(255, 255, 0), 0, 0},
-        {Vec3( 1, -1, -1), Vec3(0, -1, 0), Color(255, 255, 0), 1, 0},
-        {Vec3( 1, -1,  1), Vec3(0, -1, 0), Color(255, 255, 0), 1, 1},
-        {Vec3(-1, -1,  1), Vec3(0, -1, 0), Color(255, 255, 0), 0, 1},
-        
-        {Vec3( 1, -1, -1), Vec3(1, 0, 0), Color(255, 0, 255), 0, 0},
-        {Vec3( 1,  1, -1), Vec3(1, 0, 0), Color(255, 0, 255), 1, 0},
-        {Vec3( 1,  1,  1), Vec3(1, 0, 0), Color(255, 0, 255), 1, 1},
-        {Vec3( 1, -1,  1), Vec3(1, 0, 0), Color(255, 0, 255), 0, 1},
-        
-        {Vec3(-1, -1, -1), Vec3(-1, 0, 0), Color(0, 255, 255), 0, 0},
-        {Vec3(-1, -1,  1), Vec3(-1, 0, 0), Color(0, 255, 255), 1, 0},
-        {Vec3(-1,  1,  1), Vec3(-1, 0, 0), Color(0, 255, 255), 1, 1},
-        {Vec3(-1,  1, -1), Vec3(-1, 0, 0), Color(0, 255, 255), 0, 1},
-    };
-    
-    u16 indices[] = {
-        0, 1, 2, 0, 2, 3,
-        4, 5, 6, 4, 6, 7,
-        8, 9, 10, 8, 10, 11,
-        12, 13, 14, 12, 14, 15,
-        16, 17, 18, 16, 18, 19,
-        20, 21, 22, 20, 22, 23
-    };
-    
-    Matrix4x4 world = Matrix4x4::identity();
-    gx.setWorld(world);
-    
-    gx.drawIndexedPrimitives(GX_TRIANGLES, cube, 24, indices, 36);
-}
-
 // Tell devkitPro CRT that no argv was provided
 // so build_argv is skipped entirely
 extern "C" {
@@ -264,27 +209,6 @@ int main() {
     
     printf("Wii GX: OK\n");
     
-    printf("\n=========================================\n");
-    printf("Rendering test...\n");
-    printf("=========================================\n");
-    
-    for (int i = 0; i < 60; i++) {
-        gx.beginFrame();
-        
-        drawTestCube();
-        
-        gx.endFrame();
-        
-        if (i % 10 == 0) {
-            printf("Frame %d - FPS: %.1f\n", i, gx.getFPS());
-        }
-    }
-    
-    printf("\n=========================================\n");
-    printf("Render test complete!\n");
-    printf("Final FPS: %.1f\n", gx.getFPS());
-    printf("=========================================\n");
-
     extern int powerslide_main();
     return powerslide_main();
 }
