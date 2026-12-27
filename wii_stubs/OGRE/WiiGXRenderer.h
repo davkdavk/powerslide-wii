@@ -88,6 +88,10 @@ namespace WiiGX
         void setSceneShift(float shift) { mSceneShift = shift; }
         void useSceneViewport();
         void useFullViewport();
+        // Fog of the 3D scene, by distance from the camera, until clearScene().
+        void setFog(float start, float stop, u8 r, u8 g, u8 b);
+        // Call after the last 3D thing of a frame, so that the 2D display has no fog.
+        void endScene();
         // Forgets the track, cars and textures of the last race.
         void clearScene();
         
@@ -233,11 +237,19 @@ namespace WiiGX
         void freeTerrainLists();
         void renderTerrainLists();
 
+        void applyFog();
+
         float mSceneShift;
+        bool mFogEnabled;
+        float mFogStart;
+        float mFogStop;
+        GXColor mFogColor;
         Mtx mGameView;
         float mGameFovy;
         bool mGameCameraValid;
         bool mTerrainListsBuilt;
+        u32 mTextureBytes;//all textures held for GX, and how much of that is their smaller sizes
+        u32 mMipBytes;
         std::vector<TerrainList> mTerrainLists;
         std::map<std::string, GXTexture*> mTextures;
         struct CarModel { DisplayList parts[5]; };

@@ -104,11 +104,10 @@ static void buildCheckerTextureRGB565(u16* dest, unsigned int width, unsigned in
     }
 }
 
-static u16 sampleTextureRGB565(const unsigned char* src, unsigned int srcW, unsigned int sx, unsigned int sy, Ogre::PixelFormat srcFmt)
+static void sampleTextureRGB(const unsigned char* src, unsigned int srcW, unsigned int sx, unsigned int sy, Ogre::PixelFormat srcFmt,
+    unsigned int& r, unsigned int& g, unsigned int& b)
 {
-    unsigned int r = 255u;
-    unsigned int g = 255u;
-    unsigned int b = 255u;
+    r = g = b = 255u;
 
     if(srcFmt == Ogre::PF_R5G6B5)
     {
@@ -153,11 +152,79 @@ static u16 sampleTextureRGB565(const unsigned char* src, unsigned int srcW, unsi
         g = src[idx + 1];
         b = src[idx + 2];
     }
+}
 
+static u16 packRGB565(unsigned int r, unsigned int g, unsigned int b)
+{
     const u16 r5 = static_cast<u16>((r >> 3) & 0x1F);
     const u16 g6 = static_cast<u16>((g >> 2) & 0x3F);
     const u16 b5 = static_cast<u16>((b >> 3) & 0x1F);
     return static_cast<u16>((r5 << 11) | (g6 << 5) | b5);
+}
+
+static u16 sampleTextureRGB565(const unsigned char* src, unsigned int srcW, unsigned int sx, unsigned int sy, Ogre::PixelFormat srcFmt)
+{
+    unsigned int r, g, b;
+    sampleTextureRGB(src, srcW, sx, sy, srcFmt, r, g, b);
+    return packRGB565(r, g, b);
+}
+
+// Texels one mip level takes: whole 4x4 blocks, one block at least.
+static size_t mipLevelTexels(unsigned int w, unsigned int h)
+{
+    return static_cast<size_t>((w + 3u) & ~3u) * ((h + 3u) & ~3u);
+}
+
+// Halves an 8 bit RGB picture in place, averaging each 2x2 group. The game's own
+// smaller sizes (name_m_2.tex and so on) are made the same way.
+static void halveRGB(std::vector<u8>& rgb, unsigned int& w, unsigned int& h)
+{
+    const unsigned int nw = w > 1u ? w / 2u : 1u;
+    const unsigned int nh = h > 1u ? h / 2u : 1u;
+    const unsigned int dx = w > 1u ? 1u : 0u;
+    const unsigned int dy = h > 1u ? 1u : 0u;
+    for(unsigned int y = 0; y < nh; ++y)
+        for(unsigned int x = 0; x < nw; ++x)
+        {
+            const u8* a = &rgb[(static_cast<size_t>(y << dy) * w + (x << dx)) * 3u];
+            const u8* b = a + static_cast<size_t>(dy) * w * 3u;
+            u8* out = &rgb[(static_cast<size_t>(y) * nw + x) * 3u];
+            for(unsigned int c = 0; c < 3u; ++c)
+                out[c] = static_cast<u8>((a[c] + a[dx * 3u + c] + b[c] + b[dx * 3u + c] + 2u) / 4u);
+        }
+    w = nw;
+    h = nh;
+}
+
+// Writes all levels one after another, each in 4x4 blocks, as GX reads them.
+static void buildMipChainRGB565(u16* dest, unsigned int w, unsigned int h, unsigned int levels, const unsigned char* src, Ogre::PixelFormat srcFmt)
+{
+    std::vector<u8> rgb(static_cast<size_t>(w) * h * 3u);
+    for(unsigned int y = 0; y < h; ++y)
+        for(unsigned int x = 0; x < w; ++x)
+        {
+            unsigned int r, g, b;
+            sampleTextureRGB(src, w, x, y, srcFmt, r, g, b);
+            u8* out = &rgb[(static_cast<size_t>(y) * w + x) * 3u];
+            out[0] = static_cast<u8>(r);
+            out[1] = static_cast<u8>(g);
+            out[2] = static_cast<u8>(b);
+        }
+    for(unsigned int level = 0; level < levels; ++level)
+    {
+        if(level > 0u)
+            halveRGB(rgb, w, h);
+        for(unsigned int tileY = 0; tileY < h; tileY += 4u)
+            for(unsigned int tileX = 0; tileX < w; tileX += 4u)
+                for(unsigned int i = 0; i < 16u; ++i)
+                {
+                    // Levels under 4 texels wide or high repeat to fill the block.
+                    const unsigned int sx = (tileX + (i & 3u)) % w;
+                    const unsigned int sy = (tileY + (i >> 2)) % h;
+                    const u8* texel = &rgb[(static_cast<size_t>(sy) * w + sx) * 3u];
+                    *dest++ = packRGB565(texel[0], texel[1], texel[2]);
+                }
+    }
 }
 
 static void buildTiledTextureRGB565(u16* dest, unsigned int width, unsigned int height, const unsigned char* src, Ogre::PixelFormat srcFmt)
@@ -290,6 +357,9 @@ namespace WiiGX
          mSceneShift = 0.0f;
          mGameCameraValid = false;
          mTerrainListsBuilt = false;
+         mTextureBytes = 0;
+         mMipBytes = 0;
+         mFogEnabled = false;
      }
 
     void Renderer::clearTerrainBuffer()
@@ -953,6 +1023,9 @@ namespace WiiGX
         for(std::map<std::string, GXTexture*>::iterator t = mTextures.begin(); t != mTextures.end(); ++t)
             delete t->second;
         mTextures.clear();
+        mTextureBytes = 0;
+        mMipBytes = 0;
+        mFogEnabled = false;
         mGameCameraValid = false;
         mPlayerValid = false;
     }
@@ -990,14 +1063,33 @@ namespace WiiGX
                 continue;
             }
             result = new GXTexture();
-            // Texels are stored in 4x4 blocks, so odd sizes are rounded up.
-            result->pixels.resize(static_cast<size_t>((w + 3u) & ~3u) * ((h + 3u) & ~3u));
-            buildTiledTextureRGB565(&result->pixels[0], w, h, tex->getRawData(), tex->getFormat());
-            DCFlushRange(&result->pixels[0], result->pixels.size() * sizeof(u16));
+            // GX can only repeat a texture or use smaller sizes of it when its sides are powers of two.
             const bool powerOfTwo = (w & (w - 1u)) == 0u && (h & (h - 1u)) == 0u;
+            unsigned int levels = 1;
+            size_t texels = mipLevelTexels(w, h);
+            if(powerOfTwo)
+                for(unsigned int lw = w, lh = h; lw > 1u || lh > 1u; ++levels)
+                {
+                    lw = lw > 1u ? lw / 2u : 1u;
+                    lh = lh > 1u ? lh / 2u : 1u;
+                    texels += mipLevelTexels(lw, lh);
+                }
+            result->pixels.resize(texels);
+            if(powerOfTwo)
+                buildMipChainRGB565(&result->pixels[0], w, h, levels, tex->getRawData(), tex->getFormat());
+            else
+                buildTiledTextureRGB565(&result->pixels[0], w, h, tex->getRawData(), tex->getFormat());
+            DCFlushRange(&result->pixels[0], result->pixels.size() * sizeof(u16));
+            mTextureBytes += static_cast<u32>(texels * sizeof(u16));
+            mMipBytes += static_cast<u32>((texels - mipLevelTexels(w, h)) * sizeof(u16));
             const u8 wrap = (clamp || !powerOfTwo) ? GX_CLAMP : GX_REPEAT;
-            GX_InitTexObj(&result->object, &result->pixels[0], w, h, GX_TF_RGB565, wrap, wrap, GX_FALSE);
-            GX_InitTexObjLOD(&result->object, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
+            GX_InitTexObj(&result->object, &result->pixels[0], w, h, GX_TF_RGB565, wrap, wrap, levels > 1u ? GX_TRUE : GX_FALSE);
+            if(levels > 1u)
+                // The road is seen at a flat angle, where GX picks too small a size: the bias and
+                // two samples along the slope keep it sharp.
+                GX_InitTexObjLOD(&result->object, GX_LIN_MIP_LIN, GX_LINEAR, 0.0f, static_cast<f32>(levels - 1u), -0.5f, GX_FALSE, GX_TRUE, GX_ANISO_2);
+            else
+                GX_InitTexObjLOD(&result->object, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
             GX_InvalidateTexAll();
         }
         if(!result)
@@ -1043,12 +1135,39 @@ namespace WiiGX
         }
     }
 
+    static const float kNear = 1.0f;
+    static const float kFar = 20000.0f;
+
     static void loadPerspective(float fovy)
     {
         Mtx44 projection;
         const float aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
-        guPerspective(projection, fovy, aspect, 1.0f, 20000.0f);
+        guPerspective(projection, fovy, aspect, kNear, kFar);
         GX_LoadProjectionMtx(projection, GX_PERSPECTIVE);
+    }
+
+    void Renderer::setFog(float start, float stop, u8 r, u8 g, u8 b)
+    {
+        mFogEnabled = true;
+        mFogStart = start;
+        mFogStop = stop;
+        mFogColor.r = r;
+        mFogColor.g = g;
+        mFogColor.b = b;
+        mFogColor.a = 255;
+    }
+
+    void Renderer::applyFog()
+    {
+        // GX works out the distance from the depth buffer, so it needs the projection's near and far.
+        if(mFogEnabled)
+            GX_SetFog(GX_FOG_PERSP_LIN, mFogStart, mFogStop, kNear, kFar, mFogColor);
+    }
+
+    void Renderer::endScene()
+    {
+        const GXColor none = {0, 0, 0, 0};
+        GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, kNear, kFar, none);
     }
 
     // Records count vertices, calling emit(i) for each, into a list the GPU can
@@ -1183,6 +1302,8 @@ namespace WiiGX
         WiiDebugLog("[GXLIST] track: %u lists, %u vertices, %u bytes, %u without a texture, %u hidden\n",
             static_cast<unsigned int>(mTerrainLists.size()), static_cast<unsigned int>(indexCount),
             static_cast<unsigned int>(bytes), static_cast<unsigned int>(untextured), static_cast<unsigned int>(hidden));
+        WiiDebugLog("[GXTEX] track textures: %u KB, %u KB of it smaller sizes\n",
+            static_cast<unsigned int>(mTextureBytes / 1024u), static_cast<unsigned int>(mMipBytes / 1024u));
     }
 
     void Renderer::renderTerrainLists()
@@ -1191,6 +1312,7 @@ namespace WiiGX
             buildTerrainLists();
 
         setStaticVertexFormat();
+        applyFog();
         loadPerspective(mGameFovy);
         GX_LoadPosMtxImm(mGameView, GX_PNMTX0);
         GX_SetCurrentMtx(GX_PNMTX0);

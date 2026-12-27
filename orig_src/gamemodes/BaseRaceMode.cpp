@@ -138,6 +138,12 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
         const Ogre::ColourValue sky = mModeContext.mGameState.getSTRPowerslide().getTrackSkyColor(mModeContext.mGameState.getTrackName());
         WiiGX::Renderer::getInstance().setClearColor(static_cast<u8>(Ogre::Math::Clamp(sky.r, 0.0f, 1.0f) * 255.0f),
             static_cast<u8>(Ogre::Math::Clamp(sky.g, 0.0f, 1.0f) * 255.0f), static_cast<u8>(Ogre::Math::Clamp(sky.b, 0.0f, 1.0f) * 255.0f), 255);
+        // The files say 1000000 for no fog.
+        const Ogre::Vector2 fog = mModeContext.mGameState.getSTRPowerslide().getFogStartEnd(mModeContext.mGameState.getTrackName());
+        if(fog.x < 1000000.0f && fog.y > fog.x)
+            WiiGX::Renderer::getInstance().setFog(fog.x, fog.y, static_cast<u8>(Ogre::Math::Clamp(sky.r, 0.0f, 1.0f) * 255.0f),
+                static_cast<u8>(Ogre::Math::Clamp(sky.g, 0.0f, 1.0f) * 255.0f), static_cast<u8>(Ogre::Math::Clamp(sky.b, 0.0f, 1.0f) * 255.0f));
+        WiiDebugLog("[FOG] %s start=%.0f stop=%.0f\n", mModeContext.mGameState.getTrackName().c_str(), fog.x, fog.y);
     }
 #endif
 #if defined(WII) || defined(__wii__)
@@ -1489,6 +1495,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                         static_cast<unsigned int>(car->getLapUtils().getCurrentLap()), static_cast<float>(car->getLapUtils().getLapPosition()));
                 }
         }
+        gx.endScene();
         WiiFrontEnd::raceFrame(mModeContext.mGameState, static_cast<int>(mLapController.getTotalPosition(0)),
             static_cast<int>(mLapController.getTotalCars()), mStaticMeshProcesser);
         gx.endFrame();
