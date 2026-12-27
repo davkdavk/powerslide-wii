@@ -1,15 +1,22 @@
 
 #include "CollisionDetection.h"
-
-#if defined(WII) || defined(__wii__)
-#include "../WiiDebugLog.h"
-static size_t sColVisits = 0;
-#endif
+#include "../WiiProfile.h"
 
 void CollisionDetection::init(const DE2::DE2_File& de2File)
 {
-    mCollisionGobal = de2File.CollisionInfo_Global;
-    mCollisionParts = de2File.CollisionInfo_Parts;
+    mNodes.clear();
+    mPartRoots.clear();
+    for(size_t q = 0; q < de2File.CollisionInfo_Parts.size(); ++q)
+    {
+        mPartRoots.push_back(static_cast<int>(mNodes.size()));
+        addNodes(de2File.CollisionInfo_Parts[q]);
+    }
+    assert(de2File.CollisionInfo_Global.size() == 1);
+    assert(de2File.CollisionInfo_Global[0].subparts.size() == 1);
+    mRoot = static_cast<int>(mNodes.size());
+    if(!mPartRoots.empty() && !de2File.CollisionInfo_Global.empty() && !de2File.CollisionInfo_Global[0].subparts.empty())
+        addNodes(de2File.CollisionInfo_Global[0].subparts[0]);
+
     mDataParts = de2File.Data_Parts;
     mDataVertexes = de2File.Data_Vertexes;
     mDataTextureCoord = de2File.Data_Texture_Coord;
@@ -33,63 +40,40 @@ void CollisionDetection::init(const DE2::DE2_File& de2File)
     }
 }
 
+// A node is followed by everything below it, so a search walks forward through one
+// array: to the next node to go down, to mNext to leave a branch out.
+void CollisionDetection::addNodes(const DE2::DE2_CollisionInfo& info)
+{
+    const size_t index = mNodes.size();
+    CollisionNode node;
+    node.mAABB = info.aabb;
+    node.mNext = 0;
+    node.mIndex = info.triIndex;
+    node.mIsLeaf = info.subparts.empty();
+    mNodes.push_back(node);
+    for(size_t q = 0; q < info.subparts.size(); ++q)
+        addNodes(info.subparts[q]);
+    mNodes[index].mNext = static_cast<int>(mNodes.size());
+}
+
 void CollisionDetection::performCollisionDetection(const Ogre::Vector3& pos, const Ogre::Vector3& coreBaseGlobal, Ogre::Real collisionDistance)
 {
-#if defined(WII) || defined(__wii__)
-    static int sColLog = 0;
-    const bool colVerbose = (sColLog < 2);
-    sColVisits = 0;
-    if(colVerbose) WiiDebugLog("[COL] enter dist=%.1f global=%u parts=%u pos=%.1f,%.1f,%.1f\n",
-        collisionDistance, (unsigned)mCollisionGobal.size(), (unsigned)mCollisionParts.size(), pos.x, pos.y, pos.z);
-#endif
-    if(mCollisionGobal.empty() || mCollisionParts.empty())
-    {
-#if defined(WII) || defined(__wii__)
-        if(colVerbose) WiiDebugLog("[COL] empty tree, skip\n");
-        ++sColLog;
-#endif
-        mFoundCollisions.clear();
-        return;
-    }
+    WiiProfile::Scope profile(WiiProfile::Collision);
     mFoundCollisions.clear();
-    mFoundCollisions.reserve(20);
+    if(mNodes.empty() || static_cast<size_t>(mRoot) >= mNodes.size())
+        return;
+    mFoundCollisions.reserve(64);
 
     mMaxDistanceSqr = collisionDistance * collisionDistance;
-    size_t maxSearchDepth = 1024;
 
-    assert(mCollisionGobal.size() == 1);
-    assert(mCollisionGobal[0].subparts.size() == 1);
-
-    const DE2::DE2_CollisionInfo& root = mCollisionGobal[0].subparts[0];
-    if(root.subparts.size() > 0)
-    {
-        for(size_t q = 0; q < root.subparts.size(); ++q)
-        {
-            broadSearch(root.subparts[q], pos);
-        }
-    }
-    else
-    {
-        Ogre::Vector3 maxDiff = convert(root.aabb.max) - pos;
-        Ogre::Vector3 minDiff = pos - convert(root.aabb.min);
-        Ogre::Real sqrLen = getOnlyNegative(minDiff, maxDiff).squaredLength();
-        if(sqrLen <= collisionDistance)
-        {
-            assert(false);//shouldn`t be here
-            narrowSearch(root, pos, 0);
-        }
-    }
+    // The box of the whole track is not compared.
+    broadSearch(mRoot + 1, mNodes[mRoot].mNext, pos);
 
     for(size_t q = 0; q < mFoundCollisions.size(); ++q)
     {
-        Ogre::Vector3 pointA = convert(mDataVertexes[mDataParts[mFoundCollisions[q].mPartIndex].Data_Triangles[mFoundCollisions[q].mTriangleIndex].v0]);
-        Ogre::Vector3 someVector = (coreBaseGlobal - pointA);
+        Ogre::Vector3 someVector = (coreBaseGlobal - mFoundCollisions[q].mPointA);
         mFoundCollisions[q].mIsFarFromCoreBase = (someVector.dotProduct(mFoundCollisions[q].mNormal)) <= 0.0f;
     }
-#if defined(WII) || defined(__wii__)
-    if(colVerbose) WiiDebugLog("[COL] exit found=%u visits=%u\n", (unsigned)mFoundCollisions.size(), (unsigned)sColVisits);
-    ++sColLog;
-#endif
 }
 
 bool CollisionDetection::collideSphere(const Ogre::Vector3& spherePos, Ogre::Real radius, Ogre::Real tol,
@@ -97,6 +81,7 @@ bool CollisionDetection::collideSphere(const Ogre::Vector3& spherePos, Ogre::Rea
                                        size_t& foundIndex,
                                        Ogre::Real& minDist) const
 {
+    WiiProfile::Scope profile(WiiProfile::Collision);
     bool isFound = false;
 
     mFoundCollisionsSpheres.clear();
@@ -106,17 +91,14 @@ bool CollisionDetection::collideSphere(const Ogre::Vector3& spherePos, Ogre::Rea
 
     for(size_t q = 0; q < mFoundCollisions.size(); ++q)
     {
-        if(!mFoundCollisions[q].mIsFarFromCoreBase && !checkAverage(averagedPos, averageLen, q))
+        FoundCollision& found = mFoundCollisions[q];
+        if(!found.mIsFarFromCoreBase && !checkAverage(averagedPos, averageLen, found))
         {
-            Ogre::Real res;
-            if(minDist > 0.0f)
-                res = collide(spherePos, radius, q, tol);
-            else
-                res = collide(spherePos, radius, q);
+            Ogre::Real res = collide(spherePos, radius, found);
 
             if(res < 0.0f)
             {
-                mFoundCollisions[q].mDistance = res;
+                found.mDistance = res;
                 mFoundCollisionsSpheres.push_back(q);
             }
 
@@ -154,7 +136,9 @@ void CollisionDetection::getGeoverts(short partIndex, short triangleIndex, Ogre:
 
 void CollisionDetection::getGeoverts(const FoundCollision& collision, Ogre::Vector3& pA, Ogre::Vector3& pC, Ogre::Vector3& pB) const
 {
-    getGeoverts(collision.mPartIndex, collision.mTriangleIndex, pA, pC, pB);
+    pA = collision.mPointA;
+    pC = collision.mPointC;
+    pB = collision.mPointB;
 }
 
 void CollisionDetection::getGeovertsTexture(const FoundCollision& collision, Ogre::Vector2& tA, Ogre::Vector2& tC, Ogre::Vector2& tB) const
@@ -169,46 +153,39 @@ const std::string& CollisionDetection::getTerrainName(const FoundCollision& coll
     return mDataTerrans[mDataParts[collision.mPartIndex].Data_Triangles[collision.mTriangleIndex].hz1];
 }
 
-bool CollisionDetection::checkAverage(const Ogre::Vector3& averagedPos, Ogre::Real averageLen, size_t batchNum) const
+bool CollisionDetection::checkAverage(const Ogre::Vector3& averagedPos, Ogre::Real averageLen, const FoundCollision& found) const
 {
-    bool ret = false;
+    const DE2::AABB& aabb = found.mNode->mAABB;
 
-    Ogre::Vector3 maxDiff = convert(mFoundCollisions[batchNum].mCollision->aabb.max) - averagedPos;
-    Ogre::Vector3 minDiff = averagedPos - convert(mFoundCollisions[batchNum].mCollision->aabb.min);
-
-    maxDiff += averageLen;
-    minDiff += averageLen;
-
-    ret =   minDiff.x < 0.0f ||
-            minDiff.y < 0.0f ||
-            minDiff.z < 0.0f ||
-            maxDiff.x < 0.0f ||
-            maxDiff.y < 0.0f ||
-            maxDiff.z < 0.0f;
-
-    return ret;
+    return  averagedPos.x - aabb.min.x + averageLen < 0.0f ||
+            averagedPos.z - aabb.min.z + averageLen < 0.0f ||
+            aabb.max.x - averagedPos.x + averageLen < 0.0f ||
+            aabb.max.z - averagedPos.z + averageLen < 0.0f ||
+            averagedPos.y - aabb.min.y + averageLen < 0.0f ||
+            aabb.max.y - averagedPos.y + averageLen < 0.0f;
 }
 
-Ogre::Real CollisionDetection::collide(const Ogre::Vector3& spherePos, Ogre::Real radius, size_t batchNum, Ogre::Real tol) const
+Ogre::Real CollisionDetection::collide(const Ogre::Vector3& spherePos, Ogre::Real radius, const FoundCollision& found) const
 {
     //similar?
     //http://realtimecollisiondetection.net/blog/?p=103
+    WiiProfile::count(WiiProfile::SphereTests);
     Ogre::Real res = 1.0e20f;
 
-    Ogre::Vector3 pointA = convert(mDataVertexes[mDataParts[mFoundCollisions[batchNum].mPartIndex].Data_Triangles[mFoundCollisions[batchNum].mTriangleIndex].v0]);
-    Ogre::Vector3 pointC = convert(mDataVertexes[mDataParts[mFoundCollisions[batchNum].mPartIndex].Data_Triangles[mFoundCollisions[batchNum].mTriangleIndex].v1]);
-    Ogre::Vector3 pointB = convert(mDataVertexes[mDataParts[mFoundCollisions[batchNum].mPartIndex].Data_Triangles[mFoundCollisions[batchNum].mTriangleIndex].v2]);
+    const Ogre::Vector3& pointA = found.mPointA;
+    const Ogre::Vector3& pointC = found.mPointC;
+    const Ogre::Vector3& pointB = found.mPointB;
 
     Ogre::Vector3 diffA = spherePos - pointA;
-    Ogre::Real dotDiffA_N = diffA.dotProduct(mFoundCollisions[batchNum].mNormal);
+    Ogre::Real dotDiffA_N = diffA.dotProduct(found.mNormal);
     if(dotDiffA_N <= radius)
     {
-        Ogre::Vector3 absNorm = mFoundCollisions[batchNum].mNormal;
+        Ogre::Vector3 absNorm = found.mNormal;
         absNorm.x = Ogre::Math::Abs(absNorm.x);
         absNorm.y = Ogre::Math::Abs(absNorm.y);
         absNorm.z = Ogre::Math::Abs(absNorm.z);
 
-        Ogre::Vector3 projNorm = dotDiffA_N * mFoundCollisions[batchNum].mNormal;
+        Ogre::Vector3 projNorm = dotDiffA_N * found.mNormal;
         Ogre::Vector3 diffProjNorm = spherePos - projNorm;
 
         Ogre::Real param_1, param_11, param_111, param_1111;
@@ -217,7 +194,7 @@ Ogre::Real CollisionDetection::collide(const Ogre::Vector3& spherePos, Ogre::Rea
 
         if(absNorm.x > absNorm.y && absNorm.x > absNorm.z)//absNorm.x is maximum
         {
-            if(mFoundCollisions[batchNum].mNormal.x >= 0.0f)
+            if(found.mNormal.x >= 0.0f)
             {
                 param_1 = diffProjNorm.y - pointB.y;
                 param_11 = pointC.z - pointB.z;
@@ -256,7 +233,7 @@ Ogre::Real CollisionDetection::collide(const Ogre::Vector3& spherePos, Ogre::Rea
         {
             if(absNorm.y <= absNorm.z)//absNorm.z is maximum
             {
-                if(mFoundCollisions[batchNum].mNormal.z <= 0.0f)
+                if(found.mNormal.z <= 0.0f)
                 {
                     param_1 = diffProjNorm.y - pointB.y;
                     param_11 = pointC.x - pointB.x;
@@ -293,7 +270,7 @@ Ogre::Real CollisionDetection::collide(const Ogre::Vector3& spherePos, Ogre::Rea
             }
             else//absNorm.y is maximum
             {
-                if(mFoundCollisions[batchNum].mNormal.y <= 0.0f)
+                if(found.mNormal.y <= 0.0f)
                 {
                     param_1 = diffProjNorm.x - pointB.x;
                     param_11 = pointC.z - pointB.z;
@@ -427,87 +404,68 @@ Ogre::Vector2 CollisionDetection::convert(const DE2::DE2_TextureCoord& val) cons
     return Ogre::Vector2(val.uv, val.uw);
 }
 
-Ogre::Vector3 CollisionDetection::getOnlyNegative(const Ogre::Vector3& a, const Ogre::Vector3& b) const
+// Squared distance to the box, against the search distance. As in the PC version the
+// distance along z replaces the one along y.
+inline bool CollisionDetection::isNear(const DE2::AABB& aabb, const Ogre::Vector3& pos) const
 {
-    Ogre::Vector3 res = Ogre::Vector3::ZERO;
-    if(a.x < 0.0f) res.x = a.x;
-    if(b.x < 0.0f) res.x = b.x;
-    if(a.y < 0.0f) res.y = a.y;
-    if(b.y < 0.0f) res.y = b.y;
-    if(a.z < 0.0f) res.y = a.z;
-    if(b.z < 0.0f) res.y = b.z;
-    return res;
+    WiiProfile::count(WiiProfile::TreeNodes);
+    Ogre::Real x = 0.0f, y = 0.0f;
+    if(pos.x - aabb.min.x < 0.0f) x = pos.x - aabb.min.x;
+    if(aabb.max.x - pos.x < 0.0f) x = aabb.max.x - pos.x;
+    if(x * x > mMaxDistanceSqr)
+        return false;
+    if(pos.y - aabb.min.y < 0.0f) y = pos.y - aabb.min.y;
+    if(aabb.max.y - pos.y < 0.0f) y = aabb.max.y - pos.y;
+    if(pos.z - aabb.min.z < 0.0f) y = pos.z - aabb.min.z;
+    if(aabb.max.z - pos.z < 0.0f) y = aabb.max.z - pos.z;
+    return mMaxDistanceSqr >= x * x + y * y;
 }
 
-void CollisionDetection::broadSearch(const DE2::DE2_CollisionInfo& subTree, const Ogre::Vector3& pos)
+void CollisionDetection::broadSearch(int node, int end, const Ogre::Vector3& pos)
 {
-#if defined(WII) || defined(__wii__)
-    ++sColVisits;
-    if((sColVisits & 0xFFFFF) == 0)
-        WiiDebugLog("[COL] broadSearch visits=%u (still going)\n", (unsigned)sColVisits);
-#endif
-    Ogre::Vector3 maxDiff = convert(subTree.aabb.max) - pos;
-    Ogre::Vector3 minDiff = pos - convert(subTree.aabb.min);
-    Ogre::Real sqrLen = getOnlyNegative(minDiff, maxDiff).squaredLength();
-    if(mMaxDistanceSqr >= sqrLen)
+    while(node < end)
     {
-        if(!subTree.subparts.empty())
+        const CollisionNode& info = mNodes[node];
+        if(!isNear(info.mAABB, pos))
         {
-            for(size_t q = 0; q < subTree.subparts.size(); ++q)
-            {
-                broadSearch(subTree.subparts[q], pos);
-            }
+            node = info.mNext;
+            continue;
         }
-        else
+        if(info.mIsLeaf && info.mIndex != -1)
         {
-            short partIndex = subTree.triIndex;
-            if(partIndex != -1)
-            {
-                const DE2::DE2_CollisionInfo& leaf = mCollisionParts[partIndex];
-                
-                //some function here
-
-                for(size_t q = 0; q < leaf.subparts.size(); ++q)
-                {
-                    narrowSearch(leaf.subparts[q], pos, partIndex);
-                }
-            }
+            const int root = mPartRoots[info.mIndex];
+            narrowSearch(root + 1, mNodes[root].mNext, pos, info.mIndex);
         }
+        ++node;
     }
 }
 
-void CollisionDetection::narrowSearch(const DE2::DE2_CollisionInfo& leaf, const Ogre::Vector3& pos, short partIndex)
+void CollisionDetection::narrowSearch(int node, int end, const Ogre::Vector3& pos, short partIndex)
 {
-    Ogre::Vector3 maxDiff = convert(leaf.aabb.max) - pos;
-    Ogre::Vector3 minDiff = pos - convert(leaf.aabb.min);
-    Ogre::Real sqrLen = getOnlyNegative(minDiff, maxDiff).squaredLength();
-    if(mMaxDistanceSqr >= sqrLen)
+    const DE2::DE2_Part& part = mDataParts[partIndex];
+    while(node < end)
     {
-        if(!leaf.subparts.empty())
+        const CollisionNode& info = mNodes[node];
+        if(!isNear(info.mAABB, pos))
         {
-            for(size_t q = 0; q < leaf.subparts.size(); ++q)
-            {
-                narrowSearch(leaf.subparts[q], pos, partIndex);
-            }
+            node = info.mNext;
+            continue;
         }
-        else
+        if(info.mIsLeaf)
         {
+            WiiProfile::count(WiiProfile::Triangles);
+            const DE2::DE2_Triangle& triangle = part.Data_Triangles[info.mIndex];
             FoundCollision foundCollision;
-            foundCollision.mCollision = &leaf;
+            foundCollision.mNode = &info;
             foundCollision.mPartIndex = partIndex;
-            foundCollision.mTriangleIndex = leaf.triIndex;
-
-            short triangleIndex = leaf.triIndex;
-            /*
-            Ogre::Vector3 pointA = convert(mDataVertexes[mDataParts[partIndex].Data_Triangles[triangleIndex].v0]);
-            Ogre::Vector3 pointB = convert(mDataVertexes[mDataParts[partIndex].Data_Triangles[triangleIndex].v1]);
-            Ogre::Vector3 pointC = convert(mDataVertexes[mDataParts[partIndex].Data_Triangles[triangleIndex].v2]);
-            foundCollision.mNormal = Ogre::Vector3(pointC - pointA).crossProduct(Ogre::Vector3(pointB - pointA));
-            foundCollision.mNormal.normalise();*/
-            foundCollision.mNormal = convert(mDataParts[partIndex].Data_NormalsPerTri[triangleIndex]);
-
+            foundCollision.mTriangleIndex = info.mIndex;
+            foundCollision.mNormal = convert(part.Data_NormalsPerTri[info.mIndex]);
+            foundCollision.mPointA = convert(mDataVertexes[triangle.v0]);
+            foundCollision.mPointC = convert(mDataVertexes[triangle.v1]);
+            foundCollision.mPointB = convert(mDataVertexes[triangle.v2]);
             mFoundCollisions.push_back(foundCollision);
         }
+        ++node;
     }
 }
 
@@ -515,7 +473,8 @@ bool CollisionDetection::performPointCollisionDetection(const Ogre::Ray& ray,
     Ogre::Vector3& collisionPoint,
     short& partIndex, short& triangleIndex)
 {
-    if(mCollisionGobal.empty() || mCollisionParts.empty())
+    WiiProfile::Scope profile(WiiProfile::Collision);
+    if(mNodes.empty() || static_cast<size_t>(mRoot) >= mNodes.size())
         return false;
 
     mPointCollisionFound = false;
@@ -532,11 +491,7 @@ bool CollisionDetection::performPointCollisionDetection(const Ogre::Ray& ray,
 
     if(mPointDiffSqrLen > 0.0f)
     {
-        assert(mCollisionGobal.size() == 1);
-        assert(mCollisionGobal[0].subparts.size() == 1);
-
-        const DE2::DE2_CollisionInfo& root = mCollisionGobal[0].subparts[0];
-        pointBroadSearch(root, ray, dirRecip);
+        pointSearch(mRoot, mNodes[mRoot].mNext, ray, dirRecip, -1);
     }
 
     partIndex = mPointFoundPartIndex;
@@ -546,61 +501,30 @@ bool CollisionDetection::performPointCollisionDetection(const Ogre::Ray& ray,
     return mPointCollisionFound;
 }
 
-void CollisionDetection::pointBroadSearch(const DE2::DE2_CollisionInfo& subTree,
-    const Ogre::Ray& ray, const Ogre::Vector3& dirRecip)
-{
-    if(checkPointCollision(subTree.aabb, ray, dirRecip))
-    {
-        if(!subTree.subparts.empty())
-        {
-            for(size_t q = 0; q < subTree.subparts.size(); ++q)
-            {
-                pointBroadSearch(subTree.subparts[q], ray, dirRecip);
-            }
-        }
-        else
-        {
-            short partIndex = subTree.triIndex;
-            if(partIndex != -1)
-            {
-                const DE2::DE2_CollisionInfo& leaf = mCollisionParts[partIndex];
-
-                if(checkPointCollision(leaf.aabb, ray, dirRecip))
-                {
-                    if(!leaf.subparts.empty())
-                    {
-                        for(size_t q = 0; q < leaf.subparts.size(); ++q)
-                        {
-                            pointNarrowSearch(leaf.subparts[q], ray, dirRecip, partIndex);
-                        }
-                    }
-                    else
-                    {
-                        pointCollisionFinal(ray, partIndex, leaf.triIndex);
-                    }
-                }
-            }
-        }
-    }
-}
-
-void CollisionDetection::pointNarrowSearch(const DE2::DE2_CollisionInfo& leaf,
+// With partIndex -1 the leaves are parts of the track, otherwise triangles of that part.
+void CollisionDetection::pointSearch(int node, int end,
     const Ogre::Ray& ray, const Ogre::Vector3& dirRecip,
     short partIndex)
 {
-    if(checkPointCollision(leaf.aabb, ray, dirRecip))
+    while(node < end)
     {
-        if(!leaf.subparts.empty())
+        const CollisionNode& info = mNodes[node];
+        if(!checkPointCollision(info.mAABB, ray, dirRecip))
         {
-            for(size_t q = 0; q < leaf.subparts.size(); ++q)
+            node = info.mNext;
+            continue;
+        }
+        if(info.mIsLeaf)
+        {
+            if(partIndex != -1)
+                pointCollisionFinal(ray, partIndex, info.mIndex);
+            else if(info.mIndex != -1)
             {
-                pointNarrowSearch(leaf.subparts[q], ray, dirRecip, partIndex);
+                const int root = mPartRoots[info.mIndex];
+                pointSearch(root, mNodes[root].mNext, ray, dirRecip, info.mIndex);
             }
         }
-        else
-        {
-            pointCollisionFinal(ray, partIndex, leaf.triIndex);
-        }
+        ++node;
     }
 }
 
@@ -723,6 +647,7 @@ void CollisionDetection::pointCollisionFinal(const Ogre::Ray& ray,
 
 bool CollisionDetection::checkPointCollision(const DE2::AABB& aabb, const Ogre::Ray& ray, const Ogre::Vector3& dirRecip) const
 {
+    WiiProfile::count(WiiProfile::RayNodes);
     bool ret = false;
 
     short flagA = 1, flagB = 1, flagC, flagD;
