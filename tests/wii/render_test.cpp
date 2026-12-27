@@ -73,14 +73,14 @@ static void box(int part, float hx, float hy, float hz)
     Ogre::HardwareVertexBufferSharedPtr vb = Ogre::HardwareBufferManager::getSingleton().createVertexBuffer(40, d.size() / 10, Ogre::HardwareBuffer::HBU_STATIC);
     vb->writeData(0, d.size() * 4, &d[0], true);
     m->sharedVertexData->vertexBufferBinding->setBinding(0, vb);
-    WiiGX::Renderer::getInstance().uploadCarPart(part, m.get());
+    WiiGX::Renderer::getInstance().uploadCarPart("test", part, m.get());
 }
 
 int main()
 {
     WiiGX::Renderer& gx = WiiGX::Renderer::getInstance();
     gx.init(); gx.setClearColor(120, 170, 230, 255);
-    makeTexture("sand.tex", 0); makeTexture("road.tex", 1); makeTexture("WiiCarSkin", 2);
+    makeTexture("sand.tex", 0); makeTexture("road.tex", 1); makeTexture(WiiGX::Renderer::carSkinName("test"), 2);
     strip(R - 20, R + 20, 1, 120, "road.tex");
     strip(R + 20, R + 260, 24, 200, "sand.tex");
     strip(20, R - 20, 18, 200, "sand.tex");
@@ -107,7 +107,7 @@ int main()
             const Ogre::Vector3 o = part ? rot * Ogre::Vector3((part & 1) ? 4.5f : -4.5f, -1.5f, part < 3 ? 5.0f : -5.0f) : Ogre::Vector3::ZERO;
             const Ogre::Quaternion& q = part ? rot : body;
             const float p[3] = {pos.x + o.x, pos.y + o.y, pos.z + o.z}, r[4] = {q.w, q.x, q.y, q.z};
-            gx.renderCarPart(part, p, r);
+            gx.renderCarPart("test", part, p, r);
         }
         busy += gettime() - t0;
         gx.endFrame();

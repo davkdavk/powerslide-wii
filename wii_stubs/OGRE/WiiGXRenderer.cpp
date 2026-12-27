@@ -1126,7 +1126,7 @@ namespace WiiGX
         }
     }
 
-    void Renderer::uploadCarPart(int part, Ogre::Mesh* mesh)
+    void Renderer::uploadCarPart(const std::string& car, int part, Ogre::Mesh* mesh)
     {
         if(part < 0 || part >= 5 || !mesh || !mesh->sharedVertexData ||
            !mesh->sharedVertexData->vertexDeclaration || !mesh->sharedVertexData->vertexBufferBinding)
@@ -1150,12 +1150,13 @@ namespace WiiGX
 
         const size_t stride = vb->getVertexSize();
         setStaticVertexFormat();
-        if(mCarLists[part].data)
+        DisplayList& list = mCars[car].parts[part];
+        if(list.data)
         {
             GX_DrawDone();
-            free(mCarLists[part].data);
+            free(list.data);
         }
-        mCarLists[part].data = recordTriangles(static_cast<u32>(vd->vertexCount), [&](u32 i)
+        list.data = recordTriangles(static_cast<u32>(vd->vertexCount), [&](u32 i)
         {
             const unsigned char* base = raw + i * stride;
             const float* pos = NULL;
@@ -1172,15 +1173,19 @@ namespace WiiGX
             GX_Position3f32(pos[0], pos[1], pos[2]);
             GX_Color4u8(shade, shade, shade, 255);
             GX_TexCoord2f32(uv ? uv[0] : 0.0f, uv ? uv[1] : 0.0f);
-        }, mCarLists[part].size);
+        }, list.size);
         vb->unlock();
-        WiiDebugLog("[CARMESH] part %d: %u vertices\n", part, static_cast<unsigned int>(vd->vertexCount));
+        WiiDebugLog("[CARMESH] %s part %d: %u vertices\n", car.c_str(), part, static_cast<unsigned int>(vd->vertexCount));
     }
 
-    void Renderer::renderCarPart(int part, const float position[3], const float q[4])
+    void Renderer::renderCarPart(const std::string& car, int part, const float position[3], const float q[4])
     {
-        if(part < 0 || part >= 5 || !mCarLists[part].data || !mGameCameraValid)
+        if(part < 0 || part >= 5 || !mGameCameraValid)
             return;
+        std::map<std::string, CarModel>::const_iterator found = mCars.find(car);
+        if(found == mCars.end() || !found->second.parts[part].data)
+            return;
+        const DisplayList& list = found->second.parts[part];
         for(int i = 0; i < 3; ++i)
             if(!isFinite(position[i])) return;
 
@@ -1192,9 +1197,9 @@ namespace WiiGX
         loadPerspective(mGameFovy);
         GX_LoadPosMtxImm(modelView, GX_PNMTX0);
         GX_SetCurrentMtx(GX_PNMTX0);
-        GXTexture* skin = getTexture("WiiCarSkin", true);
+        GXTexture* skin = getTexture(carSkinName(car), true);
         bindTexture(skin ? &skin->object : NULL);
-        GX_CallDispList(mCarLists[part].data, mCarLists[part].size);
+        GX_CallDispList(list.data, list.size);
     }
 
     void Renderer::setTerrainTextureName(const std::string& textureName)

@@ -235,10 +235,10 @@ void ModelsPool::getCopyOfVehicle(const GameState& gameState, const std::string&
             std::string carPath = pathComponents[pathComponents.size() - 1];
             std::string carSkinName = gameState.getSTRPowerslide().getValue(carName + " parameters", "texture name", "feral max texture");
             carSkinName += "_m_1.tex";
-            TEXLoader().load(gameState.getPFLoaderData(), "data/cars/" + carPath + "/textures/default/" + vehicleName, carSkinName, "WiiCarSkin", gameState.getX2LUTs(), gameState.getX4LUTs(), TEMP_RESOURCE_GROUP_NAME, gameState.getGamma(), gameState.getDoUpscale());
+            TEXLoader().load(gameState.getPFLoaderData(), "data/cars/" + carPath + "/textures/default/" + vehicleName, carSkinName, WiiGX::Renderer::carSkinName(vehicleName), gameState.getX2LUTs(), gameState.getX4LUTs(), TEMP_RESOURCE_GROUP_NAME, gameState.getGamma(), gameState.getDoUpscale());
             WiiDebugLog("[MODEL] car skin load attempted '%s'\n", carSkinName.c_str());
             {
-                Ogre::TexturePtr probe = Ogre::TextureManager::getSingleton().getByName("WiiCarSkin", TEMP_RESOURCE_GROUP_NAME);
+                Ogre::TexturePtr probe = Ogre::TextureManager::getSingleton().getByName(WiiGX::Renderer::carSkinName(vehicleName), TEMP_RESOURCE_GROUP_NAME);
                 const Ogre::Texture* pp = probe.get();
                 WiiDebugLog("[MODEL] WiiCarSkin state w=%u h=%u data=%d\n",
                     pp ? pp->getWidth() : 0, pp ? pp->getHeight() : 0, (pp && pp->getRawData()) ? 1 : 0);
@@ -248,7 +248,7 @@ void ModelsPool::getCopyOfVehicle(const GameState& gameState, const std::string&
         {
             Ogre::Entity* ent = loadedModel.mVehicleModel[q];
             if(ent && ent->getMesh() && ent->getMesh()->sharedVertexData)
-                WiiGX::Renderer::getInstance().uploadCarPart(static_cast<int>(q), ent->getMesh().get());
+                WiiGX::Renderer::getInstance().uploadCarPart(vehicleName, static_cast<int>(q), ent->getMesh().get());
             else
                 WiiDebugLog("[MODEL] car part %u missing, skipped\n", (unsigned)q);
         }

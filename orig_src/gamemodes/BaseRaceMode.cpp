@@ -13,6 +13,7 @@
 #include "../loaders/LLTLoader.h"
 #include "../loaders/PHYLoader.h"
 #include "../loaders/AILoader.h"
+#include "../gamelogic/RacingGridGeneration.h"
 #include "../loaders/TerrainLoader.h"
 #include "../loaders/ParticlesLoader.h"
 #include "../loaders/TEXLoader.h"
@@ -469,6 +470,23 @@ void BaseRaceMode::initScene(LoaderListener* loaderListener)
     {
         bool isDebugAI = mLuaManager.ReadScalarBool("Terrain.Scene.IsDebugAI", mModeContext.mPipeline);
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        // The menu normally picks the opponents. There is no menu yet.
+        {
+            GameState& gs = mModeContext.mGameState;
+            std::vector<std::string> players(1, gs.getPlayerCar().getCharacterName());
+            std::vector<size_t> slots;
+            const std::vector<std::string> drivers = RacingGridGeneration().generate(gs, players, slots);
+            gs.setAICharacters(drivers);
+            for(size_t q = 0; q < gs.getAICountInRace(); ++q)
+            {
+                gs.getAICar(q).setCharacterName(drivers[q]);
+                gs.getAICar(q).setSlotIndex(slots[q]);
+                WiiDebugLog("[RACE] opponent %u: %s, AI slot %u\n", static_cast<unsigned int>(q), drivers[q].c_str(), static_cast<unsigned int>(slots[q]));
+            }
+        }
+#endif
+
         AILoader().load(mModeContext.mGameState, mSceneMgr, isDebugAI);
 
         if(loaderListener)
@@ -867,9 +885,6 @@ void BaseRaceMode::initModel(LoaderListener* loaderListener)
     WiiDebugLog("[RACE] before AI init loop\n");
 #endif
 
-#if defined(WII_NATIVE_ASSET_PIPELINE)
-    WiiDebugLog("[RACE] Wii M4: AI init skipped, player-only\n");
-#else
     for(size_t q = 0; q < mModeContext.mGameState.getAICountInRace(); ++q)
     {
         PSAICar& aiCar = mModeContext.mGameState.getAICar(q);
@@ -915,7 +930,6 @@ void BaseRaceMode::initModel(LoaderListener* loaderListener)
         if(loaderListener)
             loaderListener->loadState(0.81f + 0.09f * static_cast<float>(q) / static_cast<float>(mModeContext.mGameState.getAICountInRace()), "ai model loaded");
     }
-#endif
 
 #if defined(WII) || defined(__wii__)
     WiiDebugLog("[RACE] after AI init loop\n");
@@ -1221,6 +1235,14 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         {
             mModeContext.mGameState.getPlayerCar().raceStarted();
             mModeContext.mGameState.getPlayerCar().getLapUtils().resetLapTimer();
+            for(size_t q = 0; q < mModeContext.mGameState.getAICountInRace(); ++q)
+            {
+                PSAICar& aiCar = mModeContext.mGameState.getAICar(q);
+                if(!aiCar.getPhysicsVehicle())
+                    continue;
+                aiCar.raceStarted();
+                aiCar.getLapUtils().resetLapTimer();
+            }
             mModeContext.mGameState.setRaceStarted(true);
             WiiDebugLog("[WII_RACE] auto-started for Wii bring-up\n");
         }
@@ -1408,18 +1430,38 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         gx.renderTerrainBuffer();
         if(haveCar)
         {
-            PSPlayerCar& playerCar = mModeContext.mGameState.getPlayerCar();
-            for(int part = 0; part < 5; ++part)
+            const size_t opponents = mModeContext.mGameState.getAICountInRace();
+            for(size_t q = 0; q <= opponents; ++q)
             {
-                const Ogre::SceneNode* node = part == 0 ? playerCar.getModelNode() : playerCar.getWheelNode(part - 1);
-                if(!node)
-                    continue;
-                const Ogre::Vector3 np = node->_getDerivedPosition();
-                const Ogre::Quaternion nq = node->_getDerivedOrientation();
-                const float partPos[3] = {np.x, np.y, np.z};
-                const float partRot[4] = {nq.w, nq.x, nq.y, nq.z};
-                gx.renderCarPart(part, partPos, partRot);
+                PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
+                if(q < opponents)
+                    car = &mModeContext.mGameState.getAICar(q);
+                for(int part = 0; part < 5; ++part)
+                {
+                    const Ogre::SceneNode* node = part == 0 ? car->getModelNode() : car->getWheelNode(part - 1);
+                    if(!node)
+                        continue;
+                    const Ogre::Vector3 np = node->_getDerivedPosition();
+                    const Ogre::Quaternion nq = node->_getDerivedOrientation();
+                    const float partPos[3] = {np.x, np.y, np.z};
+                    const float partRot[4] = {nq.w, nq.x, nq.y, nq.z};
+                    gx.renderCarPart(car->getCharacterName(), part, partPos, partRot);
+                }
             }
+            static unsigned int sRaceFrame = 0;
+            if((++sRaceFrame % 300u) == 0u && sRaceFrame < 300u * 60u)
+                for(size_t q = 0; q <= opponents; ++q)
+                {
+                    PSControllableCar* car = &mModeContext.mGameState.getPlayerCar();
+                    if(q < opponents)
+                        car = &mModeContext.mGameState.getAICar(q);
+                    if(!car->getModelNode())
+                        continue;
+                    const Ogre::Vector3 p = car->getModelNode()->getPosition();
+                    WiiDebugLog("[FIELD] frame=%u %s pos=%.0f,%.0f,%.0f lap=%u lappos=%.3f\n", sRaceFrame,
+                        car->getCharacterName().c_str(), p.x, p.y, p.z,
+                        static_cast<unsigned int>(car->getLapUtils().getCurrentLap()), static_cast<float>(car->getLapUtils().getLapPosition()));
+                }
         }
         gx.endFrame();
         gx.setFramePresentEnabled(false);

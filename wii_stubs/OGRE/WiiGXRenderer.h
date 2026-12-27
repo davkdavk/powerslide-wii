@@ -108,11 +108,13 @@ namespace WiiGX
         void setCarStartPositionF32(float x, float y, float z);
         void setCarForwardDirF32(float x, float y, float z);
         void setPlayerPosF32(float x, float y, float z);
-        void uploadCarPart(int part, Ogre::Mesh* mesh);
+        // Each car is known by its driver's name. Its skin is the texture carSkinName(car).
+        static std::string carSkinName(const std::string& car) { return "WiiCarSkin " + car; }
+        void uploadCarPart(const std::string& car, int part, Ogre::Mesh* mesh);
         // Camera used for the track and the cars. Orientation is w, x, y, z.
         void setGameCamera(const float position[3], const float orientation[4], float fovyDegrees);
         // Part 0 is the body, 1..4 the wheels.
-        void renderCarPart(int part, const float position[3], const float orientation[4]);
+        void renderCarPart(const std::string& car, int part, const float position[3], const float orientation[4]);
         void setTerrainTextureName(const std::string& textureName);
         void setTerrainTextureClamp(bool clampTexture);
         void setTerrainTextureScale(float scaleU, float scaleV);
@@ -229,7 +231,8 @@ namespace WiiGX
         bool mTerrainListsBuilt;
         std::vector<TerrainList> mTerrainLists;
         std::map<std::string, GXTexture*> mTextures;
-        DisplayList mCarLists[5];
+        struct CarModel { DisplayList parts[5]; };
+        std::map<std::string, CarModel> mCars;
     };
     
     class Timer
