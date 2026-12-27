@@ -19,6 +19,11 @@
 #include <string.h>
 #include <math.h>
 
+// libogc's assembler version is linked wrongly in a program this size: it reads one of its constants from
+// some other place in memory, and the cars are stretched whenever that is not zero.
+#undef guMtxConcat
+#define guMtxConcat c_guMtxConcat
+
 #if defined(WII) || defined(__wii__)
 #define OSReport SYS_Report
 #ifndef WII_TERRAIN_DIAG_STAGE
@@ -385,6 +390,7 @@ namespace WiiGX
          mTextureBytes = 0;
          mMipBytes = 0;
          mFogEnabled = false;
+         memset(mCarArms, 0, sizeof(mCarArms));
          mCarLightMask = GX_LIGHTNULL;
      }
 
@@ -1403,6 +1409,14 @@ namespace WiiGX
         }
     }
 
+    void Renderer::addCarArm(const std::string& car, int wheel, const float point[3])
+    {
+        ArmPoint arm;
+        memcpy(arm.position, point, sizeof(arm.position));
+        arm.wheel = wheel;
+        mCars[car].armPoints.push_back(arm);
+    }
+
     void Renderer::uploadCarPart(const std::string& car, int part, Ogre::Mesh* mesh)
     {
         if(part < 0 || part >= 5 || !mesh || !mesh->sharedVertexData ||
@@ -1433,8 +1447,51 @@ namespace WiiGX
             GX_DrawDone();
             free(list.data);
         }
-        list.data = recordTriangles(static_cast<u32>(vd->vertexCount), [&](u32 i)
+        // Triangles that move are kept out of the list and drawn from their corners each frame.
+        const std::vector<ArmPoint>& armPoints = mCars[car].armPoints;
+        std::vector<ArmVertex>& arms = mCars[car].arms;
+        std::vector<u32> fixed;
+        fixed.reserve(vd->vertexCount);
+        if(part == 0)
+            arms.clear();
+        for(u32 first = 0; first + 2u < vd->vertexCount; first += 3u)
         {
+            ArmVertex corner[3];
+            bool moves = false;
+            for(u32 c = 0; c < 3u; ++c)
+            {
+                const unsigned char* base = raw + (first + c) * stride;
+                const float* pos = NULL;
+                const float* normal = NULL;
+                const float* uv = NULL;
+                posElement->baseVertexPointerToElement(base, &pos);
+                if(normalElement) normalElement->baseVertexPointerToElement(base, &normal);
+                if(uvElement) uvElement->baseVertexPointerToElement(base, &uv);
+                corner[c].wheel = -1;
+                for(int k = 0; k < 3; ++k)
+                {
+                    corner[c].position[k] = pos[k];
+                    corner[c].normal[k] = normal && isFinite(normal[k]) ? static_cast<s8>(Ogre::Math::Clamp(normal[k], -1.0f, 1.0f) * 64.0f) : 0;
+                }
+                corner[c].uv[0] = uv ? uv[0] : 0.0f;
+                corner[c].uv[1] = uv ? uv[1] : 0.0f;
+                for(size_t a = 0; part == 0 && a < armPoints.size(); ++a)
+                    if(fabsf(armPoints[a].position[0] - pos[0]) < 0.001f && fabsf(armPoints[a].position[1] - pos[1]) < 0.001f &&
+                       fabsf(armPoints[a].position[2] - pos[2]) < 0.001f)
+                    {
+                        corner[c].wheel = static_cast<s8>(armPoints[a].wheel);
+                        moves = true;
+                    }
+            }
+            for(u32 c = 0; c < 3u; ++c)
+                if(moves)
+                    arms.push_back(corner[c]);
+                else
+                    fixed.push_back(first + c);
+        }
+        list.data = recordTriangles(static_cast<u32>(fixed.size()), [&](u32 n0)
+        {
+            const u32 i = fixed[n0];
             const unsigned char* base = raw + i * stride;
             const float* pos = NULL;
             const float* normal = NULL;
@@ -1450,7 +1507,8 @@ namespace WiiGX
             GX_TexCoord2f32(uv ? uv[0] : 0.0f, uv ? uv[1] : 0.0f);
         }, list.size, GX_VTXFMT3, kCarVertexBytes);
         vb->unlock();
-        WiiDebugLog("[CARMESH] %s part %d: %u vertices\n", car.c_str(), part, static_cast<unsigned int>(vd->vertexCount));
+        WiiDebugLog("[CARMESH] %s part %d: %u vertices, %u of them move\n", car.c_str(), part,
+            static_cast<unsigned int>(vd->vertexCount), static_cast<unsigned int>(part == 0 ? arms.size() : 0u));
     }
 
     void Renderer::addLight(const float position[3], const float rgb[3], float rangeIn, float rangeOut)
@@ -1541,6 +1599,124 @@ namespace WiiGX
         }
     }
 
+    void Renderer::uploadCarShadow(const std::string& car, const float* xyz, u32 count)
+    {
+        mCars[car].shadow.assign(xyz, xyz + count * 3u);
+    }
+
+    // Which side of the line a-b the point c is on.
+    static float turn(const float* a, const float* b, const float* c)
+    {
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    }
+
+    void Renderer::drawCarShadow(const std::string& car, const float position[3], const float q[4],
+        const float ground[3], const float normal[3])
+    {
+        const u32 kMaxPoints = 64;
+        // As the PC shader: 0.3 dark at the camera, nothing left at 100 units.
+        const float kDark = 0.3f;
+        const float kReach = 100.0f;
+
+        std::map<std::string, CarModel>::const_iterator found = mCars.find(car);
+        if(!mGameCameraValid || found == mCars.end() || found->second.shadow.size() < 9u)
+            return;
+        for(int i = 0; i < 3; ++i)
+            if(!isFinite(position[i]) || !isFinite(ground[i]) || !isFinite(normal[i])) return;
+        const Light* sun = NULL;
+        for(size_t i = 0; i < mLights.size() && !sun; ++i)
+            if(mLights[i].rangeOut >= 20000.0f)
+                sun = &mLights[i];
+        if(!sun)
+            return;
+
+        guVector centre = {position[0], position[1], position[2]};
+        guVector seen;
+        guVecMultiply(mGameView, &centre, &seen);
+        const float fade = 1.0f + seen.z / kReach;//z is negative ahead of the camera
+        if(fade <= 0.0f || fade > 1.0f)
+            return;
+
+        const Ogre::Vector3 n(normal[0], normal[1], normal[2]);
+        const Ogre::Vector3 g(ground[0], ground[1], ground[2]);
+        const Ogre::Vector3 at(position[0], position[1], position[2]);
+        Ogre::Vector3 rays = at - Ogre::Vector3(sun->position[0], sun->position[1], sun->position[2]);
+        rays.normalise();
+        // A sun very low over this slope would stretch the shadow without end.
+        if(rays.dotProduct(n) > -0.35f)
+            rays -= n * (0.35f + rays.dotProduct(n));
+        const float down = rays.dotProduct(n);
+        Ogre::Vector3 across = n.crossProduct(fabsf(n.x) < 0.9f ? Ogre::Vector3::UNIT_X : Ogre::Vector3::UNIT_Z);
+        across.normalise();
+        const Ogre::Vector3 along = n.crossProduct(across);
+
+        // Each corner slides along the sun's rays to the ground. The outline round them all is drawn as one
+        // shape, so that no part of the ground is darkened twice.
+        const std::vector<float>& corners = found->second.shadow;
+        const Ogre::Quaternion rotation(q[0], q[1], q[2], q[3]);
+        float points[kMaxPoints][2];
+        u32 count = 0;
+        for(size_t i = 0; i + 2u < corners.size() && count < kMaxPoints; i += 3u)
+        {
+            Ogre::Vector3 p = at + rotation * Ogre::Vector3(corners[i], corners[i + 1u], corners[i + 2u]) - g;
+            const float t = -p.dotProduct(n) / down;
+            if(t > 0.0f)
+                p += rays * t;
+            const float x = p.dotProduct(across), y = p.dotProduct(along);
+            u32 slot = count++;
+            for(; slot > 0u && (points[slot - 1u][0] > x || (points[slot - 1u][0] == x && points[slot - 1u][1] > y)); --slot)
+            {
+                points[slot][0] = points[slot - 1u][0];
+                points[slot][1] = points[slot - 1u][1];
+            }
+            points[slot][0] = x;
+            points[slot][1] = y;
+        }
+
+        // Outline of the sorted points: along one side, then back along the other.
+        const float* outline[kMaxPoints * 2u];
+        u32 size = 0;
+        for(u32 i = 0; i < count; ++i)
+        {
+            while(size >= 2u && turn(outline[size - 2u], outline[size - 1u], points[i]) <= 0.0f)
+                --size;
+            outline[size++] = points[i];
+        }
+        const u32 side = size + 1u;
+        for(u32 i = count - 1u; i-- > 0u;)
+        {
+            while(size >= side && turn(outline[size - 2u], outline[size - 1u], points[i]) <= 0.0f)
+                --size;
+            outline[size++] = points[i];
+        }
+        --size;//the first point again
+        if(size < 3u)
+            return;
+
+        setStaticVertexFormat();
+        applyFog();
+        bindTexture(NULL);
+        GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+        GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+        loadPerspective(mGameFovy);
+        // A little nearer to the eye: the same place on the screen, but in front of the road.
+        Mtx nearer, view;
+        guMtxScale(nearer, 0.985f, 0.985f, 0.985f);
+        guMtxConcat(nearer, mGameView, view);
+        GX_LoadPosMtxImm(view, GX_PNMTX0);
+        GX_SetCurrentMtx(GX_PNMTX0);
+        const u8 alpha = static_cast<u8>(kDark * fade * 255.0f);
+        GX_Begin(GX_TRIANGLEFAN, GX_VTXFMT1, static_cast<u16>(size));
+        for(u32 i = 0; i < size; ++i)
+        {
+            const Ogre::Vector3 p = g + across * outline[i][0] + along * outline[i][1];
+            GX_Position3f32(p.x, p.y, p.z);
+            GX_Color4u8(0, 0, 0, alpha);
+            GX_TexCoord2f32(0.0f, 0.0f);
+        }
+        GX_End();
+    }
+
     void Renderer::renderCarPart(const std::string& car, int part, const float position[3], const float q[4])
     {
         if(part < 0 || part >= 5 || !mGameCameraValid)
@@ -1569,6 +1745,20 @@ namespace WiiGX
             GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2, GX_TRUE, GX_TEVPREV);
         }
         GX_CallDispList(list.data, list.size);
+
+        const std::vector<ArmVertex>& arms = found->second.arms;
+        if(part == 0 && !arms.empty())
+        {
+            GX_Begin(GX_TRIANGLES, GX_VTXFMT3, static_cast<u16>(arms.size()));
+            for(size_t i = 0; i < arms.size(); ++i)
+            {
+                const ArmVertex& v = arms[i];
+                GX_Position3f32(v.position[0], v.position[1] - (v.wheel >= 0 ? mCarArms[v.wheel] : 0.0f), v.position[2]);
+                GX_Normal3s8(v.normal[0], v.normal[1], v.normal[2]);
+                GX_TexCoord2f32(v.uv[0], v.uv[1]);
+            }
+            GX_End();
+        }
     }
 
     void Renderer::setTerrainTextureName(const std::string& textureName)

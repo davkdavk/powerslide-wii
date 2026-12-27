@@ -10,6 +10,7 @@
 
 #include "../loaders/DE2Loader.h"
 #include "../loaders/TEXLoader.h"
+#include "../loaders/SUSLoader.h"
 
 #if defined(WII) || defined(__wii__)
 #include "../../wii_stubs/OGRE/WiiGXRenderer.h"
@@ -243,6 +244,32 @@ void ModelsPool::getCopyOfVehicle(const GameState& gameState, const std::string&
                 WiiDebugLog("[MODEL] WiiCarSkin state w=%u h=%u data=%d\n",
                     pp ? pp->getWidth() : 0, pp ? pp->getHeight() : 0, (pp && pp->getRawData()) ? 1 : 0);
             }
+        }
+        {
+            const std::string carPath = "data/cars/" + pathComponents[pathComponents.size() - 1];
+            Ogre::DataStreamPtr shadowFile = gameState.getPFLoaderData().getFile(carPath,
+                gameState.getSTRPowerslide().getValue(carName + " parameters", "shadow filename", "shadow.de2"));
+            std::vector<std::vector<Ogre::Vector3> > arms;
+            SUSLoader().load(gameState.getPFLoaderData(), pathComponents[pathComponents.size() - 1], de2Name.substr(0, de2Name.length() - 3) + "sus", arms);
+            for(size_t w = 0; w < arms.size() && w < 4; ++w)
+                for(size_t v = 0; v < arms[w].size(); ++v)
+                {
+                    const float point[3] = {arms[w][v].x, arms[w][v].y, arms[w][v].z};
+                    // The file has the wheels front left to back right, the physics the other way round.
+                    WiiGX::Renderer::getInstance().addCarArm(vehicleName, static_cast<int>(3 - w), point);
+                }
+            std::vector<MSHData> shadowParts;
+            if(shadowFile.get() && shadowFile->isReadable() && DE2Loader().load(shadowParts, shadowFile, false) && !shadowParts.empty())
+            {
+                std::vector<float> corners;
+                for(size_t v = 0; v < shadowParts[0].vertexes.size(); ++v)
+                    for(size_t c = 0; c < 3; ++c)
+                        corners.push_back(shadowParts[0].vertexes[v][c]);
+                if(!corners.empty())
+                    WiiGX::Renderer::getInstance().uploadCarShadow(vehicleName, &corners[0], static_cast<u32>(corners.size() / 3));
+            }
+            else
+                WiiDebugLog("[MODEL] no shadow for '%s'\n", vehicleName.c_str());
         }
         for(size_t q = 0; q < 5; ++q)
         {
