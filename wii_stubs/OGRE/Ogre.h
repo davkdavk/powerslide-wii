@@ -922,6 +922,7 @@ namespace Ogre
             size_t bpp = 4;
             if(mFormat == PF_R5G6B5) bpp = 2;
             else if(mFormat == PF_R8G8B8 || mFormat == PF_BYTE_RGB || mFormat == PF_B8G8R8) bpp = 3;
+            else if(mFormat == PF_R8) bpp = 1;
             if((pixel + 1) * bpp > mData.size()) {
                 return ColourValue::Black;
             }

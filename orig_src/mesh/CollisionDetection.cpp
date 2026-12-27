@@ -515,6 +515,9 @@ bool CollisionDetection::performPointCollisionDetection(const Ogre::Ray& ray,
     Ogre::Vector3& collisionPoint,
     short& partIndex, short& triangleIndex)
 {
+    if(mCollisionGobal.empty() || mCollisionParts.empty())
+        return false;
+
     mPointCollisionFound = false;
     mPointCollisionWeight = 1.0f;
     mPointDiffSqrLen = ray.getDirection().squaredLength();

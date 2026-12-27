@@ -18,7 +18,7 @@
 #include "PFLoader.h"
 
 #define PF_DIR "sd:/apps/powerslide"
-#define WII_BUILD_TAG "fix164-appspath"
+#define WII_BUILD_TAG "2026-12-27-car"
 #define MAX_FILENAME 256
 
 using namespace WiiGX;

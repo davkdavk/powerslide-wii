@@ -5,51 +5,47 @@ Where this disagrees with ISSUES.md / PROGRESS.md, trust this file.
 
 ## Where things stand
 
-Works: boot, SD access, track geometry and textures, bring-up camera.
+Works, checked in Dolphin 2603a: boot, no crash with or without game files, textured track and car drawn through
+one camera from GPU display lists (`tests/wii/render_test.cpp`, no game files needed).
 
-Missing because it is switched off on Wii:
+Written but not yet checked with real game files: player car physics, the game's own chase camera, the car model
+and skin, analogue steering, start grid position, surface types.
 
-| Feature | Where it is switched off |
-|---|---|
-| Player car, AI cars, laps | `BaseRaceMode::initModel` returns early under `WII_NATIVE_ASSET_PIPELINE` |
-| Car model | `PSBaseGraphicsVehicle::initGraphicsModel` returns immediately; `ModelsPool::getCopyOfVehicle` returns spheres |
-| Drawing any mesh | `RenderWindow::update` skips `drawMeshEntities()`; `Mesh::clone` returns an empty mesh |
-| Chase camera | `kForceTransformIsolation = true`; `Camera::lookAt` and `setFOVy` do nothing |
-| HUD and menus | overlay classes store values but nothing draws them; the boot path skips the menu |
-| TGA/BMP images | `Image::load` ignores the file and returns 64x64 black |
-| Input | `WiiInput::update` returns early and nothing raises OIS key events |
-| Sound | `NO_OPENAL`, and `sf::Sound` / `sf::Music` are empty |
+Still switched off: AI cars, particles, HUD, menus, sound, TGA/BMP images, start countdown.
 
 ## Fixed on this branch
 
-- Stub OGRE maths did not rotate anything. Rewritten, checked against real OGRE (`tests/run_math_test.sh`).
-- `Ogre::Timer` added 16 ms per call. It now reads the clock, so 60 Hz physics and lap times are real.
-- Scene nodes ignored their parent when computing world transforms.
-- Surface type maps: header read in the wrong byte order, R8 pixels read out of bounds, and
-  `char` being unsigned on PowerPC broke the "no surface" marker (`tests/run_ppc_tests.sh`).
-- Terrain textures were not 32 byte aligned, which GX requires.
-- `wii_baker.py` swapped `.de2`, which `DE2Loader` expects unswapped. `PHYLoader` accepts either order.
-- One SD card write per rendered frame removed.
+- Crash on the second frame: GameCube pad was read without `PAD_Init`.
+- The track was drawn from the centre of the map while the car used a chase camera, so the track never moved.
+  Both now use the game's camera (`CameraMan`).
+- Steering was reversed and fought keyboard mode. The Wii build now uses analogue steering, left positive.
+- Car body and wheels use their full orientation instead of heading only.
+- Stub OGRE maths checked against real OGRE (`tests/run_math_test.sh`).
+- `Ogre::Timer` reads the clock instead of adding 16 ms per call.
+- Surface type maps, `.phy` byte order, signed `char` (`tests/run_ppc_tests.sh`).
+- Textures 32 byte aligned, as GX requires.
+- INI section and key names ignore case, like the real SimpleIni.
+- SD card writes on every physics step removed.
+- The start position comes from the `.phy` file; the racing line is only a fallback.
+
+## Controls
+
+| | Steer | Accelerate | Brake | Pause |
+|---|---|---|---|---|
+| Classic Controller | left stick | A | B | + |
+| Wiimote + Nunchuk | stick | Z | C | + |
+| Wiimote sideways | D-pad | 2 | 1 | + |
+
+Minus cycles the debug views. An empty `autodrive.txt` on the SD card holds the accelerator down.
 
 ## Order of work
 
-1. **Car physics on, still invisible.** Remove the early return in `BaseRaceMode::initModel` for the player
-   only. Give `initGraphicsModel` real nodes with placeholder meshes. Log car position each second.
-   Done when: the car settles on the track and does not fall through.
-2. **Controls.** Feed WPAD/PAD state into the paths `InputHandler` uses for steering, throttle and brake.
-   Done when: the logged position responds to the stick.
-3. **Real camera.** Implement `Camera` orientation, `lookAt` and FOV, build the GX view matrix from it, and drop
-   `kForceTransformIsolation`. Done when: the view follows the car.
-4. **Terrain on the GPU.** Terrain is currently transformed on the CPU, rounded to whole units, and resolved by
-   texture name every frame. Upload once as fixed point vertex arrays and call a display list per texture batch.
-   Done when: 60 fps with the full track.
-5. **Car model.** Make `Mesh::clone` copy data, load the car DE2, draw meshes with position and rotation.
-   Done when: car body and four wheels are visible and turn.
-6. **AI cars.** Same path as the player. The original AI is a small matrix evaluation per car, so keep it unless
-   profiling says otherwise; writing a waypoint AI is more work and plays worse.
-7. **HUD.** TGA/BMP decoding, then one textured quad path for the overlay elements, then text.
-8. **Sound.** ASND behind the existing `SoundSource` interface, engine loop first.
-9. **Menus**, then start to finish race, then memory and frame rate passes.
+1. **Run with real files** and fix what shows up: car settles on the road, steers the right way, skin is right.
+2. **AI cars.** Same path as the player; keep the original AI. Give each car its own display lists and skin.
+3. **HUD.** TGA/BMP decoding, one textured quad path for the overlay elements, then text.
+4. **Lighting and distance.** Use the baked vertex colours from the DE2, mipmaps, and fog.
+5. **Sound.** ASND behind the existing `SoundSource` interface, engine loop first.
+6. **Countdown, laps, finish, menus**, then memory and frame rate passes on hardware.
 
 Leave out: multiplayer, LUT texture upscaling, shadows, rear view mirror, video, Lua (only supplies render
 settings; replace the reads with constants).

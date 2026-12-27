@@ -54,7 +54,11 @@ GameState::GameState() :
     mSoundsGain(1.0f),
     mMusicGain(1.0f),
     mIsGamePaused(false),
+#if defined(WII) || defined(__wii__)
+    mInputType(itMouse),//analogue steering
+#else
     mInputType(itKeyboard),
+#endif
     mIsGhostVisible(true),
     mIsSpeedCheatUsed(false),
     mIsMultiplayerMaster(false),

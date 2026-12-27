@@ -180,7 +180,7 @@ static void buildTiledTextureRGB565(u16* dest, unsigned int width, unsigned int 
     }
 }
 
-static volatile int gTerrainPipelineStage = TERRAIN_PIPELINE_BATCH_COLOR;
+static volatile int gTerrainPipelineStage = TERRAIN_PIPELINE_REAL_TEXTURE;
 #endif
 
 namespace Ogre
@@ -283,15 +283,15 @@ namespace WiiGX
             mTerrainTextureScaleV(1.0f),
              mFramePresentEnabled(true)
      {
-         for(int i = 0; i < 5; ++i)
-             mCarVertCount[i] = 0;
-         mCarTexW = 0;
-         mCarTexH = 0;
-         mCarTexReady = false;
+         guMtxIdentity(mGameView);
+         mGameFovy = 60.0f;
+         mGameCameraValid = false;
+         mTerrainListsBuilt = false;
      }
 
     void Renderer::clearTerrainBuffer()
     {
+        freeTerrainLists();
         mTerrainVertexCount = 0;
         mTerrainProbeUploadOk = false;
         mTerrainProbeUploadVerts = 0;
@@ -882,113 +882,247 @@ namespace WiiGX
         *outZ = dx * s + dz * c;
     }
 
-    static void WiiGX_LoadChaseCamera(float anchorX, float anchorY, float anchorZ,
-        float fwdX, float fwdY, float fwdZ, float offX, float offY, float offZ)
+    struct Renderer::GXTexture
     {
-        const float yawRad = gCameraYawDeg * 0.01745329251f;
-        float camRX = -fwdX * 65.0f;
-        float camRZ = -fwdZ * 65.0f;
-        float lookRX = fwdX * 120.0f;
-        float lookRZ = fwdZ * 120.0f;
-        float camOX, camOZ, lookOX, lookOZ;
-        WiiGX_RotateXZ(camRX, camRZ, yawRad, &camOX, &camOZ);
-        WiiGX_RotateXZ(lookRX, lookRZ, yawRad, &lookOX, &lookOZ);
-        Mtx view;
-        Mtx modelView;
-        guVector camera = {anchorX + camOX + offX,
-                           anchorY + 15.0f + offY,
-                           anchorZ + camOZ + offZ};
-        guVector up = {0.0f, 1.0f, 0.0f};
-        guVector look = {anchorX + lookOX + offX,
-                         anchorY + 6.0f + offY,
-                         anchorZ + lookOZ + offZ};
-        Mtx44 projection;
-        const float aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
-        guPerspective(projection, 60.0f, aspect, 1.0f, 20000.0f);
-        GX_LoadProjectionMtx(projection, GX_PERSPECTIVE);
-        guLookAt(view, &camera, &up, &look);
-        guMtxIdentity(modelView);
-        guMtxConcat(view, modelView, modelView);
-        GX_LoadPosMtxImm(modelView, GX_PNMTX0);
-        GX_SetCurrentMtx(GX_PNMTX0);
-        GX_SetCullMode(GX_CULL_NONE);
-        GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
-        GX_ClearVtxDesc();
-        GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
-        GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
-        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
-        GX_SetNumChans(1);
-        GX_SetNumTexGens(0);
-        GX_SetNumTevStages(1);
-        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
-        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+        std::vector<u16, GXAlignedAllocator<u16> > pixels;
+        GXTexObj object;
+    };
+
+    // Returns NULL when the game never loaded a texture of that name.
+    Renderer::GXTexture* Renderer::getTexture(const std::string& name, bool clamp)
+    {
+        const std::string key = name + (clamp ? "|clamp" : "|wrap");
+        std::map<std::string, GXTexture*>::iterator found = mTextures.find(key);
+        if(found != mTextures.end())
+            return found->second;
+
+        std::vector<std::string> candidates;
+        candidates.push_back(name);
+        const std::string base = name.substr(0, name.find_last_of('.'));
+        if(!base.empty())
+        {
+            candidates.push_back(base + "_m_1.tex");
+            candidates.push_back(base + "_m_2.tex");
+            candidates.push_back(base + "_m_3.tex");
+            candidates.push_back(base + ".tga");
+            candidates.push_back(base + ".png");
+        }
+
+        GXTexture* result = NULL;
+        for(size_t i = 0; i < candidates.size() && !result; ++i)
+        {
+            Ogre::TexturePtr tex = Ogre::TextureManager::getSingleton().getByName(candidates[i], "tempRes");
+            if(!tex.get() || !tex->getRawData() || tex->getWidth() == 0 || tex->getHeight() == 0)
+                continue;
+            const unsigned int w = tex->getWidth();
+            const unsigned int h = tex->getHeight();
+            if(w > 1024u || h > 1024u)
+            {
+                WiiDebugLog("[GXTEX] '%s' is %ux%u, GX allows at most 1024\n", candidates[i].c_str(), w, h);
+                continue;
+            }
+            result = new GXTexture();
+            // Texels are stored in 4x4 blocks, so odd sizes are rounded up.
+            result->pixels.resize(static_cast<size_t>((w + 3u) & ~3u) * ((h + 3u) & ~3u));
+            buildTiledTextureRGB565(&result->pixels[0], w, h, tex->getRawData(), tex->getFormat());
+            DCFlushRange(&result->pixels[0], result->pixels.size() * sizeof(u16));
+            const bool powerOfTwo = (w & (w - 1u)) == 0u && (h & (h - 1u)) == 0u;
+            const u8 wrap = (clamp || !powerOfTwo) ? GX_CLAMP : GX_REPEAT;
+            GX_InitTexObj(&result->object, &result->pixels[0], w, h, GX_TF_RGB565, wrap, wrap, GX_FALSE);
+            GX_InitTexObjLOD(&result->object, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
+            GX_InvalidateTexAll();
+        }
+        if(!result)
+            WiiDebugLog("[GXTEX] no texture for '%s'\n", name.c_str());
+        mTextures[key] = result;
+        return result;
     }
 
+    // Position, colour and texture coordinate, all stored in the vertex.
+    static const u32 kStaticVertexBytes = 3u * sizeof(f32) + 4u + 2u * sizeof(f32);
 
-    void Renderer::renderCarEntities(Ogre::Entity* bodyEntity, Ogre::SceneNode* bodyNode,
-        Ogre::Entity* wheelEntity[4], Ogre::SceneNode* wheelNode[4])
+    static void setStaticVertexFormat()
     {
-        Ogre::Entity* entities[5] = {bodyEntity, wheelEntity[0], wheelEntity[1], wheelEntity[2], wheelEntity[3]};
-        Ogre::SceneNode* nodes[5] = {bodyNode, wheelNode[0], wheelNode[1], wheelNode[2], wheelNode[3]};
-
         GX_ClearVtxDesc();
         GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
         GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
-        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+        GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+        GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT1, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
         GX_SetNumChans(1);
-        GX_SetNumTexGens(0);
+        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+        GX_SetNumTexGens(1);
+        GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
         GX_SetNumTevStages(1);
-        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
-        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
         GX_SetCullMode(GX_CULL_NONE);
         GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+        GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+    }
 
-        for(int part = 0; part < 5; ++part)
+    static void bindTexture(GXTexObj* texture)
+    {
+        if(texture)
         {
-            Ogre::Entity* entity = entities[part];
-            Ogre::SceneNode* node = nodes[part];
-            if(!entity || !node || !entity->isVisible())
-                continue;
-            Ogre::MeshPtr mesh = entity->getMesh();
-            if(!mesh || !mesh->sharedVertexData || !mesh->sharedVertexData->vertexDeclaration || !mesh->sharedVertexData->vertexBufferBinding)
-                continue;
-            Ogre::VertexData* vd = mesh->sharedVertexData;
-            const Ogre::VertexElement* posElement = vd->vertexDeclaration->findElementBySemantic(Ogre::VES_POSITION);
-            if(!posElement || vd->vertexCount < 3)
-                continue;
-            Ogre::HardwareVertexBufferSharedPtr vb = vd->vertexBufferBinding->getBuffer(posElement->getSource());
-            if(!vb)
-                continue;
-            const void* raw = vb->lock(Ogre::HardwareBuffer::HBL_READ_ONLY);
-            if(!raw)
-                continue;
-            const Ogre::Vector3 origin = node->_getDerivedPosition();
-            const Ogre::Quaternion rotation = node->_getDerivedOrientation();
-            const u8 r = part == 0 ? 220 : 30;
-            const u8 g = part == 0 ? 30 : 30;
-            const u8 b = part == 0 ? 30 : 30;
-            const size_t drawCount = (vd->vertexCount / 3u) * 3u;
-            GX_Begin(GX_TRIANGLES, GX_VTXFMT0, static_cast<u16>(drawCount));
-            for(size_t i = 0; i < drawCount; ++i)
-            {
-                const unsigned char* base = static_cast<const unsigned char*>(raw) + i * vb->getVertexSize();
-                const float* pos = 0;
-                posElement->baseVertexPointerToElement(base, &pos);
-                if(pos)
-                {
-                    const Ogre::Vector3 p = origin + rotation * Ogre::Vector3(pos[0], pos[1], pos[2]);
-                    GX_Position3f32(p.x, p.y, p.z);
-                }
-                else
-                {
-                    GX_Position3f32(origin.x, origin.y, origin.z);
-                }
-                GX_Color4u8(r, g, b, 255);
-            }
+            GX_LoadTexObj(texture, GX_TEXMAP0);
+            GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+            GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+        }
+        else
+        {
+            GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+            GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+        }
+    }
+
+    static void loadPerspective(float fovy)
+    {
+        Mtx44 projection;
+        const float aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
+        guPerspective(projection, fovy, aspect, 1.0f, 20000.0f);
+        GX_LoadProjectionMtx(projection, GX_PERSPECTIVE);
+    }
+
+    // Records count vertices, calling emit(i) for each, into a list the GPU can
+    // replay without the CPU touching the vertices again.
+    template <typename Emit>
+    static void* recordTriangles(u32 count, const Emit& emit, u32& listSize)
+    {
+        listSize = 0;
+        count = (count / 3u) * 3u;
+        const u32 maxPerDraw = 65535u - (65535u % 3u);
+        const u32 draws = (count + maxPerDraw - 1u) / maxPerDraw;
+        if(count == 0)
+            return NULL;
+
+        // 3 bytes of header per draw, room for state GX may flush into the
+        // list, and rounding to whole 32 byte blocks.
+        const u32 capacity = (count * kStaticVertexBytes + draws * 3u + 1024u + 63u) & ~31u;
+        void* data = memalign(32, capacity);
+        if(!data)
+        {
+            WiiDebugLog("[GXLIST] out of memory for %u vertices\n", static_cast<unsigned int>(count));
+            return NULL;
+        }
+        DCInvalidateRange(data, capacity);
+        GX_BeginDispList(data, capacity);
+        for(u32 first = 0; first < count; first += maxPerDraw)
+        {
+            const u32 n = (count - first < maxPerDraw) ? (count - first) : maxPerDraw;
+            GX_Begin(GX_TRIANGLES, GX_VTXFMT1, static_cast<u16>(n));
+            for(u32 i = 0; i < n; ++i)
+                emit(first + i);
             GX_End();
-            vb->unlock();
+        }
+        listSize = GX_EndDispList();
+        if(listSize == 0)
+        {
+            WiiDebugLog("[GXLIST] list overflow for %u vertices\n", static_cast<unsigned int>(count));
+            free(data);
+            return NULL;
+        }
+        return data;
+    }
+
+    static bool isFinite(float v) { return v - v == 0.0f; }
+
+    static void makeTransform(Mtx out, const Ogre::Quaternion& rotation, const Ogre::Vector3& translation)
+    {
+        Ogre::Matrix3 r;
+        rotation.ToRotationMatrix(r);
+        for(int row = 0; row < 3; ++row)
+        {
+            for(int col = 0; col < 3; ++col)
+                out[row][col] = r[row][col];
+            out[row][3] = translation[row];
+        }
+    }
+
+    void Renderer::setGameCamera(const float position[3], const float q[4], float fovyDegrees)
+    {
+        for(int i = 0; i < 3; ++i)
+            if(!isFinite(position[i])) return;
+        for(int i = 0; i < 4; ++i)
+            if(!isFinite(q[i])) return;
+
+        // The view matrix is the inverse of the camera's own transform.
+        const Ogre::Quaternion inverse(q[0], -q[1], -q[2], -q[3]);
+        const Ogre::Vector3 back = inverse * Ogre::Vector3(-position[0], -position[1], -position[2]);
+        makeTransform(mGameView, inverse, back);
+        mGameFovy = fovyDegrees;
+        mGameCameraValid = true;
+    }
+
+    void Renderer::freeTerrainLists()
+    {
+        if(!mTerrainLists.empty())
+            GX_DrawDone();
+        for(size_t i = 0; i < mTerrainLists.size(); ++i)
+            free(mTerrainLists[i].list.data);
+        mTerrainLists.clear();
+        mTerrainListsBuilt = false;
+    }
+
+    void Renderer::buildTerrainLists()
+    {
+        freeTerrainLists();
+        mTerrainListsBuilt = true;
+
+        const u32 vertexCount = static_cast<u32>(mTerrainDirectVertices.size() / 3u);
+        const u32 indexCount = static_cast<u32>(mTerrainDirectIndices.size());
+        u32 untextured = 0, bytes = 0;
+        setStaticVertexFormat();
+
+        for(size_t b = 0; b < mTerrainChunkBatches.size(); ++b)
+        {
+            const TerrainChunkBatch& batch = mTerrainChunkBatches[b];
+            if(batch.indexCount < 3u || batch.indexStart + batch.indexCount > indexCount)
+                continue;
+
+            TerrainList out;
+            out.texture = batch.textureName.empty() ? NULL : getTexture(batch.textureName, batch.clampTexture);
+            const bool hasUV = (static_cast<size_t>(batch.uvStart) + batch.indexCount) * 2u <= mTerrainDirectUVByIndex.size();
+            const u8 shade = out.texture ? 255 : 128;
+            if(!out.texture)
+                ++untextured;
+
+            const float* positions = &mTerrainDirectVertices[0];
+            const u32* indices = &mTerrainDirectIndices[batch.indexStart];
+            const float* uvs = hasUV ? &mTerrainDirectUVByIndex[batch.uvStart * 2u] : NULL;
+            out.list.data = recordTriangles(batch.indexCount, [&](u32 i)
+            {
+                const u32 v = indices[i] < vertexCount ? indices[i] : 0u;
+                const float* pos = positions + v * 3u;
+                GX_Position3f32(pos[0], pos[1], pos[2]);
+                GX_Color4u8(shade, shade, shade, 255);
+                if(uvs)
+                    GX_TexCoord2f32(uvs[i * 2u] * batch.textureScaleU, uvs[i * 2u + 1u] * batch.textureScaleV);
+                else
+                    GX_TexCoord2f32(pos[0] / 10.0f, pos[2] / 10.0f);
+            }, out.list.size);
+            if(!out.list.data)
+                continue;
+            bytes += out.list.size;
+            mTerrainLists.push_back(out);
+        }
+        WiiDebugLog("[GXLIST] track: %u lists, %u vertices, %u bytes, %u without a texture\n",
+            static_cast<unsigned int>(mTerrainLists.size()), static_cast<unsigned int>(indexCount),
+            static_cast<unsigned int>(bytes), static_cast<unsigned int>(untextured));
+    }
+
+    void Renderer::renderTerrainLists()
+    {
+        if(!mTerrainListsBuilt)
+            buildTerrainLists();
+
+        setStaticVertexFormat();
+        loadPerspective(mGameFovy);
+        GX_LoadPosMtxImm(mGameView, GX_PNMTX0);
+        GX_SetCurrentMtx(GX_PNMTX0);
+        for(size_t i = 0; i < mTerrainLists.size(); ++i)
+        {
+            bindTexture(mTerrainLists[i].texture ? &mTerrainLists[i].texture->object : NULL);
+            GX_CallDispList(mTerrainLists[i].list.data, mTerrainLists[i].list.size);
         }
     }
 
@@ -997,246 +1131,70 @@ namespace WiiGX
         if(part < 0 || part >= 5 || !mesh || !mesh->sharedVertexData ||
            !mesh->sharedVertexData->vertexDeclaration || !mesh->sharedVertexData->vertexBufferBinding)
         {
-            WiiDebugLog("[CARMESH] upload part %d rejected (null)\n", part);
+            WiiDebugLog("[CARMESH] part %d has no mesh\n", part);
             return;
         }
-        Ogre::VertexData* vd = mesh->sharedVertexData;
+        const Ogre::VertexData* vd = mesh->sharedVertexData;
         const Ogre::VertexElement* posElement = vd->vertexDeclaration->findElementBySemantic(Ogre::VES_POSITION);
-        const Ogre::VertexElement* colElement = vd->vertexDeclaration->findElementBySemantic(Ogre::VES_DIFFUSE);
-        if(!posElement || vd->vertexCount < 3)
-        {
-            WiiDebugLog("[CARMESH] upload part %d rejected (no pos/count=%u)\n", part, (unsigned)vd->vertexCount);
-            return;
-        }
-        Ogre::HardwareVertexBufferSharedPtr vb = vd->vertexBufferBinding->getBuffer(posElement->getSource());
-        if(!vb)
-        {
-            WiiDebugLog("[CARMESH] upload part %d rejected (no vb)\n", part);
-            return;
-        }
-        const void* raw = vb->lock(Ogre::HardwareBuffer::HBL_READ_ONLY);
+        const Ogre::VertexElement* normalElement = vd->vertexDeclaration->findElementBySemantic(Ogre::VES_NORMAL);
+        const Ogre::VertexElement* uvElement = vd->vertexDeclaration->findElementBySemantic(Ogre::VES_TEXTURE_COORDINATES);
+        Ogre::HardwareVertexBufferSharedPtr vb;
+        if(posElement)
+            vb = vd->vertexBufferBinding->getBuffer(posElement->getSource());
+        const unsigned char* raw = vb ? static_cast<const unsigned char*>(vb->lock(Ogre::HardwareBuffer::HBL_READ_ONLY)) : NULL;
         if(!raw)
         {
-            WiiDebugLog("[CARMESH] upload part %d rejected (lock)\n", part);
+            WiiDebugLog("[CARMESH] part %d has no vertices\n", part);
             return;
         }
-        u32 count = static_cast<u32>(vd->vertexCount);
-        if(count > WIIGX_CAR_MAX_VERTS)
-            count = WIIGX_CAR_MAX_VERTS;
-        count = (count / 3u) * 3u;
-        for(u32 i = 0; i < count; ++i)
+
+        const size_t stride = vb->getVertexSize();
+        setStaticVertexFormat();
+        if(mCarLists[part].data)
         {
-            const unsigned char* base = static_cast<const unsigned char*>(raw) + i * vb->getVertexSize();
-            const float* pos = 0;
+            GX_DrawDone();
+            free(mCarLists[part].data);
+        }
+        mCarLists[part].data = recordTriangles(static_cast<u32>(vd->vertexCount), [&](u32 i)
+        {
+            const unsigned char* base = raw + i * stride;
+            const float* pos = NULL;
+            const float* normal = NULL;
+            const float* uv = NULL;
             posElement->baseVertexPointerToElement(base, &pos);
-            mCarVerts[part][i * 3 + 0] = pos ? pos[0] : 0.0f;
-            mCarVerts[part][i * 3 + 1] = pos ? pos[1] : 0.0f;
-            mCarVerts[part][i * 3 + 2] = pos ? pos[2] : 0.0f;
-            if(pos)
-            {
-                mCarUVs[part][i * 2 + 0] = pos[6];
-                mCarUVs[part][i * 2 + 1] = pos[7];
-            }
-            else
-            {
-                mCarUVs[part][i * 2 + 0] = 0.0f;
-                mCarUVs[part][i * 2 + 1] = 0.0f;
-            }
-            u8 r = 200, g = 40, b = 40, a = 255;
-            if(colElement)
-            {
-                const Ogre::RGBA* packed = 0;
-                colElement->baseVertexPointerToElement(base, &packed);
-                if(packed)
-                {
-                    const Ogre::uint32 v = *packed;
-                    a = static_cast<u8>((v >> 24) & 0xFF);
-                    r = static_cast<u8>((v >> 16) & 0xFF);
-                    g = static_cast<u8>((v >> 8) & 0xFF);
-                    b = static_cast<u8>(v & 0xFF);
-                    if(a == 0) a = 255;
-                }
-            }
-            mCarColors[part][i * 4 + 0] = r;
-            mCarColors[part][i * 4 + 1] = g;
-            mCarColors[part][i * 4 + 2] = b;
-            mCarColors[part][i * 4 + 3] = a;
-        }
+            if(normalElement) normalElement->baseVertexPointerToElement(base, &normal);
+            if(uvElement) uvElement->baseVertexPointerToElement(base, &uv);
+            // Cheap fixed light from above so the shape reads.
+            float light = 0.8f + (normal && isFinite(normal[1]) ? 0.2f * normal[1] : 0.0f);
+            if(light < 0.5f) light = 0.5f;
+            if(light > 1.0f) light = 1.0f;
+            const u8 shade = static_cast<u8>(light * 255.0f);
+            GX_Position3f32(pos[0], pos[1], pos[2]);
+            GX_Color4u8(shade, shade, shade, 255);
+            GX_TexCoord2f32(uv ? uv[0] : 0.0f, uv ? uv[1] : 0.0f);
+        }, mCarLists[part].size);
         vb->unlock();
-        mCarVertCount[part] = count;
-        float minX = 1e30f, minY = 1e30f, minZ = 1e30f, maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
-        unsigned long sumR = 0, sumG = 0, sumB = 0;
-        for(u32 i = 0; i < count; ++i)
-        {
-            const float vx = mCarVerts[part][i * 3 + 0];
-            const float vy = mCarVerts[part][i * 3 + 1];
-            const float vz = mCarVerts[part][i * 3 + 2];
-            if(vx < minX) minX = vx; if(vx > maxX) maxX = vx;
-            if(vy < minY) minY = vy; if(vy > maxY) maxY = vy;
-            if(vz < minZ) minZ = vz; if(vz > maxZ) maxZ = vz;
-            sumR += mCarColors[part][i * 4 + 0];
-            sumG += mCarColors[part][i * 4 + 1];
-            sumB += mCarColors[part][i * 4 + 2];
-        }
-        if(count > 0)
-        {
-            WiiDebugLog("[CARMESH] part %d verts=%u bbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f) avgcol=(%u,%u,%u)\n",
-                part, (unsigned)count, minX, minY, minZ, maxX, maxY, maxZ,
-                (unsigned)(sumR / count), (unsigned)(sumG / count), (unsigned)(sumB / count));
-            float umin = 1e30f, umax = -1e30f, vmin = 1e30f, vmax = -1e30f;
-            for(u32 i = 0; i < count; ++i)
-            {
-                const float u = mCarUVs[part][i * 2 + 0];
-                const float v = mCarUVs[part][i * 2 + 1];
-                if(u < umin) umin = u; if(u > umax) umax = u;
-                if(v < vmin) vmin = v; if(v > vmax) vmax = v;
-            }
-            WiiDebugLog("[CARMESH] part %d uv=(%.2f,%.2f)-(%.2f,%.2f)\n", part, umin, vmin, umax, vmax);
-        }
-        else
-        {
-            WiiDebugLog("[CARMESH] upload part %d verts=%u\n", part, (unsigned)count);
-        }
+        WiiDebugLog("[CARMESH] part %d: %u vertices\n", part, static_cast<unsigned int>(vd->vertexCount));
     }
 
-    void Renderer::renderCarDirect(float x, float y, float z, float yawRad, const float wheelPos[12])
+    void Renderer::renderCarPart(int part, const float position[3], const float q[4])
     {
-        if(!(x == x && y == y && z == z && yawRad == yawRad))
+        if(part < 0 || part >= 5 || !mCarLists[part].data || !mGameCameraValid)
             return;
-        static int sGroundLog = 0;
-        if(sGroundLog < 6 && !mTerrainDirectVertices.empty())
-        {
-            float ground = -1e30f;
-            float bestD2 = 1e30f;
-            float bestY = 0.0f;
-            const size_t n = mTerrainDirectVertices.size() / 3u;
-            for(size_t i = 0; i < n; ++i)
-            {
-                const float vx = mTerrainDirectVertices[i * 3 + 0];
-                const float vz = mTerrainDirectVertices[i * 3 + 2];
-                const float dx = vx - x;
-                const float dz = vz - z;
-                const float d2 = dx * dx + dz * dz;
-                if(d2 < bestD2)
-                {
-                    bestD2 = d2;
-                    bestY = mTerrainDirectVertices[i * 3 + 1];
-                }
-                if(d2 < 100.0f)
-                {
-                    const float vy = mTerrainDirectVertices[i * 3 + 1];
-                    if(vy > ground)
-                        ground = vy;
-                }
-            }
-            WiiDebugLog("[WII_GROUND] carY=%.1f groundY=%.1f diff=%.1f nearest=%.1f@%.1f\n", y, ground, y - ground, bestY, sqrtf(bestD2));
-            ++sGroundLog;
-        }
-        static int sCarFrameLog = 0;
-        if(sCarFrameLog < 40)
-        {
-            WiiDebugLog("[CARDRAW] body=%.1f,%.1f,%.1f yaw=%.2f w0=%.1f,%.1f,%.1f w3=%.1f,%.1f,%.1f\n",
-                x, y, z, yawRad,
-                wheelPos[0], wheelPos[1], wheelPos[2], wheelPos[9], wheelPos[10], wheelPos[11]);
-            ++sCarFrameLog;
-        }
-        f32 fwdX = mCarForwardX;
-        f32 fwdY = mCarForwardY;
-        f32 fwdZ = mCarForwardZ;
-        const f32 fwdLenSq = fwdX * fwdX + fwdY * fwdY + fwdZ * fwdZ;
-        if(fwdLenSq > 0.0001f)
-        {
-            const f32 invLen = 1.0f / sqrtf(fwdLenSq);
-            fwdX *= invLen;
-            fwdY *= invLen;
-            fwdZ *= invLen;
-        }
-        else
-        {
-            fwdX = -sinf(yawRad);
-            fwdY = 0.0f;
-            fwdZ = -cosf(yawRad);
-        }
-        WiiGX_LoadChaseCamera(x, y, z, fwdX, fwdY, fwdZ,
-            mCameraOffsetX, mCameraOffsetY, mCameraOffsetZ);
-        static bool sCarTexBisectOff = true;
-        if(!mCarTexReady && !sCarTexBisectOff)
-        {
-            Ogre::TexturePtr tex = Ogre::TextureManager::getSingleton().getByName("WiiCarSkin", "tempRes");
-            const Ogre::Texture* texPtr = tex.get();
-            if(texPtr && texPtr->getRawData() && texPtr->getWidth() > 0 && texPtr->getHeight() > 0)
-            {
-                const unsigned int w = texPtr->getWidth();
-                const unsigned int h = texPtr->getHeight();
-                mCarTexPixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
-                buildTiledTextureRGB565(&mCarTexPixels[0], w, h, texPtr->getRawData(), texPtr->getFormat());
-                DCFlushRange(&mCarTexPixels[0], mCarTexPixels.size() * sizeof(u16));
-                mCarTexW = w;
-                mCarTexH = h;
-                mCarTexReady = true;
-                WiiDebugLog("[CARMESH] skin ready %ux%u\n", w, h);
-            }
-        }
-        static GXTexObj sCarTexObj;
-        if(mCarTexReady)
-        {
-            GX_InitTexObj(&sCarTexObj, &mCarTexPixels[0], mCarTexW, mCarTexH, GX_TF_RGB565, GX_REPEAT, GX_REPEAT, GX_FALSE);
-            GX_InitTexObjLOD(&sCarTexObj, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
-            GX_LoadTexObj(&sCarTexObj, GX_TEXMAP0);
-            GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
-            GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
-            GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
-            GX_SetNumTexGens(1);
-            GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
-            GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
-        }
-        else
-        {
-            GX_SetVtxDesc(GX_VA_TEX0, GX_NONE);
-            GX_SetNumTexGens(0);
-            GX_SetNumTevStages(1);
-            GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
-            GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
-        }
-        const float cosY = cosf(yawRad);
-        const float sinY = sinf(yawRad);
-        for(int part = 0; part < 5; ++part)
-        {
-            const u32 count = mCarVertCount[part];
-            if(count < 3)
-                continue;
-            float anchorX = x, anchorY = y, anchorZ = z;
-            u8 pr = 200, pg = 30, pb = 30;
-            if(part > 0)
-            {
-                const float wx = wheelPos[(part - 1) * 3 + 0];
-                const float wy = wheelPos[(part - 1) * 3 + 1];
-                const float wz = wheelPos[(part - 1) * 3 + 2];
-                if(!(wx == wx && wy == wy && wz == wz))
-                    continue;
-                anchorX = wx;
-                anchorY = wy;
-                anchorZ = wz;
-                pr = 25; pg = 25; pb = 25;
-            }
-            GX_Begin(GX_TRIANGLES, GX_VTXFMT0, static_cast<u16>(count));
-            for(u32 i = 0; i < count; ++i)
-            {
-                const float lx = mCarVerts[part][i * 3 + 0];
-                const float ly = mCarVerts[part][i * 3 + 1];
-                const float lz = mCarVerts[part][i * 3 + 2];
-                GX_Position3f32(anchorX + lx * cosY + lz * sinY,
-                                anchorY + ly,
-                                anchorZ - lx * sinY + lz * cosY);
-                if(mCarTexReady)
-                    GX_Color4u8(255, 255, 255, 255);
-                else
-                    GX_Color4u8(pr, pg, pb, 255);
-                if(mCarTexReady)
-                    GX_TexCoord2f32(mCarUVs[part][i * 2 + 0], mCarUVs[part][i * 2 + 1]);
-            }
-            GX_End();
-        }
+        for(int i = 0; i < 3; ++i)
+            if(!isFinite(position[i])) return;
+
+        Mtx model, modelView;
+        makeTransform(model, Ogre::Quaternion(q[0], q[1], q[2], q[3]), Ogre::Vector3(position[0], position[1], position[2]));
+        guMtxConcat(mGameView, model, modelView);
+
+        setStaticVertexFormat();
+        loadPerspective(mGameFovy);
+        GX_LoadPosMtxImm(modelView, GX_PNMTX0);
+        GX_SetCurrentMtx(GX_PNMTX0);
+        GXTexture* skin = getTexture("WiiCarSkin", true);
+        bindTexture(skin ? &skin->object : NULL);
+        GX_CallDispList(mCarLists[part].data, mCarLists[part].size);
     }
 
     void Renderer::setTerrainTextureName(const std::string& textureName)
@@ -1334,13 +1292,14 @@ namespace WiiGX
     {
         static u32 sPrevHeld = 0;
 
-        WPAD_ScanPads();
+        // WiiInput::Update() has already scanned this frame. A second scan here
+        // would swallow button presses before the game sees them.
         // NOTE: no PAD_ScanPads/PAD_Buttons* here: GameCube PAD was never
         // initialized (no PAD_Init) and PAD_Read jumps through a null SI
         // vector -> ISI at 0x00000000. Debug camera is Wiimote-only.
         // NOTE: camera no longer moves from input. Controls drive the car;
         // the chase camera follows the car yaw/position every frame.
-        // Buttons 1/2 still cycle the terrain render stage for diagnostics.
+        // Minus cycles the terrain render stage for diagnostics.
         const u32 held = WPAD_ButtonsHeld(0);
         const u32 down = WPAD_ButtonsDown(0);
         const u32 rising = held & ~sPrevHeld;
@@ -1351,7 +1310,7 @@ namespace WiiGX
         gCameraYawDeg = 0.0f;
         gUseGameplayCameraMode = true;
 
-        if((down & WPAD_BUTTON_1) || (down & WPAD_BUTTON_2) || (rising & WPAD_BUTTON_1) || (rising & WPAD_BUTTON_2))
+        if((down & WPAD_BUTTON_MINUS) || (rising & WPAD_BUTTON_MINUS))
         {
             gTerrainPipelineStage = getNextTerrainPipelineStage(gTerrainPipelineStage);
             WiiDebugLog("[TERRAIN_PIPELINE] stage=%d (%s)\n",
@@ -1366,6 +1325,13 @@ namespace WiiGX
     {
         if(gWiiTerrainDiagStage >= 4)
             updateCameraFromInput();
+
+        if(gWiiTerrainDiagStage >= 4 && mGameCameraValid && mTerrainDirectDataValid &&
+           gTerrainPipelineStage == TERRAIN_PIPELINE_REAL_TEXTURE)
+        {
+            renderTerrainLists();
+            return;
+        }
 
         if(gWiiTerrainDiagStage == 1)
         {
@@ -1685,14 +1651,12 @@ namespace WiiGX
             const u32 drawCountStable = (mTerrainProbeDrawCount < indexCount) ? mTerrainProbeDrawCount : indexCount;
             const bool hasInlineUV = mTerrainDirectUVByIndex.size() >= (static_cast<size_t>(drawCountStable) * 2u);
 
-            Mtx ident;
-            guMtxIdentity(ident);
-            GX_LoadPosMtxImm(ident, GX_PNMTX0);
+            GX_LoadPosMtxImm(mGameCameraValid ? mGameView : view, GX_PNMTX0);
             GX_SetCurrentMtx(GX_PNMTX0);
 
             Mtx44 persp;
             const float aspect2 = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
-            guPerspective(persp, 60.0f, aspect2, 1.0f, 20000.0f);
+            guPerspective(persp, mGameCameraValid ? mGameFovy : 60.0f, aspect2, 1.0f, 20000.0f);
             GX_LoadProjectionMtx(persp, GX_PERSPECTIVE);
 
             const bool textureModeRequested = (gTerrainPipelineStage == TERRAIN_PIPELINE_UV_CHECKER) ||

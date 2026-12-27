@@ -834,7 +834,8 @@ namespace Ogre
         void setPosition(const Vector3& p) { mPos = p; }
         const Vector3& getPosition() const { return mPos; }
         void lookAt(const Vector3& t) { (void)t; }
-        void setFOVy(const Degree& fovy) { (void)fovy; }
+        void setFOVy(const Degree& fovy) { mFOVyDegrees = fovy.valueDegrees; }
+        Real getFOVyDegrees() const { return mFOVyDegrees; }
         void setProjectionType(ProjectionType t) { mProjectionType = t; }
         void setOrthoWindow(Real width, Real height) { (void)width; (void)height; }
         void setNearClipDistance(Real distance) { (void)distance; }
@@ -858,6 +859,7 @@ namespace Ogre
         Vector3 mPos;
         Quaternion mOrientation;
         PolygonMode mPoly;
+        Real mFOVyDegrees = 45.0f;
         ProjectionType mProjectionType = PT_PERSPECTIVE;
         class SceneManager* mSceneMgr = 0;
     };

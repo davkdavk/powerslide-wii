@@ -6,7 +6,9 @@
 #include <ogc/gu.h>
 #include <vector>
 #include <map>
+#include <map>
 #include <string>
+#include <vector>
 #include <string.h>
 
 namespace Ogre
@@ -106,10 +108,11 @@ namespace WiiGX
         void setCarStartPositionF32(float x, float y, float z);
         void setCarForwardDirF32(float x, float y, float z);
         void setPlayerPosF32(float x, float y, float z);
-        void renderCarEntities(Ogre::Entity* bodyEntity, Ogre::SceneNode* bodyNode,
-            Ogre::Entity* wheelEntity[4], Ogre::SceneNode* wheelNode[4]);
         void uploadCarPart(int part, Ogre::Mesh* mesh);
-        void renderCarDirect(float x, float y, float z, float yawRad, const float wheelPos[12]);
+        // Camera used for the track and the cars. Orientation is w, x, y, z.
+        void setGameCamera(const float position[3], const float orientation[4], float fovyDegrees);
+        // Part 0 is the body, 1..4 the wheels.
+        void renderCarPart(int part, const float position[3], const float orientation[4]);
         void setTerrainTextureName(const std::string& textureName);
         void setTerrainTextureClamp(bool clampTexture);
         void setTerrainTextureScale(float scaleU, float scaleV);
@@ -201,16 +204,32 @@ namespace WiiGX
         float mTerrainTextureScaleV;
         bool mTerrainDirectDataValid;
         bool mFramePresentEnabled;
-        static const int WIIGX_CAR_PARTS = 5;
-        static const u32 WIIGX_CAR_MAX_VERTS = 20000u;
-        float mCarVerts[5][20000 * 3];
-        u8 mCarColors[5][20000 * 4];
-        float mCarUVs[5][20000 * 2];
-        u32 mCarVertCount[5];
-        std::vector<u16> mCarTexPixels;
-        u32 mCarTexW;
-        u32 mCarTexH;
-        bool mCarTexReady;
+
+        struct DisplayList
+        {
+            void* data;
+            u32 size;
+            DisplayList() : data(NULL), size(0) {}
+        };
+        struct GXTexture;
+        struct TerrainList
+        {
+            DisplayList list;
+            GXTexture* texture;
+        };
+
+        GXTexture* getTexture(const std::string& name, bool clamp);
+        void buildTerrainLists();
+        void freeTerrainLists();
+        void renderTerrainLists();
+
+        Mtx mGameView;
+        float mGameFovy;
+        bool mGameCameraValid;
+        bool mTerrainListsBuilt;
+        std::vector<TerrainList> mTerrainLists;
+        std::map<std::string, GXTexture*> mTextures;
+        DisplayList mCarLists[5];
     };
     
     class Timer

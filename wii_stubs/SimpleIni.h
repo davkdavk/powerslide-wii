@@ -10,6 +10,24 @@ typedef int SI_Error;
 class CSimpleIniA
 {
 public:
+    // Like the real library, section and key names ignore ASCII case.
+    struct NoCase
+    {
+        static unsigned char lower(unsigned char c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+        bool operator()(const std::string& a, const std::string& b) const
+        {
+            const size_t n = a.size() < b.size() ? a.size() : b.size();
+            for(size_t i = 0; i < n; ++i)
+            {
+                const unsigned char x = lower(a[i]), y = lower(b[i]);
+                if(x != y) return x < y;
+            }
+            return a.size() < b.size();
+        }
+    };
+    typedef std::map<std::string, std::string, NoCase> KeyMap;
+    typedef std::map<std::string, KeyMap, NoCase> SectionMap;
+
     struct Entry {
         std::string pItem;
         bool operator<(const Entry& o) const { return pItem < o.pItem; }
@@ -89,11 +107,11 @@ public:
     SI_Error Save(StringLike& out) const
     {
         out.clear();
-        for (std::map<std::string, std::map<std::string, std::string> >::const_iterator s = mData.begin(); s != mData.end(); ++s) {
+        for (SectionMap::const_iterator s = mData.begin(); s != mData.end(); ++s) {
             if (!s->first.empty()) {
                 out += "[" + s->first + "]\n";
             }
-            for (std::map<std::string, std::string>::const_iterator kv = s->second.begin(); kv != s->second.end(); ++kv) {
+            for (KeyMap::const_iterator kv = s->second.begin(); kv != s->second.end(); ++kv) {
                 out += kv->first + "=" + kv->second + "\n";
             }
             out += "\n";
@@ -105,11 +123,11 @@ public:
     {
         std::string s = section ? section : "";
         std::string k = key ? key : "";
-        std::map<std::string, std::map<std::string, std::string> >::const_iterator itS = mData.find(s);
+        SectionMap::const_iterator itS = mData.find(s);
         if (itS == mData.end()) {
             return def;
         }
-        std::map<std::string, std::string>::const_iterator itK = itS->second.find(k);
+        KeyMap::const_iterator itK = itS->second.find(k);
         if (itK == itS->second.end()) {
             return def;
         }
@@ -128,7 +146,7 @@ public:
     SI_Error GetAllSections(TNamesDepend& out) const
     {
         out.clear();
-        for (std::map<std::string, std::map<std::string, std::string> >::const_iterator s = mData.begin(); s != mData.end(); ++s) {
+        for (SectionMap::const_iterator s = mData.begin(); s != mData.end(); ++s) {
             Entry e;
             e.pItem = s->first;
             out.insert(e);
@@ -140,11 +158,11 @@ public:
     {
         out.clear();
         std::string s = section ? section : "";
-        std::map<std::string, std::map<std::string, std::string> >::const_iterator itS = mData.find(s);
+        SectionMap::const_iterator itS = mData.find(s);
         if (itS == mData.end()) {
             return 0;
         }
-        for (std::map<std::string, std::string>::const_iterator k = itS->second.begin(); k != itS->second.end(); ++k) {
+        for (KeyMap::const_iterator k = itS->second.begin(); k != itS->second.end(); ++k) {
             Entry e;
             e.pItem = k->first;
             out.insert(e);
@@ -153,7 +171,7 @@ public:
     }
 
 private:
-    std::map<std::string, std::map<std::string, std::string> > mData;
+    SectionMap mData;
 };
 
 #endif
