@@ -176,9 +176,9 @@ static size_t mipLevelTexels(unsigned int w, unsigned int h)
     return static_cast<size_t>((w + 3u) & ~3u) * ((h + 3u) & ~3u);
 }
 
-// Halves an 8 bit RGB picture in place, averaging each 2x2 group. The game's own
+// Halves an 8 bit RGBA picture in place, averaging each 2x2 group. The game's own
 // smaller sizes (name_m_2.tex and so on) are made the same way.
-static void halveRGB(std::vector<u8>& rgb, unsigned int& w, unsigned int& h)
+static void halveRGBA(std::vector<u8>& rgba, unsigned int& w, unsigned int& h)
 {
     const unsigned int nw = w > 1u ? w / 2u : 1u;
     const unsigned int nh = h > 1u ? h / 2u : 1u;
@@ -187,45 +187,69 @@ static void halveRGB(std::vector<u8>& rgb, unsigned int& w, unsigned int& h)
     for(unsigned int y = 0; y < nh; ++y)
         for(unsigned int x = 0; x < nw; ++x)
         {
-            const u8* a = &rgb[(static_cast<size_t>(y << dy) * w + (x << dx)) * 3u];
-            const u8* b = a + static_cast<size_t>(dy) * w * 3u;
-            u8* out = &rgb[(static_cast<size_t>(y) * nw + x) * 3u];
-            for(unsigned int c = 0; c < 3u; ++c)
-                out[c] = static_cast<u8>((a[c] + a[dx * 3u + c] + b[c] + b[dx * 3u + c] + 2u) / 4u);
+            const u8* a = &rgba[(static_cast<size_t>(y << dy) * w + (x << dx)) * 4u];
+            const u8* b = a + static_cast<size_t>(dy) * w * 4u;
+            u8* out = &rgba[(static_cast<size_t>(y) * nw + x) * 4u];
+            for(unsigned int c = 0; c < 4u; ++c)
+                out[c] = static_cast<u8>((a[c] + a[dx * 4u + c] + b[c] + b[dx * 4u + c] + 2u) / 4u);
         }
     w = nw;
     h = nh;
 }
 
 // Writes all levels one after another, each in 4x4 blocks, as GX reads them.
-static void buildMipChainRGB565(u16* dest, unsigned int w, unsigned int h, unsigned int levels, const unsigned char* src, Ogre::PixelFormat srcFmt)
+// A block is 32 bytes of RGB565, or with alpha 32 bytes of AR pairs and then 32 of GB pairs.
+static void buildMipChain(u16* dest, unsigned int w, unsigned int h, unsigned int levels, bool withAlpha, const unsigned char* src, Ogre::PixelFormat srcFmt)
 {
-    std::vector<u8> rgb(static_cast<size_t>(w) * h * 3u);
+    std::vector<u8> rgba(static_cast<size_t>(w) * h * 4u);
     for(unsigned int y = 0; y < h; ++y)
         for(unsigned int x = 0; x < w; ++x)
         {
             unsigned int r, g, b;
             sampleTextureRGB(src, w, x, y, srcFmt, r, g, b);
-            u8* out = &rgb[(static_cast<size_t>(y) * w + x) * 3u];
-            out[0] = static_cast<u8>(r);
-            out[1] = static_cast<u8>(g);
-            out[2] = static_cast<u8>(b);
+            const size_t at = (static_cast<size_t>(y) * w + x) * 4u;
+            rgba[at + 0u] = static_cast<u8>(r);
+            rgba[at + 1u] = static_cast<u8>(g);
+            rgba[at + 2u] = static_cast<u8>(b);
+            rgba[at + 3u] = withAlpha ? src[at + 3u] : 255u;
         }
     for(unsigned int level = 0; level < levels; ++level)
     {
         if(level > 0u)
-            halveRGB(rgb, w, h);
+            halveRGBA(rgba, w, h);
         for(unsigned int tileY = 0; tileY < h; tileY += 4u)
             for(unsigned int tileX = 0; tileX < w; tileX += 4u)
+            {
                 for(unsigned int i = 0; i < 16u; ++i)
                 {
                     // Levels under 4 texels wide or high repeat to fill the block.
                     const unsigned int sx = (tileX + (i & 3u)) % w;
                     const unsigned int sy = (tileY + (i >> 2)) % h;
-                    const u8* texel = &rgb[(static_cast<size_t>(sy) * w + sx) * 3u];
-                    *dest++ = packRGB565(texel[0], texel[1], texel[2]);
+                    const u8* texel = &rgba[(static_cast<size_t>(sy) * w + sx) * 4u];
+                    if(withAlpha)
+                    {
+                        dest[i] = static_cast<u16>((texel[3] << 8) | texel[0]);
+                        dest[i + 16u] = static_cast<u16>((texel[1] << 8) | texel[2]);
+                    }
+                    else
+                        dest[i] = packRGB565(texel[0], texel[1], texel[2]);
                 }
+                dest += withAlpha ? 32u : 16u;
+            }
     }
+}
+
+// The few 32 bit pictures (trees, crane arms, lamp glow) are see-through in places.
+static bool hasAlpha(const Ogre::Texture& tex)
+{
+    if(tex.getFormat() != Ogre::PF_BYTE_BGRA)
+        return false;
+    const unsigned char* texels = tex.getRawData();
+    const size_t count = static_cast<size_t>(tex.getWidth()) * tex.getHeight();
+    for(size_t i = 0; i < count; ++i)
+        if(texels[i * 4u + 3u] != 255u)
+            return true;
+    return false;
 }
 
 static void buildTiledTextureRGB565(u16* dest, unsigned int width, unsigned int height, const unsigned char* src, Ogre::PixelFormat srcFmt)
@@ -1011,6 +1035,7 @@ namespace WiiGX
     {
         std::vector<u16, GXAlignedAllocator<u16> > pixels;
         GXTexObj object;
+        bool withAlpha;
     };
 
     // Returns NULL when the game never loaded a texture of that name.
@@ -1080,16 +1105,18 @@ namespace WiiGX
                     lh = lh > 1u ? lh / 2u : 1u;
                     texels += mipLevelTexels(lw, lh);
                 }
-            result->pixels.resize(texels);
+            result->withAlpha = powerOfTwo && hasAlpha(*tex.get());
+            const size_t perTexel = result->withAlpha ? 2u : 1u;
+            result->pixels.resize(texels * perTexel);
             if(powerOfTwo)
-                buildMipChainRGB565(&result->pixels[0], w, h, levels, tex->getRawData(), tex->getFormat());
+                buildMipChain(&result->pixels[0], w, h, levels, result->withAlpha, tex->getRawData(), tex->getFormat());
             else
                 buildTiledTextureRGB565(&result->pixels[0], w, h, tex->getRawData(), tex->getFormat());
             DCFlushRange(&result->pixels[0], result->pixels.size() * sizeof(u16));
-            mTextureBytes += static_cast<u32>(texels * sizeof(u16));
-            mMipBytes += static_cast<u32>((texels - mipLevelTexels(w, h)) * sizeof(u16));
+            mTextureBytes += static_cast<u32>(result->pixels.size() * sizeof(u16));
+            mMipBytes += static_cast<u32>((texels - mipLevelTexels(w, h)) * perTexel * sizeof(u16));
             const u8 wrap = (clamp || !powerOfTwo) ? GX_CLAMP : GX_REPEAT;
-            GX_InitTexObj(&result->object, &result->pixels[0], w, h, GX_TF_RGB565, wrap, wrap, levels > 1u ? GX_TRUE : GX_FALSE);
+            GX_InitTexObj(&result->object, &result->pixels[0], w, h, result->withAlpha ? GX_TF_RGBA8 : GX_TF_RGB565, wrap, wrap, levels > 1u ? GX_TRUE : GX_FALSE);
             if(levels > 1u)
                 // The road is seen at a flat angle, where GX picks too small a size: the bias and
                 // two samples along the slope keep it sharp.
@@ -1195,6 +1222,9 @@ namespace WiiGX
     {
         if(mGameCameraValid)
         {
+            // See-through parts of the track go over the cars behind them.
+            if(mTerrainListsBuilt)
+                drawTerrainLists(true);
             loadPerspective(mGameFovy);
             WiiParticles::draw(mGameView);
         }
@@ -1348,14 +1378,27 @@ namespace WiiGX
         if(!mTerrainListsBuilt)
             buildTerrainLists();
 
+        drawTerrainLists(false);
+    }
+
+    void Renderer::drawTerrainLists(bool seeThrough)
+    {
         setStaticVertexFormat();
         applyFog();
         loadPerspective(mGameFovy);
         GX_LoadPosMtxImm(mGameView, GX_PNMTX0);
         GX_SetCurrentMtx(GX_PNMTX0);
+        if(seeThrough)
+        {
+            GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+            GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+        }
         for(size_t i = 0; i < mTerrainLists.size(); ++i)
         {
-            bindTexture(mTerrainLists[i].texture ? &mTerrainLists[i].texture->object : NULL);
+            GXTexture* texture = mTerrainLists[i].texture;
+            if((texture && texture->withAlpha) != seeThrough)
+                continue;
+            bindTexture(texture ? &texture->object : NULL);
             GX_CallDispList(mTerrainLists[i].list.data, mTerrainLists[i].list.size);
         }
     }

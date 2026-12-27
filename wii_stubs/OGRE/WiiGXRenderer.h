@@ -90,7 +90,7 @@ namespace WiiGX
         void useFullViewport();
         // Fog of the 3D scene, by distance from the camera, until clearScene().
         void setFog(float start, float stop, u8 r, u8 g, u8 b);
-        // Call after the last car: draws the dust over the scene, then stops the fog, which the 2D
+        // Call after the last car: draws the see-through parts of the track and the dust, then stops the fog, which the 2D
         // display must not have.
         void endScene();
         // Forgets the track, cars and textures of the last race.
@@ -244,6 +244,7 @@ namespace WiiGX
         void buildTerrainLists();
         void freeTerrainLists();
         void renderTerrainLists();
+        void drawTerrainLists(bool seeThrough);
 
         void applyFog();
 
