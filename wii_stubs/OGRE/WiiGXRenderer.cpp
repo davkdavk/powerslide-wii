@@ -19,6 +19,11 @@
 #include <string.h>
 #include <math.h>
 
+// libogc's assembler version is linked wrongly in a program this size: it reads one of its constants from
+// some other place in memory, and the cars are stretched whenever that is not zero.
+#undef guMtxConcat
+#define guMtxConcat c_guMtxConcat
+
 #if defined(WII) || defined(__wii__)
 #define OSReport SYS_Report
 #ifndef WII_TERRAIN_DIAG_STAGE
