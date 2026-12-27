@@ -150,6 +150,8 @@ namespace WiiParticles
         }
 
         // Only the alpha of the picture matters; the colour comes from the surface.
+        // Some sprites spill over into the next one, which shows as straight edges in the dust, so the
+        // outermost texels of each are left empty.
         // GX_TF_I8 is stored in blocks 8 wide and 4 high.
         u8* out = sSheet;
         const u32 pitch = tex->getWidth() * 4u;
@@ -157,7 +159,11 @@ namespace WiiParticles
             for(u32 blockX = 0; blockX < kSheet; blockX += 8u)
                 for(u32 y = 0; y < 4u; ++y)
                     for(u32 x = 0; x < 8u; ++x)
-                        *out++ = texels[(blockY + y) * pitch + (blockX + x) * 4u + 3u];
+                    {
+                        const u32 inX = (blockX + x) & 31u, inY = (blockY + y) & 31u;
+                        const bool edge = inX == 0u || inX == 31u || inY == 0u || inY == 31u;
+                        *out++ = edge ? 0 : texels[(blockY + y) * pitch + (blockX + x) * 4u + 3u];
+                    }
         DCFlushRange(sSheet, sizeof(sSheet));
         GX_InitTexObj(&sSheetObject, sSheet, kSheet, kSheet, GX_TF_I8, GX_CLAMP, GX_CLAMP, GX_FALSE);
         sLoaded = true;
