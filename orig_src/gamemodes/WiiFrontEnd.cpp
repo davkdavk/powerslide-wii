@@ -532,10 +532,10 @@ namespace WiiFrontEnd
 
         void drawTrialTimes(const GameState& gs)
         {
-            rect(kLeft - 6, kTop - 6, 186, 52, 0x00000070);
-            text(Small, kLeft, kTop + 1, 14, "BEST LAP", kDim);
+            rect(kLeft - 6, kTop - 6, 186, 52, 0x000000C8);//dark enough for snow
+            text(Small, kLeft, kTop + 1, 14, "BEST LAP", kWhite);
             text(Big, kLeft + 174, kTop, 16, clock(gs.getPlayerCar().getLapUtils().getBestLapTime()), kOrange, Right);
-            text(Small, kLeft, kTop + 25, 14, "RECORD", kDim);
+            text(Small, kLeft, kTop + 25, 14, "RECORD", kWhite);
             text(Big, kLeft + 174, kTop + 24, 16, clock(recordTime(gs, gs.getTrackNameAsOriginal())), kWhite, Right);
         }
 
