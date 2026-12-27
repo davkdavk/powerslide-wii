@@ -3,6 +3,7 @@
  */
 
 #include "WiiGXRenderer.h"
+#include <strings.h>
 #include "Ogre.h"
 #include "../../orig_src/WiiDebugLog.h"
 #include <gccore.h>
@@ -1070,7 +1071,7 @@ namespace WiiGX
 
         const u32 vertexCount = static_cast<u32>(mTerrainDirectVertices.size() / 3u);
         const u32 indexCount = static_cast<u32>(mTerrainDirectIndices.size());
-        u32 untextured = 0, bytes = 0;
+        u32 untextured = 0, hidden = 0, bytes = 0;
         setStaticVertexFormat();
 
         for(size_t b = 0; b < mTerrainChunkBatches.size(); ++b)
@@ -1078,6 +1079,13 @@ namespace WiiGX
             const TerrainChunkBatch& batch = mTerrainChunkBatches[b];
             if(batch.indexCount < 3u || batch.indexStart + batch.indexCount > indexCount)
                 continue;
+            // The game marks collision-only surfaces with this texture; they are
+            // never drawn.
+            if(strncasecmp(batch.textureName.c_str(), "defaulttexture", 14) == 0)
+            {
+                ++hidden;
+                continue;
+            }
 
             TerrainList out;
             out.texture = batch.textureName.empty() ? NULL : getTexture(batch.textureName, batch.clampTexture);
@@ -1105,9 +1113,9 @@ namespace WiiGX
             bytes += out.list.size;
             mTerrainLists.push_back(out);
         }
-        WiiDebugLog("[GXLIST] track: %u lists, %u vertices, %u bytes, %u without a texture\n",
+        WiiDebugLog("[GXLIST] track: %u lists, %u vertices, %u bytes, %u without a texture, %u hidden\n",
             static_cast<unsigned int>(mTerrainLists.size()), static_cast<unsigned int>(indexCount),
-            static_cast<unsigned int>(bytes), static_cast<unsigned int>(untextured));
+            static_cast<unsigned int>(bytes), static_cast<unsigned int>(untextured), static_cast<unsigned int>(hidden));
     }
 
     void Renderer::renderTerrainLists()

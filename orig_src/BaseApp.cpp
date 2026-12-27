@@ -406,7 +406,7 @@ bool BaseApp::setup()
     mOverlaySystem = std::make_shared<CustomOverlaySystem>();
 
 #if defined(WII) || defined(__wii__)
-    mGameState.setDataDir("sd:/apps/powerslide");
+    mGameState.setDataDir("sd:/powerslide");//player.str lives here
 #endif
 
     //read config, parse main lua

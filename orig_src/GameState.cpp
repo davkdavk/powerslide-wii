@@ -125,6 +125,9 @@ void GameState::initOriginalData()
                 mIsKMPh = mPlayerSettings.getIntValue("", "speedo", static_cast<int>(mIsKMPh));
                 mTransmissionType = static_cast<TransmissionType>(mPlayerSettings.getIntValue("", "transmission", static_cast<int>(mTransmissionType)));
                 mInputType = static_cast<InputType>(mPlayerSettings.getIntValue("", "input", static_cast<int>(mInputType)));
+#if defined(WII) || defined(__wii__)
+                mInputType = itMouse;//analogue steering, whatever a PC settings file says
+#endif
                 mCameraPos = static_cast<CameraPositions>(mPlayerSettings.getIntValue("", "camera setting", static_cast<int>(mCameraPos)));
                 {
                     std::vector<std::string> keyMapperStr = mPlayerSettings.getArrayValue("", "key mappers");

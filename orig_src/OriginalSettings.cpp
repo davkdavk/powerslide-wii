@@ -672,7 +672,13 @@ std::string WritableSettings::parse(const std::string& dataDir)
 
             stream->read(&buf[0],size);
 
-            ret = STRLoader().decode(buf);
+            // The game's own files are encoded, which sets the top bit of every
+            // text character. A file without any is plain text typed by hand.
+            bool plain = true;
+            for(size_t q = 0; q < buf.size() && plain; ++q)
+                plain = (static_cast<unsigned char>(buf[q]) & 0x80u) == 0u;
+
+            ret = plain ? std::string(buf.begin(), buf.end()) : STRLoader().decode(buf);
         }
     }
 
