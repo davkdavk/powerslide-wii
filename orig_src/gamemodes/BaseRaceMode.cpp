@@ -1474,6 +1474,61 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
                 if(q < opponents)
                     car = &mModeContext.mGameState.getAICar(q);
+                const PhysicsVehicle* vehicle = car->getPhysicsVehicle();
+                // Shadows fade out at 100 units from the camera.
+                if(!vehicle || !car->getModelNode() || !mCamera ||
+                    car->getModelNode()->getPosition().squaredDistance(mCamera->getPosition()) > 110.0f * 110.0f)
+                    continue;
+                const Ogre::Vector3 bp = car->getModelNode()->getPosition();
+                const Ogre::Quaternion bq = car->getModelNode()->getOrientation();
+                Ogre::Vector3 ground = Ogre::Vector3::ZERO;
+                Ogre::Vector3 normal = Ogre::Vector3::UNIT_Y;
+                bool found = false;
+                if(vehicle->getFrontCollision() && vehicle->getBackCollision())
+                {
+                    // The wheels stand on the road, which is smoother than looking for it.
+                    Ogre::Vector3 foot[4];
+                    found = true;
+                    for(int w = 0; w < 4 && found; ++w)
+                    {
+                        const Ogre::SceneNode* wheel = car->getWheelNode(w);
+                        found = wheel != NULL;
+                        if(found)
+                            foot[w] = wheel->getPosition() - car->getUpAxis() * vehicle->getVehicleSetup().mWheelRadius[w];
+                    }
+                    ground = (foot[0] + foot[1] + foot[2] + foot[3]) * 0.25f;
+                    normal = (foot[0] - foot[3]).crossProduct(foot[1] - foot[2]);
+                }
+                else
+                {
+                    //original data is left hand
+                    const Ogre::Ray below(Ogre::Vector3(bp.x, bp.y + 2.0f, -bp.z), Ogre::Vector3(0.0f, -200.0f, 0.0f));
+                    short part = -1, triangle = -1;
+                    found = mStaticMeshProcesser.performPointCollisionDetection(below, ground, part, triangle);
+                    if(found)
+                    {
+                        Ogre::Vector3 a, b, c;
+                        mStaticMeshProcesser.getGeoverts(part, triangle, a, c, b);
+                        normal = (b - a).crossProduct(c - a);
+                        normal.z = -normal.z;
+                        ground.z = -ground.z;
+                    }
+                }
+                if(!found || normal.normalise() < 0.0001f)
+                    continue;
+                if(normal.y < 0.0f)
+                    normal = -normal;
+                const float body[3] = {bp.x, bp.y, bp.z};
+                const float turned[4] = {bq.w, bq.x, bq.y, bq.z};
+                const float at[3] = {ground.x, ground.y, ground.z};
+                const float up[3] = {normal.x, normal.y, normal.z};
+                gx.drawCarShadow(car->getCharacterName(), body, turned, at, up);
+            }
+            for(size_t q = 0; q <= opponents; ++q)
+            {
+                PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
+                if(q < opponents)
+                    car = &mModeContext.mGameState.getAICar(q);
                 if(const Ogre::SceneNode* body = car->getModelNode())
                 {
                     const Ogre::Vector3 bp = body->_getDerivedPosition();

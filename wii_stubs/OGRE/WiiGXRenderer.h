@@ -131,6 +131,11 @@ namespace WiiGX
         // Sets the light for the car drawn next. As on the PC, the player's car gets the six nearest lamps and
         // the others only the first sun; fade is false on the track where the PC does not weaken light by distance.
         void lightCar(const float position[3], bool isPlayer, bool fade);
+        // The corners of the car's shadow.de2, in the body's space.
+        void uploadCarShadow(const std::string& car, const float* xyz, u32 count);
+        // Call after the track and before the cars. The ground is the plane through a point with a normal, up.
+        void drawCarShadow(const std::string& car, const float position[3], const float orientation[4],
+            const float ground[3], const float normal[3]);
         // Part 0 is the body, 1..4 the wheels.
         void renderCarPart(const std::string& car, int part, const float position[3], const float orientation[4]);
         void setTerrainTextureName(const std::string& textureName);
@@ -264,7 +269,7 @@ namespace WiiGX
         u32 mMipBytes;
         std::vector<TerrainList> mTerrainLists;
         std::map<std::string, GXTexture*> mTextures;
-        struct CarModel { DisplayList parts[5]; };
+        struct CarModel { DisplayList parts[5]; std::vector<float> shadow; };
         std::map<std::string, CarModel> mCars;
     };
     

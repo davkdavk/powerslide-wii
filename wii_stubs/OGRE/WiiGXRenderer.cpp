@@ -1546,6 +1546,124 @@ namespace WiiGX
         }
     }
 
+    void Renderer::uploadCarShadow(const std::string& car, const float* xyz, u32 count)
+    {
+        mCars[car].shadow.assign(xyz, xyz + count * 3u);
+    }
+
+    // Which side of the line a-b the point c is on.
+    static float turn(const float* a, const float* b, const float* c)
+    {
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    }
+
+    void Renderer::drawCarShadow(const std::string& car, const float position[3], const float q[4],
+        const float ground[3], const float normal[3])
+    {
+        const u32 kMaxPoints = 64;
+        // As the PC shader: 0.3 dark at the camera, nothing left at 100 units.
+        const float kDark = 0.3f;
+        const float kReach = 100.0f;
+
+        std::map<std::string, CarModel>::const_iterator found = mCars.find(car);
+        if(!mGameCameraValid || found == mCars.end() || found->second.shadow.size() < 9u)
+            return;
+        for(int i = 0; i < 3; ++i)
+            if(!isFinite(position[i]) || !isFinite(ground[i]) || !isFinite(normal[i])) return;
+        const Light* sun = NULL;
+        for(size_t i = 0; i < mLights.size() && !sun; ++i)
+            if(mLights[i].rangeOut >= 20000.0f)
+                sun = &mLights[i];
+        if(!sun)
+            return;
+
+        guVector centre = {position[0], position[1], position[2]};
+        guVector seen;
+        guVecMultiply(mGameView, &centre, &seen);
+        const float fade = 1.0f + seen.z / kReach;//z is negative ahead of the camera
+        if(fade <= 0.0f || fade > 1.0f)
+            return;
+
+        const Ogre::Vector3 n(normal[0], normal[1], normal[2]);
+        const Ogre::Vector3 g(ground[0], ground[1], ground[2]);
+        const Ogre::Vector3 at(position[0], position[1], position[2]);
+        Ogre::Vector3 rays = at - Ogre::Vector3(sun->position[0], sun->position[1], sun->position[2]);
+        rays.normalise();
+        // A sun very low over this slope would stretch the shadow without end.
+        if(rays.dotProduct(n) > -0.35f)
+            rays -= n * (0.35f + rays.dotProduct(n));
+        const float down = rays.dotProduct(n);
+        Ogre::Vector3 across = n.crossProduct(fabsf(n.x) < 0.9f ? Ogre::Vector3::UNIT_X : Ogre::Vector3::UNIT_Z);
+        across.normalise();
+        const Ogre::Vector3 along = n.crossProduct(across);
+
+        // Each corner slides along the sun's rays to the ground. The outline round them all is drawn as one
+        // shape, so that no part of the ground is darkened twice.
+        const std::vector<float>& corners = found->second.shadow;
+        const Ogre::Quaternion rotation(q[0], q[1], q[2], q[3]);
+        float points[kMaxPoints][2];
+        u32 count = 0;
+        for(size_t i = 0; i + 2u < corners.size() && count < kMaxPoints; i += 3u)
+        {
+            Ogre::Vector3 p = at + rotation * Ogre::Vector3(corners[i], corners[i + 1u], corners[i + 2u]) - g;
+            const float t = -p.dotProduct(n) / down;
+            if(t > 0.0f)
+                p += rays * t;
+            const float x = p.dotProduct(across), y = p.dotProduct(along);
+            u32 slot = count++;
+            for(; slot > 0u && (points[slot - 1u][0] > x || (points[slot - 1u][0] == x && points[slot - 1u][1] > y)); --slot)
+            {
+                points[slot][0] = points[slot - 1u][0];
+                points[slot][1] = points[slot - 1u][1];
+            }
+            points[slot][0] = x;
+            points[slot][1] = y;
+        }
+
+        // Outline of the sorted points: along one side, then back along the other.
+        const float* outline[kMaxPoints * 2u];
+        u32 size = 0;
+        for(u32 i = 0; i < count; ++i)
+        {
+            while(size >= 2u && turn(outline[size - 2u], outline[size - 1u], points[i]) <= 0.0f)
+                --size;
+            outline[size++] = points[i];
+        }
+        const u32 side = size + 1u;
+        for(u32 i = count - 1u; i-- > 0u;)
+        {
+            while(size >= side && turn(outline[size - 2u], outline[size - 1u], points[i]) <= 0.0f)
+                --size;
+            outline[size++] = points[i];
+        }
+        --size;//the first point again
+        if(size < 3u)
+            return;
+
+        setStaticVertexFormat();
+        applyFog();
+        bindTexture(NULL);
+        GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+        GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+        loadPerspective(mGameFovy);
+        // A little nearer to the eye: the same place on the screen, but in front of the road.
+        Mtx nearer, view;
+        guMtxScale(nearer, 0.985f, 0.985f, 0.985f);
+        guMtxConcat(nearer, mGameView, view);
+        GX_LoadPosMtxImm(view, GX_PNMTX0);
+        GX_SetCurrentMtx(GX_PNMTX0);
+        const u8 alpha = static_cast<u8>(kDark * fade * 255.0f);
+        GX_Begin(GX_TRIANGLEFAN, GX_VTXFMT1, static_cast<u16>(size));
+        for(u32 i = 0; i < size; ++i)
+        {
+            const Ogre::Vector3 p = g + across * outline[i][0] + along * outline[i][1];
+            GX_Position3f32(p.x, p.y, p.z);
+            GX_Color4u8(0, 0, 0, alpha);
+            GX_TexCoord2f32(0.0f, 0.0f);
+        }
+        GX_End();
+    }
+
     void Renderer::renderCarPart(const std::string& car, int part, const float position[3], const float q[4])
     {
         if(part < 0 || part >= 5 || !mGameCameraValid)
