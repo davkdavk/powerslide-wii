@@ -20,6 +20,20 @@
 #include "WiiInput.h"
 #include "WiiSound.h"
 #include "WiiUI.h"
+#if defined(X360)
+#include "../../x360/xenos_video.h"
+#define PICK "A: PICK"
+#define GO_BACK "B: BACK"
+#define TO_QUIT "PRESS A TO QUIT"
+#define WHERE_1 "Copy these three into the Powerslide folder, beside default.xex:"
+#define WHERE_2 "The game files are not complete."
+#else
+#define PICK "A OR 2: PICK"
+#define GO_BACK "B OR 1: BACK"
+#define TO_QUIT "PRESS A, 2 OR HOME TO QUIT"
+#define WHERE_1 "Copy these three into a folder named powerslide on the SD card:"
+#define WHERE_2 "The game files on the SD card are not complete."
+#endif
 
 namespace WiiFrontEnd
 {
@@ -230,6 +244,9 @@ namespace WiiFrontEnd
                 return;
             fprintf(f, "%s\n%s\n%d %d %d %d %d\n", kTracks[c.track].name, drivers[c.driver].c_str(), c.level, c.opponents, c.laps, c.gears, c.units);
             fprintf(f, "%d %s\n", c.champLevel, drivers[c.champDriver].c_str());
+#if defined(X360)
+            fprintf(f, "antialiasing %d\n", XenosVideo::antialiasing());
+#endif
             fclose(f);
         }
 
@@ -262,6 +279,10 @@ namespace WiiFrontEnd
                         if(lower(drivers[i]) == lower(driver))
                             c.champDriver = static_cast<int>(i);
                 }
+#if defined(X360)
+                if(fscanf(f, " antialiasing %d", &v[0]) == 1)
+                    XenosVideo::setAntialiasing(v[0]);
+#endif
             }
             fclose(f);
         }
@@ -831,7 +852,7 @@ namespace WiiFrontEnd
                     rect(150, y, 340, 43, i == row ? kButton : kDark);
                     text(Big, 320, y + 11, 21, names[i], i == row ? kWhite : kDim, Center);
                 }
-                hint("UP/DOWN: CHOOSE    A OR 2: PICK");
+                hint("UP/DOWN: CHOOSE    " PICK);
                 // The best laps are among the options in the original.
                 iconBar(symbols[row], row == MainRecords ? IconOptions : row == MainQuit ? IconExit : IconMode,
                     (1u << IconTrack) | (1u << IconDriver) | (1u << IconRace));
@@ -858,7 +879,7 @@ namespace WiiFrontEnd
             text(Big, 48, 128, 22, title, kOrange);
             for(size_t i = 0; i < lines.size(); ++i)
                 text(Small, 48, 178 + i * 26.0f, 15, lines[i], kWhite);
-            text(Small, 48, 420, 13, "PRESS A, 2 OR HOME TO QUIT", kDim);
+            text(Small, 48, 420, 13, TO_QUIT, kDim);
             endScreen();
         }
     }
@@ -870,7 +891,7 @@ namespace WiiFrontEnd
         if(!missing.empty())
         {
             lines.push_back("This needs the files of the PC game Powerslide.");
-            lines.push_back("Copy these three into a folder named powerslide on the SD card:");
+            lines.push_back(WHERE_1);
             lines.push_back("");
             lines.push_back("    data.pf");
             lines.push_back("    store.pf");
@@ -883,7 +904,7 @@ namespace WiiFrontEnd
         size_t size = 0;
         if(!WiiFiles::find(file, size))
         {
-            lines.push_back("The game files on the SD card are not complete.");
+            lines.push_back(WHERE_2);
             lines.push_back("Copy them again. Looked for:");
             lines.push_back(file);
             stopScreen("TRACK FILES NOT FOUND", lines);
@@ -917,7 +938,7 @@ namespace WiiFrontEnd
 
     namespace
     {
-        enum Row { RowContinue, RowTrack, RowLevel, RowDriver, RowOpponents, RowLaps, RowGears, RowUnits, RowStart, RowExit };
+        enum Row { RowContinue, RowTrack, RowLevel, RowDriver, RowOpponents, RowLaps, RowGears, RowUnits, RowSmooth, RowStart, RowExit };
 
         // The race setup. The three modes share it, each with its own rows. False to go back.
         bool setup(GameState& gs, GameMode mode, const std::vector<std::string>& drivers)
@@ -941,11 +962,14 @@ namespace WiiFrontEnd
                 rows.push_back(RowLaps);
             rows.push_back(RowGears);
             rows.push_back(RowUnits);
+#if defined(X360)
+            rows.push_back(RowSmooth);
+#endif
             const int startRow = static_cast<int>(rows.size());
             rows.push_back(RowStart);
             rows.push_back(RowExit);
             const int last = startRow + 1;
-            const char* const labels[] = {"", "TRACK", "LEVEL", "DRIVER", "OPPONENTS", "LAPS", "GEARS", "SPEED IN", "", "EXIT"};
+            const char* const labels[] = {"", "TRACK", "LEVEL", "DRIVER", "OPPONENTS", "LAPS", "GEARS", "SPEED IN", "ANTIALIASING", "", "EXIT"};
             const char* const name = champion ? "CHAMPIONSHIP" : trial ? "TIME TRIAL" : "SINGLE RACE";
             const char* const start = champion ? sRunning.on ? "START A NEW ONE" : "START" : trial ? "START TRIAL" : "START RACE";
 
@@ -992,6 +1016,9 @@ namespace WiiFrontEnd
                     case RowLaps: c.laps = cycle(c.laps, by, 1, 10); break;
                     case RowGears: c.gears = !c.gears; break;
                     case RowUnits: c.units = !c.units; break;
+#if defined(X360)
+                    case RowSmooth: XenosVideo::setAntialiasing(cycle(XenosVideo::antialiasing(), by, 0, 2)); break;
+#endif
                     default: break;
                     }
                     WiiSound::play(WiiSound::MenuMove);
@@ -1076,7 +1103,7 @@ namespace WiiFrontEnd
 
                 for(int i = 0; i <= last; ++i)
                 {
-                    const float y = 80 + i * 32.0f + (i >= startRow ? 5.0f : 0.0f);
+                    const float y = 80 + i * (last > 8 ? 29.0f : 32.0f) + (i >= startRow ? 5.0f : 0.0f);
                     const bool lit = i == row, button = rows[i] >= RowStart || rows[i] == RowContinue;
                     if(lit)
                         rect(318, y - 8, 290, 31, button ? kButton : kRowBack);
@@ -1100,6 +1127,9 @@ namespace WiiFrontEnd
                     case RowLaps: value = number(c.laps); break;
                     case RowGears: value = c.gears ? "AUTOMATIC" : "MANUAL"; break;
                     case RowUnits: value = c.units ? "KM/H" : "MPH"; break;
+#if defined(X360)
+                    case RowSmooth: value = XenosVideo::antialiasing() == 0 ? "OFF" : XenosVideo::antialiasing() == 1 ? "2X" : "4X"; break;
+#endif
                     default: break;
                     }
                     if(!used)
@@ -1119,9 +1149,9 @@ namespace WiiFrontEnd
                     text(Small, 326, 336, 14, std::string(levelLocked ? "THIS LEVEL" : "THIS DRIVER") + " IS LOCKED.", kRed);
                     text(Small, 326, 353, 14, std::string("WIN THE ") + kLevels[needs - 1] + " LEVEL FIRST.", kRed);
                 }
-                hint("UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    A OR 2: PICK    B OR 1: BACK");
+                hint("UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    " PICK "    " GO_BACK);
                 iconBar(champion ? "champ" : trial ? "time" : "single",
-                    here == RowTrack ? IconTrack : here == RowDriver ? IconDriver : here == RowGears || here == RowUnits ? IconOptions :
+                    here == RowTrack ? IconTrack : here == RowDriver ? IconDriver : here == RowGears || here == RowUnits || here == RowSmooth ? IconOptions :
                     here == RowStart || here == RowContinue ? IconRace : here == RowExit ? IconExit : IconMode,
                     champion ? 1u << IconTrack : 0u);
                 endScreen();

@@ -15,6 +15,9 @@
 #include <ogc/console.h>
 #include <ogc/pad.h>
 #include <wiiuse/wpad.h>
+#if defined(X360)
+#include "../../x360/xenos_video.h"
+#endif
 #include <malloc.h>
 #include <string.h>
 #include <math.h>
@@ -316,6 +319,10 @@ namespace WiiGX
         }
     };
 
+#if defined(X360)
+    static float sCameraAt[3] = {0.0f, 0.0f, 0.0f};
+    u32 Renderer::retraces() { return XenosVideo::retraces(); }
+#else
     static GXRModeObj* sScreenMode = NULL;
     static void* sFrameBuffer = NULL;
     // Three pictures: one on the TV, one waiting for the next retrace, one being filled. The TV never
@@ -349,6 +356,8 @@ namespace WiiGX
             mode = VIDEO_HaveComponentCable() && CONF_GetProgressiveScan() > 0 ? &TVEurgb60Hz480Prog : &TVEurgb60Hz480IntDf;
         return mode;
     }
+
+#endif
 
     Renderer& Renderer::getInstance()
     {
@@ -440,6 +449,9 @@ namespace WiiGX
         shutdown();
     }
     
+#if defined(X360)
+    void Renderer::init() { XenosVideo::open(); }
+#else
     void Renderer::init()
     {
         VIDEO_Init();
@@ -496,6 +508,8 @@ namespace WiiGX
         mFPS = 60.0f;
     }
     
+#endif
+
     void Renderer::shutdown()
     {
         if(mTrackVertices)
@@ -513,6 +527,43 @@ namespace WiiGX
         printf("WiiGX: Shutting down...\n");
     }
     
+#if defined(X360)
+    void Renderer::beginFrame() { useSceneViewport(); }
+
+    void Renderer::endFrame()
+    {
+        if(!mFramePresentEnabled)
+            return;
+        static u64 sStart = 0, sSum = 0, sMost = 0;
+        static u32 sFrames = 0, sLate = 0, sLastRetrace = 0;
+        static float sWorstAt[3] = {0.0f, 0.0f, 0.0f};
+        if(sStart)
+        {
+            const u64 took = gettime() - sStart - XenosVideo::waited();
+            sSum += took;
+            if(took > sMost)
+            {
+                sMost = took;
+                memcpy(sWorstAt, sCameraAt, sizeof(sWorstAt));
+            }
+        }
+        XenosVideo::show(mClearColor[0], mClearColor[1], mClearColor[2]);
+        XenosVideo::waited();
+        const u32 now = retraces();
+        if(now - sLastRetrace > 1)
+            ++sLate;
+        sLastRetrace = now;
+        sStart = gettime();
+        if(++sFrames == 600)
+        {
+            WiiDebugLog("[TIME] per frame, us of 16667: CPU %u, longest %u at %.0f,%.0f,%.0f; %u of 600 late\n",
+                static_cast<unsigned int>(sSum / sFrames), static_cast<unsigned int>(sMost), sWorstAt[0], sWorstAt[1], sWorstAt[2],
+                static_cast<unsigned int>(sLate));
+            sFrames = sLate = 0;
+            sSum = sMost = 0;
+        }
+    }
+#else
     void Renderer::setupGX(GXRModeObj* rmode)
     {
         GXColor bg = {0, 0, 0, 255};
@@ -627,6 +678,8 @@ namespace WiiGX
         }
     }
 
+#endif
+
     void Renderer::setFramePresentEnabled(bool enable)
     {
         mFramePresentEnabled = enable;
@@ -640,6 +693,19 @@ namespace WiiGX
         mClearColor[3] = a;
     }
 
+#if defined(X360)
+    void Renderer::useSceneViewport()
+    {
+        const float w = XenosVideo::width(), h = XenosVideo::height();
+        GX_SetViewport(0, -mSceneShift * h, w, h, 0, 1.0f);
+    }
+    void Renderer::useFullViewport() { GX_SetViewport(0, 0, XenosVideo::width(), XenosVideo::height(), 0, 1.0f); }
+    void Renderer::stopWithMessage(const std::string& message)
+    {
+        WiiDebugLog("[STOP] %s\n", message.c_str());
+        XenosVideo::stop(message.c_str());
+    }
+#else
     void Renderer::useSceneViewport()
     {
         if(sScreenMode)
@@ -676,6 +742,8 @@ namespace WiiGX
         }
     }
 
+#endif
+
     void Renderer::presentProbeColor(u8 r, u8 g, u8 b, u8 a)
     {
 #if defined(WII_NATIVE_ASSET_PIPELINE)
@@ -684,8 +752,7 @@ namespace WiiGX
         (void)b;
         (void)a;
         return;
-#endif
-
+#else
         if (!sScreenMode)
         {
             return;
@@ -694,6 +761,7 @@ namespace WiiGX
         setClearColor(r, g, b, a);
         beginFrame();
         endFrame();
+#endif
     }
     
     void Renderer::clearBuffers()
@@ -1105,10 +1173,14 @@ namespace WiiGX
         GX_DrawDone();
         for(std::map<std::string, CarModel>::iterator car = mCars.begin(); car != mCars.end(); ++car)
             for(int part = 0; part < 5; ++part)
-                free(car->second.parts[part].data);
+                GX_FreeDispList(car->second.parts[part].data);
         mCars.clear();
         for(std::map<std::string, GXTexture*>::iterator t = mTextures.begin(); t != mTextures.end(); ++t)
+        {
+            if(t->second)
+                GX_FreeTexObj(&t->second->object);
             delete t->second;
+        }
         mTextures.clear();
         mTextureBytes = 0;
         mMipBytes = 0;
@@ -1366,7 +1438,7 @@ namespace WiiGX
         if(!mTerrainLists.empty())
             GX_DrawDone();
         for(size_t i = 0; i < mTerrainLists.size(); ++i)
-            free(mTerrainLists[i].list.data);
+            GX_FreeDispList(mTerrainLists[i].list.data);
         mTerrainLists.clear();
         mTerrainListsBuilt = false;
     }
@@ -1498,7 +1570,7 @@ namespace WiiGX
         if(list.data)
         {
             GX_DrawDone();
-            free(list.data);
+            GX_FreeDispList(list.data);
         }
         // Triangles that move are kept out of the list and drawn from their corners each frame.
         const std::vector<ArmPoint>& armPoints = mCars[car].armPoints;

@@ -1,0 +1,814 @@
+// The Wii's graphics calls (include/gccore.h), drawn by the Xbox 360's Xenos through xsdk.
+//
+// Vertices all take one form. What is drawn once goes into memory of its frame; what the game puts in a display list
+// gets memory of its own. A frame is recorded, and the GPU runs the recording once for each band of the picture that
+// fits in the memory it draws in: 1920x1080 with depth is two bands, four with 2 samples a pixel.
+#include "xenos_video.h"
+
+#include <algorithm>
+#include <stddef.h>
+#include <string.h>
+#include <time.h>
+#include <vector>
+
+#include <xsdk/gpu.h>
+#include <xsdk/log.h>
+#include <xsdk/present.h>
+#include <xsdk/shader.h>
+#include <xsdk/splash.h>
+#include <xsdk/texture.h>
+#include <xsdk/thread.h>
+
+#include "shaders.h"
+
+namespace
+{
+    const int kFrames = 3;
+    const u32 kFrameBytes = 4u * 1024 * 1024;
+    const u32 kCommandWords = 512u * 1024;
+    // A vertex stream holds at most 65535 words. A multiple of both 3 and 4.
+    const u32 kMaxVertices = 9360;
+
+    struct Vertex
+    {
+        f32 x, y, z;
+        u32 colour;
+        u32 normal;
+        f32 u, v;
+    };
+
+    struct Texture
+    {
+        XsdkTexture texture;
+        XsdkSampler sampler;
+        XsdkSamplerState state;
+    };
+
+    // What a display list's memory holds.
+    struct List
+    {
+        u32 magic;
+        u32 count;
+        volatile u32* vertices;
+    };
+    const u32 kListMagic = 0x474C5354;
+
+    struct Frame { volatile u32* memory; u32 used, fence; } sFrames[kFrames];
+    Frame* sFrame = sFrames;
+    XsdkCommandBuffer sCommands[kFrames];
+    u32 sNumber = 1;// of the frame being drawn
+    u32 sWidth = 1280, sHeight = 720, sScreen = 0;
+    u32 sSamples = 1;
+    int sAntialiasing = 1;
+    u64 sWaited = 0;
+    bool sOpen = false, sDrawing = false;
+    float sClear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+
+    // Freed a few frames later, as frames already queued may still read it.
+    struct Dead { bool isTexture; XsdkTexture texture; volatile u32* memory; u32 frame; };
+    std::vector<Dead> sDead;
+
+    enum Shader { Plain, Picture, Twice, Mask, ShaderCount };
+    XsdkShader sGame, sCar, sPixel[ShaderCount];
+    const XsdkBuiltShader* const kPixel[ShaderCount] = {&plain_frag, &picture_frag, &twice_frag, &mask_frag};
+
+    // The state that the game has set, and what has changed since the last draw.
+    struct
+    {
+        bool depthTest, depthWrite, blend;
+        u32 compare;
+        Mtx44 projection;
+        bool perspective;
+        Mtx model;
+        f32 view[4];
+        bool fog;
+        f32 fogStart, fogStop;
+        GXColor fogColour;
+        u8 colourFrom;// GX_CC_*
+        bool usesTexture, twice;
+        bool lit;
+        u8 lights;
+        GXColor ambient;
+        GXLightObj lamps[8];
+        const Texture* texture;
+    } sState;
+    bool sStateChanged = true, sMatrixChanged = true, sViewportChanged = true, sTextureChanged = true;
+    int sShaderNow = -1;
+
+    std::vector<Vertex> sVertices;
+    Vertex sNext;
+    u8 sPrimitive = 0;
+    void* sList = NULL;
+    std::vector<Vertex> sListVertices;
+
+    void bury()
+    {
+        size_t kept = 0;
+        for(size_t i = 0; i < sDead.size(); ++i)
+            if(sNumber - sDead[i].frame > kFrames)
+            {
+                if(sDead[i].isTexture)
+                    xsdk_texture_free(&sDead[i].texture);
+                else
+                    xsdk_gpu_free(sDead[i].memory);
+            }
+            else
+                sDead[kept++] = sDead[i];
+        sDead.resize(kept);
+    }
+
+    void startFrame()
+    {
+        if(!sOpen || sDrawing)
+            return;
+        const u64 before = gettime();
+        NTSTATUS status = xsdk_present_begin(&sScreen, 5000);
+        if(!NT_SUCCESS(status))
+        {
+            xsdk_log_write("video: no picture came free, 0x%08X", static_cast<unsigned int>(status));
+            exit(1);
+        }
+        ++sNumber;
+        sFrame = &sFrames[sNumber % kFrames];
+        if(sFrame->fence)
+            xsdk_gpu_wait(sFrame->fence, 5000);
+        sWaited += gettime() - before;
+        sFrame->used = 0;
+        xsdk_gpu_invalidate(xsdk_gpu_address(sFrame->memory), kFrameBytes);
+        bury();
+        sSamples = 1u << sAntialiasing;
+        XsdkTiling tiling = {};
+        tiling.width = sWidth;
+        tiling.height = sHeight;
+        tiling.samples = sSamples;
+        tiling.targets[0].format = XSDK_TARGET_8_8_8_8;
+        tiling.count = 1;
+        tiling.depth = true;
+        status = xsdk_gpu_begin_tiles(&tiling, &sCommands[sNumber % kFrames]);
+        if(!NT_SUCCESS(status))
+        {
+            xsdk_log_write("video: the frame could not be started, 0x%08X", static_cast<unsigned int>(status));
+            exit(1);
+        }
+        sStateChanged = sMatrixChanged = sViewportChanged = sTextureChanged = true;
+        sShaderNow = -1;
+        sDrawing = true;
+    }
+
+    void endFrame()
+    {
+        if(!sDrawing)
+            return;
+        XsdkTexture screen;
+        XsdkTileResolve copy = {};
+        copy.texture = &screen;
+        memcpy(copy.clear_rgba, sClear, sizeof(sClear));
+        xsdk_texture_init(&screen, XSDK_FORMAT_B8G8R8A8, sWidth, sHeight, 1, true);// as the display reads it
+        xsdk_texture_attach(&screen, xsdk_present_pixels(sScreen));
+        const NTSTATUS status = xsdk_gpu_end_tiles(&copy, 1);
+        if(!NT_SUCCESS(status))
+            xsdk_log_write("video: a frame was dropped, 0x%08X", static_cast<unsigned int>(status));
+        sFrame->fence = xsdk_gpu_fence();
+        xsdk_present_end();
+        sDrawing = false;
+    }
+
+    // The GPU must not be left with half a frame when the program ends: xsdk can't give it back to the dashboard then.
+    void closeVideo()
+    {
+        endFrame();
+        sOpen = false;
+    }
+
+    bool loadShaders()
+    {
+        // What a shader does not read is ignored: the track has colours, the cars have normals.
+        XsdkVertexElement layout[4] = {};
+        layout[0].usage = XSDK_USAGE_POSITION; layout[0].format = XSDK_VERTEX_FLOAT3; layout[0].offset_bytes = offsetof(Vertex, x);
+        layout[1].usage = XSDK_USAGE_COLOR; layout[1].format = XSDK_VERTEX_UBYTE4N; layout[1].offset_bytes = offsetof(Vertex, colour);
+        layout[2].usage = XSDK_USAGE_TEXCOORD; layout[2].format = XSDK_VERTEX_FLOAT2; layout[2].offset_bytes = offsetof(Vertex, u);
+        layout[3].usage = XSDK_USAGE_TEXCOORD; layout[3].usage_index = 1; layout[3].format = XSDK_VERTEX_BYTE4N; layout[3].offset_bytes = offsetof(Vertex, normal);
+        const uint32_t stride = sizeof(Vertex);
+        XsdkShader* const vertex[2] = {&sGame, &sCar};
+        const XsdkBuiltShader* const built[2] = {&game_vert, &car_vert};
+        for(int i = 0; i < 2; ++i)
+        {
+            NTSTATUS status = xsdk_shader_load(vertex[i], built[i]->container, built[i]->container_bytes);
+            if(NT_SUCCESS(status))
+                status = xsdk_shader_set_vertex_layout(vertex[i], layout, 4, &stride);
+            if(!NT_SUCCESS(status))
+            {
+                xsdk_log_write("video: vertex shader %d, 0x%08X", i, static_cast<unsigned int>(status));
+                return false;
+            }
+        }
+        for(int i = 0; i < ShaderCount; ++i)
+            if(!NT_SUCCESS(xsdk_shader_load(&sPixel[i], kPixel[i]->container, kPixel[i]->container_bytes)))
+                return false;
+        return true;
+    }
+
+    void sendState()
+    {
+        XsdkDepthStencil depth = {};
+        depth.depth_test = sState.depthTest;
+        depth.depth_write = sState.depthTest && sState.depthWrite;
+        depth.depth_compare = sState.compare;// GX and Xenos number them alike
+        XsdkDepthStencilState d;
+        xsdk_gpu_depth_stencil_state(&d, &depth);
+        xsdk_gpu_set_depth_stencil(&d);
+        XsdkBlend blend = {};
+        blend.color_source = sState.blend ? XSDK_BLEND_SRC_ALPHA : XSDK_BLEND_ONE;
+        blend.color_dest = sState.blend ? XSDK_BLEND_ONE_MINUS_SRC_ALPHA : XSDK_BLEND_ZERO;
+        blend.alpha_source = XSDK_BLEND_ONE;
+        blend.write_mask = XSDK_WRITE_ALL;
+        XsdkBlendState b;
+        xsdk_gpu_blend_state(&b, &blend);
+        xsdk_gpu_set_blend(&b);
+        XsdkRaster raster = {};
+        XsdkRasterState r;
+        xsdk_gpu_raster_state(&r, &raster);
+        xsdk_gpu_set_raster(&r);
+        sStateChanged = false;
+    }
+
+    void sendViewport()
+    {
+        xsdk_gpu_set_viewport(sState.view[0], sState.view[1], sState.view[2], sState.view[3], 0.0f, 1.0f);
+        sViewportChanged = false;
+    }
+
+    // Everything that the vertex shaders take. The car's has more after what both have.
+    void sendConstants()
+    {
+        f32 c[25][4];
+        memset(c, 0, sizeof(c));
+        Mtx44 all;
+        for(int row = 0; row < 4; ++row)
+            for(int col = 0; col < 4; ++col)
+            {
+                all[row][col] = col == 3 ? sState.projection[row][3] : 0.0f;
+                for(int k = 0; k < 3; ++k)
+                    all[row][col] += sState.projection[row][k] * sState.model[k][col];
+            }
+        for(int col = 0; col < 4; ++col)
+        {
+            // GX's depth runs from -w to 0, Xenos's from 0 to w.
+            all[2][col] += all[3][col];
+            // 2D is placed by pixels' corners, and a pixel's centre is at its number here.
+            if(!sState.perspective)
+            {
+                all[0][col] -= all[3][col] / sWidth;
+                all[1][col] += all[3][col] / sHeight;
+            }
+            for(int row = 0; row < 4; ++row)
+                c[col][row] = all[row][col];
+        }
+        if(sState.fog && sState.perspective && sState.fogStop > sState.fogStart)
+        {
+            c[4][0] = 1.0f / (sState.fogStop - sState.fogStart);
+            c[4][1] = -sState.fogStart * c[4][0];
+        }
+        c[5][0] = sState.fogColour.r / 255.0f;
+        c[5][1] = sState.fogColour.g / 255.0f;
+        c[5][2] = sState.fogColour.b / 255.0f;
+        int count = 6;
+        if(sState.lit)
+        {
+            memcpy(c[6], sState.model, sizeof(Mtx));
+            c[9][0] = sState.ambient.r / 255.0f;
+            c[9][1] = sState.ambient.g / 255.0f;
+            c[9][2] = sState.ambient.b / 255.0f;
+            int lamp = 0;
+            for(int i = 0; i < 8 && lamp < 6; ++i)
+            {
+                if(!(sState.lights & (1 << i)))
+                    continue;
+                const GXLightObj& light = sState.lamps[i];
+                memcpy(c[10 + lamp], light.position, sizeof(light.position));
+                c[16 + lamp][0] = light.colour.r / 255.0f;
+                c[16 + lamp][1] = light.colour.g / 255.0f;
+                c[16 + lamp][2] = light.colour.b / 255.0f;
+                ++lamp;
+            }
+            for(; lamp < 6; ++lamp)
+                c[10 + lamp][1] = 1.0e6f;// dark, but somewhere, so that its direction can be worked out
+            count = 22;
+        }
+        xsdk_gpu_set_vertex_constants(sState.lit ? CAR_VERT_PUSH : GAME_VERT_PUSH, &c[0][0], count);
+        sMatrixChanged = false;
+    }
+
+    bool prepare()
+    {
+        startFrame();
+        if(!sDrawing)
+            return false;
+        if(sStateChanged)
+            sendState();
+        if(sViewportChanged)
+            sendViewport();
+        const Texture* texture = sState.usesTexture ? sState.texture : NULL;
+        const Shader pixel = !texture ? Plain : sState.colourFrom == GX_CC_ZERO ? Mask : sState.twice ? Twice : Picture;
+        const int shader = pixel * 2 + (sState.lit ? 1 : 0);
+        if(shader != sShaderNow)
+        {
+            const XsdkBuiltShader& vertex = sState.lit ? car_vert : game_vert;
+            xsdk_gpu_set_shaders(sState.lit ? &sCar : &sGame, &sPixel[pixel]);
+            xsdk_built_shader_set_literals(&vertex);
+            xsdk_built_shader_set_literals(kPixel[pixel]);
+            sShaderNow = shader;
+            sMatrixChanged = true;
+        }
+        if(sMatrixChanged)
+            sendConstants();
+        if(texture && sTextureChanged)
+        {
+            xsdk_gpu_set_texture(PICTURE_FRAG_SAMPLER_0_0, &texture->texture, &texture->state);
+            sTextureChanged = false;
+        }
+        return true;
+    }
+
+    void drawVertices(u32 address, u32 count)
+    {
+        for(u32 first = 0; first < count; first += kMaxVertices)
+        {
+            const u32 n = std::min(count - first, kMaxVertices);
+            xsdk_gpu_set_vertices(0, address + first * sizeof(Vertex), n * sizeof(Vertex));
+            xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_LIST, n);
+        }
+    }
+
+    // Quads, fans and strips become triangles.
+    void addTriangles(std::vector<Vertex>& out)
+    {
+        const std::vector<Vertex>& in = sVertices;
+        switch(sPrimitive)
+        {
+        case GX_TRIANGLES:
+            out.insert(out.end(), in.begin(), in.end() - in.size() % 3);
+            break;
+        case GX_QUADS:
+            for(size_t i = 0; i + 3 < in.size(); i += 4)
+            {
+                const Vertex six[6] = {in[i], in[i + 1], in[i + 2], in[i], in[i + 2], in[i + 3]};
+                out.insert(out.end(), six, six + 6);
+            }
+            break;
+        case GX_TRIANGLEFAN:
+            for(size_t i = 1; i + 1 < in.size(); ++i)
+            {
+                const Vertex three[3] = {in[0], in[i], in[i + 1]};
+                out.insert(out.end(), three, three + 3);
+            }
+            break;
+        case GX_TRIANGLESTRIP:
+            for(size_t i = 0; i + 2 < in.size(); ++i)
+                out.insert(out.end(), in.begin() + i, in.begin() + i + 3);
+            break;
+        }
+    }
+}
+
+namespace XenosVideo
+{
+    int width() { return static_cast<int>(sWidth); }
+    int height() { return static_cast<int>(sHeight); }
+    int antialiasing() { return sAntialiasing; }
+    void setAntialiasing(int level) { sAntialiasing = level < 0 ? 0 : level > 2 ? 2 : level; }
+
+    bool open()
+    {
+        if(sOpen)
+            return true;
+        NTSTATUS status = xsdk_splash_show(1500);// xsdk's logo, as its makers ask
+        if(!NT_SUCCESS(status))
+            xsdk_log_write("video: no logo, 0x%08X", static_cast<unsigned int>(status));
+        status = xsdk_gpu_open();
+        if(NT_SUCCESS(status))
+        {
+            // The same program under a name with 1080 in it draws the larger picture.
+            const char* const name = xsdk_log_path();
+            status = xsdk_present_open(name && strstr(name, "1080") ? XSDK_DISPLAY_1080P : XSDK_DISPLAY_720P, 3, 1, &sWidth, &sHeight);
+        }
+        if(!NT_SUCCESS(status))
+        {
+            xsdk_log_write("video: could not open the display, 0x%08X", static_cast<unsigned int>(status));
+            return false;
+        }
+        for(int i = 0; i < kFrames; ++i)
+        {
+            sFrames[i].memory = xsdk_gpu_alloc(kFrameBytes);
+            if(!sFrames[i].memory || !NT_SUCCESS(xsdk_gpu_command_buffer_create(&sCommands[i], kCommandWords)))
+            {
+                xsdk_log_write("video: no memory for frame %d", i);
+                return false;
+            }
+        }
+        if(!loadShaders())
+        {
+            xsdk_log_write("video: the shaders did not load");
+            return false;
+        }
+        guMtxIdentity(sState.model);
+        sState.compare = GX_LEQUAL;
+        sState.depthTest = sState.depthWrite = true;
+        sState.view[2] = static_cast<f32>(sWidth);
+        sState.view[3] = static_cast<f32>(sHeight);
+        xsdk_log_write("video: %ux%u", static_cast<unsigned int>(sWidth), static_cast<unsigned int>(sHeight));
+        sOpen = true;
+        atexit(closeVideo);
+        return true;
+    }
+
+    void show(u8 r, u8 g, u8 b)
+    {
+        sClear[0] = r / 255.0f;
+        sClear[1] = g / 255.0f;
+        sClear[2] = b / 255.0f;
+        startFrame();
+        endFrame();
+    }
+
+    u64 waited()
+    {
+        const u64 all = sWaited;
+        sWaited = 0;
+        return all;
+    }
+
+    u32 retraces()
+    {
+        XsdkPresentStats stats;
+        xsdk_present_stats(&stats);
+        return stats.vblanks;
+    }
+}
+
+extern "C" {
+
+/////////////////////////////////////////////////////////////////////////////
+// Drawing
+
+void GX_Begin(u8 primitive, u8, u16 count)
+{
+    sPrimitive = primitive;
+    sVertices.clear();
+    sVertices.reserve(count);
+    sNext = Vertex();
+}
+
+void GX_Position3f32(f32 x, f32 y, f32 z)
+{
+    // A position starts a vertex; what belongs to it comes after.
+    sNext.x = x; sNext.y = y; sNext.z = z;
+    sVertices.push_back(sNext);
+}
+void GX_Color1u32(u32 rgba) { if(!sVertices.empty()) sVertices.back().colour = rgba; }
+void GX_Normal3s8(s8 x, s8 y, s8 z)
+{
+    if(!sVertices.empty())
+        sVertices.back().normal = static_cast<u8>(x) | static_cast<u32>(static_cast<u8>(y)) << 8 | static_cast<u32>(static_cast<u8>(z)) << 16;
+}
+void GX_TexCoord2f32(f32 u, f32 v) { if(!sVertices.empty()) { sVertices.back().u = u; sVertices.back().v = v; } }
+
+void GX_End(void)
+{
+    if(sList)
+    {
+        addTriangles(sListVertices);
+        return;
+    }
+    static std::vector<Vertex> out;
+    out.clear();
+    addTriangles(out);
+    if(out.empty() || !prepare())
+        return;
+    const u32 at = (sFrame->used + 127u) & ~127u, bytes = static_cast<u32>(out.size() * sizeof(Vertex));
+    if(at + bytes > kFrameBytes)
+        return;
+    memcpy(const_cast<u32*>(sFrame->memory) + at / 4u, &out[0], bytes);
+    sFrame->used = at + bytes;
+    drawVertices(xsdk_gpu_address(sFrame->memory) + at, static_cast<u32>(out.size()));
+}
+
+void GX_BeginDispList(void* list, u32)
+{
+    sList = list;
+    sListVertices.clear();
+}
+
+u32 GX_EndDispList(void)
+{
+    List* const list = static_cast<List*>(sList);
+    sList = NULL;
+    const u32 bytes = static_cast<u32>(sListVertices.size() * sizeof(Vertex));
+    volatile u32* const memory = bytes ? xsdk_gpu_alloc(bytes) : NULL;
+    if(!memory)
+        return 0;
+    memcpy(const_cast<u32*>(memory), &sListVertices[0], bytes);
+    list->magic = kListMagic;
+    list->count = static_cast<u32>(sListVertices.size());
+    list->vertices = memory;
+    xsdk_gpu_invalidate(xsdk_gpu_address(memory), bytes);
+    std::vector<Vertex>().swap(sListVertices);
+    return bytes;
+}
+
+void GX_CallDispList(const void* data, u32)
+{
+    const List* const list = static_cast<const List*>(data);
+    if(list && list->magic == kListMagic && prepare())
+        drawVertices(xsdk_gpu_address(list->vertices), list->count);
+}
+
+void GX_FreeDispList(void* data)
+{
+    List* const list = static_cast<List*>(data);
+    if(list && list->magic == kListMagic)
+    {
+        Dead dead = {};
+        dead.memory = list->vertices;
+        dead.frame = sNumber;
+        sDead.push_back(dead);
+        list->magic = 0;
+    }
+    free(data);
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// State
+
+void GX_ClearVtxDesc(void)
+{
+    // Every kind of drawing starts with this, and only the cars set their own light after it.
+    if(sState.lit)
+        sMatrixChanged = true;
+    sState.lit = false;
+}
+
+void GX_LoadProjectionMtx(const Mtx44 m, u8 type)
+{
+    memcpy(sState.projection, m, sizeof(Mtx44));
+    sState.perspective = type == GX_PERSPECTIVE;
+    sMatrixChanged = true;
+}
+
+void GX_LoadPosMtxImm(const Mtx m, u32)
+{
+    memcpy(sState.model, m, sizeof(Mtx));
+    sMatrixChanged = true;
+}
+
+void GX_SetViewport(f32 x, f32 y, f32 w, f32 h, f32, f32)
+{
+    const f32 view[4] = {x, y, w, h};
+    memcpy(sState.view, view, sizeof(view));
+    sViewportChanged = true;
+}
+
+void GX_SetZMode(u8 on, u8 compare, u8 write)
+{
+    sState.depthTest = on != 0;
+    sState.depthWrite = write != 0;
+    sState.compare = compare;
+    sStateChanged = true;
+}
+
+void GX_SetBlendMode(u8 type, u8, u8, u8)
+{
+    sState.blend = type == GX_BM_BLEND;// always by the source's alpha in this game
+    sStateChanged = true;
+}
+
+void GX_SetFog(u8 type, f32 start, f32 stop, f32, f32, GXColor colour)
+{
+    sState.fog = type != GX_FOG_NONE;
+    sState.fogStart = start;
+    sState.fogStop = stop;
+    sState.fogColour = colour;
+    sMatrixChanged = true;
+}
+
+void GX_SetTevOp(u8, u8 mode)
+{
+    sState.usesTexture = mode != GX_PASSCLR;
+    sState.colourFrom = GX_CC_TEXC;
+    sState.twice = false;
+}
+
+void GX_SetTevColorIn(u8, u8, u8 b, u8, u8)
+{
+    sState.usesTexture = true;
+    sState.colourFrom = b;// the texture, or nothing: then only the vertices' colour counts
+}
+
+void GX_SetTevColorOp(u8, u8, u8, u8 scale, u8, u8) { sState.twice = scale == GX_CS_SCALE_2; }
+
+void GX_SetChanCtrl(s32 channel, u8 on, u8, u8, u8 lights, u8, u8)
+{
+    if(channel == GX_ALPHA0)
+        return;
+    sState.lit = on != 0;
+    sState.lights = lights;
+    sMatrixChanged = true;
+}
+
+void GX_SetChanAmbColor(s32, GXColor colour) { sState.ambient = colour; sMatrixChanged = true; }
+
+void GX_InitLightPos(GXLightObj* light, f32 x, f32 y, f32 z) { light->position[0] = x; light->position[1] = y; light->position[2] = z; }
+void GX_InitLightColor(GXLightObj* light, GXColor colour) { light->colour = colour; }
+void GX_LoadLightObj(const GXLightObj* light, u8 id)
+{
+    for(int i = 0; i < 8; ++i)
+        if(id == (1 << i))
+            sState.lamps[i] = *light;
+    sMatrixChanged = true;
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Textures
+
+void GX_InitTexObj(GXTexObj* object, const void* texels, u16 w, u16 h, u8 format, u8 wrapS, u8 wrapT, u8 mipmaps)
+{
+    GX_FreeTexObj(object);
+    u32 levels = 1;
+    if(mipmaps)
+        for(u32 side = std::max(w, h); side > 1u; side >>= 1)
+            ++levels;
+    Texture* const made = new Texture();
+    const u32 kind = format == GX_TF_I8 ? XSDK_FORMAT_R8 : format == GX_TF_RGBA8 ? XSDK_FORMAT_A8R8G8B8 : XSDK_FORMAT_R5G6B5;
+    const u32 bytes = format == GX_TF_I8 ? 1u : format == GX_TF_RGBA8 ? 4u : 2u;
+    if(!NT_SUCCESS(xsdk_texture_create(&made->texture, kind, w, h, levels, true)))
+    {
+        xsdk_log_write("video: no texture of %ux%u", w, h);
+        delete made;
+        return;
+    }
+    const u8* from = static_cast<const u8*>(texels);
+    std::vector<u8> rows;
+    u32 lw = w, lh = h;
+    const u32 blockW = format == GX_TF_I8 ? 8u : 4u;
+    for(u32 level = 0; level < levels; ++level)
+    {
+        // Whole words a row, which upload faster.
+        const u32 pitch = (lw * bytes + 3u) & ~3u;
+        rows.assign(static_cast<size_t>(pitch) * lh, 0);
+        for(u32 by = 0; by < lh; by += 4u)
+            for(u32 bx = 0; bx < lw; bx += blockW)
+            {
+                for(u32 y = 0; y < 4u; ++y)
+                    for(u32 x = 0; x < blockW; ++x)
+                    {
+                        if(by + y >= lh || bx + x >= lw)
+                            continue;
+                        u8* const out = &rows[(by + y) * pitch + (bx + x) * bytes];
+                        const u32 i = y * blockW + x;
+                        if(bytes == 1u)
+                            out[0] = from[i];
+                        else if(bytes == 2u)
+                        {
+                            out[0] = from[i * 2u];
+                            out[1] = from[i * 2u + 1u];
+                        }
+                        else
+                        {
+                            out[0] = from[i * 2u];
+                            out[1] = from[i * 2u + 1u];
+                            out[2] = from[32u + i * 2u];
+                            out[3] = from[33u + i * 2u];
+                        }
+                    }
+                from += bytes == 4u ? 64u : 32u;
+            }
+        xsdk_texture_upload(&made->texture, level, &rows[0], pitch);
+        lw = lw > 1u ? lw / 2u : 1u;
+        lh = lh > 1u ? lh / 2u : 1u;
+    }
+    xsdk_gpu_invalidate(made->texture.address, made->texture.size_bytes);
+    XsdkSampler& sampler = made->sampler;
+    sampler.mag_filter = sampler.min_filter = XSDK_FILTER_LINEAR;
+    sampler.mip_filter = levels > 1u ? XSDK_FILTER_LINEAR : XSDK_FILTER_POINT;
+    sampler.address_u = wrapS == GX_REPEAT ? XSDK_ADDRESS_WRAP : XSDK_ADDRESS_CLAMP;
+    sampler.address_v = wrapT == GX_REPEAT ? XSDK_ADDRESS_WRAP : XSDK_ADDRESS_CLAMP;
+    // The road is seen at a flat angle. The Wii could not afford this.
+    sampler.max_anisotropy = levels > 1u ? 8 : 0;
+    xsdk_texture_sampler_state(&made->state, &sampler);
+    object->xenos = made;
+}
+
+void GX_InitTexObjLOD(GXTexObj* object, u8 smaller, u8 larger, f32, f32, f32, u8, u8, u8)
+{
+    Texture* const texture = static_cast<Texture*>(object->xenos);
+    if(!texture)
+        return;
+    texture->sampler.min_filter = smaller == GX_NEAR ? XSDK_FILTER_POINT : XSDK_FILTER_LINEAR;
+    texture->sampler.mag_filter = larger == GX_NEAR ? XSDK_FILTER_POINT : XSDK_FILTER_LINEAR;
+    xsdk_texture_sampler_state(&texture->state, &texture->sampler);
+}
+
+void GX_LoadTexObj(const GXTexObj* object, u8)
+{
+    const Texture* const texture = object ? static_cast<const Texture*>(object->xenos) : NULL;
+    if(texture != sState.texture)
+        sTextureChanged = true;
+    sState.texture = texture;
+}
+
+void GX_FreeTexObj(GXTexObj* object)
+{
+    Texture* const texture = static_cast<Texture*>(object->xenos);
+    if(!texture)
+        return;
+    Dead dead = {};
+    dead.isTexture = true;
+    dead.texture = texture->texture;
+    dead.frame = sNumber;
+    sDead.push_back(dead);
+    if(sState.texture == texture)
+        sState.texture = NULL;
+    delete texture;
+    object->xenos = NULL;
+}
+
+void VIDEO_WaitVSync(void)
+{
+    const u32 now = sOpen ? XenosVideo::retraces() : 0;
+    for(int ms = 0; ms < 20 && (!sOpen || XenosVideo::retraces() == now); ++ms)
+        xsdk_thread_sleep(1);
+}
+
+u64 gettime(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return static_cast<u64>(t.tv_sec) * 1000000u + t.tv_nsec / 1000;
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Matrices, as libogc's
+
+void guMtxIdentity(Mtx m) { guMtxScale(m, 1.0f, 1.0f, 1.0f); }
+
+void guMtxScale(Mtx m, f32 x, f32 y, f32 z)
+{
+    memset(m, 0, sizeof(Mtx));
+    m[0][0] = x; m[1][1] = y; m[2][2] = z;
+}
+
+void guMtxConcat(const Mtx a, const Mtx b, Mtx out)
+{
+    Mtx r;
+    for(int row = 0; row < 3; ++row)
+        for(int col = 0; col < 4; ++col)
+            r[row][col] = a[row][0] * b[0][col] + a[row][1] * b[1][col] + a[row][2] * b[2][col] + (col == 3 ? a[row][3] : 0.0f);
+    memcpy(out, r, sizeof(r));
+}
+
+void guMtxTransApply(const Mtx in, Mtx out, f32 x, f32 y, f32 z)
+{
+    if(in != out)
+        memcpy(out, in, sizeof(Mtx));
+    out[0][3] += x; out[1][3] += y; out[2][3] += z;
+}
+
+void guVecMultiply(const Mtx m, const guVector* in, guVector* out)
+{
+    const guVector v = *in;
+    out->x = m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z + m[0][3];
+    out->y = m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z + m[1][3];
+    out->z = m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z + m[2][3];
+}
+
+// Only for test pictures that this version never shows.
+void guLookAt(Mtx m, const guVector* camera, const guVector*, const guVector*)
+{
+    guMtxIdentity(m);
+    m[0][3] = -camera->x; m[1][3] = -camera->y; m[2][3] = -camera->z;
+}
+
+void guPerspective(Mtx44 m, f32 fovy, f32 aspect, f32 n, f32 f)
+{
+    const f32 cot = 1.0f / tanf(fovy * 0.5f * 3.14159265f / 180.0f);
+    memset(m, 0, sizeof(Mtx44));
+    m[0][0] = cot / aspect;
+    m[1][1] = cot;
+    m[2][2] = -n / (f - n);
+    m[2][3] = -(f * n) / (f - n);
+    m[3][2] = -1.0f;
+}
+
+void guOrtho(Mtx44 m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 f)
+{
+    memset(m, 0, sizeof(Mtx44));
+    m[0][0] = 2.0f / (r - l);
+    m[0][3] = -(r + l) / (r - l);
+    m[1][1] = 2.0f / (t - b);
+    m[1][3] = -(t + b) / (t - b);
+    m[2][2] = -1.0f / (f - n);
+    m[2][3] = -f / (f - n);
+    m[3][3] = 1.0f;
+}
+
+}

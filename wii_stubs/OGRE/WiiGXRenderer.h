@@ -11,6 +11,12 @@
 #include <vector>
 #include <string.h>
 
+#if !defined(X360)
+// The Xbox 360 keeps lists and textures in memory of the GPU's own (x360/gx_xenos.cpp).
+static inline void GX_FreeDispList(void* list) { free(list); }
+static inline void GX_FreeTexObj(GXTexObj* object) { (void)object; }
+#endif
+
 namespace Ogre
 {
     class Entity;
@@ -172,7 +178,9 @@ namespace WiiGX
         Renderer();
         ~Renderer();
         
+#if !defined(X360)
         void setupGX(GXRModeObj* rmode);
+#endif
         void uploadVertices(const Vertex* vertices, u32 count);
         
         u8 mClearColor[4];

@@ -1163,7 +1163,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
 
     Ogre::LogManager::getSingleton().logMessage(Ogre::LML_TRIVIAL, "[BaseRaceMode::frameStarted]: Enter");
 
-#if defined(WII) || defined(__wii__)
+#if (defined(WII) || defined(__wii__)) && !defined(X360)
     static unsigned int sWiiMemLogFrame = 0;
     ++sWiiMemLogFrame;
     if((sWiiMemLogFrame % 120u) == 0u)
@@ -1303,6 +1303,10 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         }
         const WiiInput::Controls& controls = WiiInput::getControls();
         const bool finished = mModeContext.mGameState.getRaceFinished();
+        if(controls.gearUp)
+            playerPhysics->gearUp();
+        if(controls.gearDown)
+            playerPhysics->gearDown();
         float steer = controls.steer;
         bool autoThrottle = true;
         if(sAutoDrive)

@@ -119,6 +119,8 @@ namespace WiiInput
         bool accelerate, brake;
         // True for one frame. Directions repeat while held.
         bool up, down, left, right, accept, back, pause;
+        // Manual gears; only the Xbox 360 pad has buttons for them.
+        bool gearUp, gearDown;
     };
     const Controls& getControls();
 }

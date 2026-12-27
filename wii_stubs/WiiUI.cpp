@@ -296,6 +296,7 @@ namespace WiiUI
         for(std::map<std::string, Image*>::iterator i = sImages.begin(); i != sImages.end(); ++i)
             if(i->second)
             {
+                GX_FreeTexObj(&i->second->object);
                 free(i->second->texels);
                 delete i->second;
             }

@@ -1,0 +1,36 @@
+# Powerslide Remake for the Xbox 360
+
+For consoles that run unsigned programs (RGH or JTAG). The game is the same code as the Wii version, in `orig_src` and `wii_stubs`. This folder holds what is different: the Wii's graphics, sound and pad calls, done with [xsdk](https://github.com/xenosworks/xsdk). No Microsoft SDK is used.
+
+No game files are included. It needs `data.pf`, `store.pf` and `gameshell.pf` from the PC game Powerslide, in the same folder as `default.xex`.
+
+## Building
+
+Build xsdk's compiler, apply `patches/xsdk-display.patch` to xsdk and build it. Then:
+
+    make -C x360 XSDK=~/xsdk XSDK_TOOLCHAIN=~/xsdk-gcc
+
+The program is `x360_build/default.xex`. It draws 1280x720. The same file under a name with `1080` in it, such as `powerslide-1080.xex`, draws 1920x1080 if the console is set to that.
+
+## Files
+
+- `gx_xenos.cpp`: the part of the Wii's GX that the game uses, drawn by the Xbox 360's GPU. `include/gccore.h` declares it.
+- `sound_x360.cpp`: the part of libasnd that the game uses, mixed on a core of its own.
+- `pad_x360.cpp`: the controls.
+- `system_x360.cpp`: start up, log and messages. Files named `sd:/powerslide/...` are looked for beside the program.
+
+## Controls
+
+| | |
+|---|---|
+| Left stick, D-pad | Steer |
+| Right trigger, A | Accelerate |
+| Left trigger, X | Brake, reverse |
+| RB / LB | Gear up / down, with manual gears |
+| Start | Pause |
+
+In menus A picks and B goes back.
+
+## Testing
+
+`menu_test.txt` beside the program presses buttons, one letter each half second: `u d l r a b p`, and `.` for nothing. An empty `autodrive.txt` makes the car drive itself. The log is `default.log`, or the program's own name with `.log`. In Xenia, set `allow_game_relative_writes = true`, or nothing can be saved.
