@@ -104,11 +104,6 @@ PhysicsVehicle::~PhysicsVehicle()
 
 void PhysicsVehicle::timeStep(const GameState& gameState)
 {
-#if defined(WII) || defined(__wii__)
-    static int sVehLog = 0;
-    const bool vehVerbose = (sVehLog < 2);
-    if(vehVerbose) WiiDebugLog("[VEH] timeStep enter\n");
-#endif
     {
         WiiProfile::Scope profile(WiiProfile::Wheels);
         mPhysicsWheels.initStep();
@@ -134,11 +129,6 @@ void PhysicsVehicle::timeStep(const GameState& gameState)
     if(mVehicleVelocityMod < 0.0001f) mVehicleVelocityMod = 0.0001f;
 
     mVehicleSetup.mCarGlobalPos += impulse * velScale * mVehicleSetup.mChassisInvMass;
-#if defined(WII) || defined(__wii__)
-    if(vehVerbose) WiiDebugLog("[VEH] step impulse=%.2f,%.2f,%.2f velScale=%.3f invMass=%.4f mass=%.2f pos=%.1f,%.1f,%.1f\n",
-        impulse.x, impulse.y, impulse.z, velScale, mVehicleSetup.mChassisInvMass, mVehicleSetup.mChassisMass,
-        mVehicleSetup.mCarGlobalPos.x, mVehicleSetup.mCarGlobalPos.y, mVehicleSetup.mCarGlobalPos.z);
-#endif
     Ogre::Real airDensTransCoeff = (mSlipStreamFactor - 1.0f) * mVehicleSetup.mAirDensityTranslation * linearImpulseMod + 1.0f;
     mImpulseLinear *= airDensTransCoeff;
 
@@ -178,13 +168,7 @@ void PhysicsVehicle::timeStep(const GameState& gameState)
 
     
     mCoreBaseGlobal = mVehicleSetup.mCarGlobalPos + mVehicleSetup.mCarRot * mVehicleSetup.mCoreBase;
-#if defined(WII) || defined(__wii__)
-    if(vehVerbose) WiiDebugLog("[VEH] pre-collision\n");
-#endif
     mMeshProcesser->performCollisionDetection(mVehicleSetup.mCarGlobalPos, mCoreBaseGlobalPrev, mMaxCollisionDistance);
-#if defined(WII) || defined(__wii__)
-    if(vehVerbose) WiiDebugLog("[VEH] post-collision\n");
-#endif
 
     Ogre::Vector3 gravityVelocity(Ogre::Vector3::ZERO);
     gravityVelocity.y = -mVehicleSetup.mGravityVelocity;
@@ -249,10 +233,6 @@ void PhysicsVehicle::timeStep(const GameState& gameState)
 
     reposition();
     rerotation();
-#if defined(WII) || defined(__wii__)
-    if(vehVerbose) WiiDebugLog("[VEH] timeStep exit\n");
-    ++sVehLog;
-#endif
 }
 
 Ogre::Real PhysicsVehicle::adjustSteering()

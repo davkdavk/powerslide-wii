@@ -14,7 +14,7 @@ void TerrainLoader::load(GameState& gameState)
     mIsLoaded = false;
 
 #if defined(WII) || defined(__wii__)
-    WiiDebugLog("[TERR] load start\n");
+    WiiTraceLog("[TERR] load start\n");
 #endif
 
     Ogre::DataStreamPtr fileToLoad = gameState.getPFLoaderData().getFile("data/tracks/" + gameState.getSTRPowerslide().getBaseDir(gameState.getTrackName()) + "/graphst", "terrain.txt");
@@ -99,7 +99,7 @@ void TerrainLoader::load(GameState& gameState)
         mIsLoaded = true;
 
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[TERR] load end ok\n");
+        WiiTraceLog("[TERR] load end ok\n");
 #endif
     }
     else

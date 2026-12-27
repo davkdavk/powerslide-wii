@@ -9,9 +9,7 @@
 #include "../listeners/PhysicsListener.h"
 #include "../WiiProfile.h"
 
-#if defined(WII) || defined(__wii__)
 #include "../WiiDebugLog.h"
-#endif
 #if defined(WII_PHYSICS_TEST)
 #include <ogc/system.h>
 #include "../tools/Randomizer.h"
@@ -27,7 +25,9 @@ Physics::Physics(StaticMeshProcesser * meshProesser)
 {}
 
 Physics::~Physics()
-{}
+{
+    WiiDebugLogHold(false);
+}
 
 #if defined(WII_PHYSICS_TEST)
 // Two builds can be compared when nothing in a race depends on the clock. With a
@@ -115,11 +115,8 @@ void Physics::timeStep(GameState& gameState)
 
 void Physics::internalTimeStep(GameState& gameState)
 {
-#if defined(WII) || defined(__wii__)
-    static int sStepLog = 0;
-    const bool stepVerbose = (sStepLog < 4);
-    if(stepVerbose) WiiDebugLog("[PHYS] internalTimeStep enter\n");
-#endif
+    // A pause is a good time to write the log to the card.
+    WiiDebugLogHold(!gameState.isGamePaused());
     WiiProfile::count(WiiProfile::Steps);
     {
         WiiProfile::Scope profile(WiiProfile::Listeners);
@@ -129,10 +126,6 @@ void Physics::internalTimeStep(GameState& gameState)
         }
     }
 
-#if defined(WII) || defined(__wii__)
-    if(stepVerbose) WiiDebugLog("[PHYS] before-stage done listeners=%u\n", (unsigned)mListeners.size());
-#endif
-
     if(!gameState.isGamePaused())
     {
         //process physics
@@ -141,10 +134,6 @@ void Physics::internalTimeStep(GameState& gameState)
             (*i).second->timeStep(gameState);
             (*i).first->processCamera(gameState);
         }
-
-#if defined(WII) || defined(__wii__)
-        if(stepVerbose) WiiDebugLog("[PHYS] vehicles done count=%u\n", (unsigned)mVehicles.size());
-#endif
 
         //process collisions
         for (vehicles::iterator i = mVehicles.begin(), j = mVehicles.end(); i != j; ++i)
@@ -190,11 +179,6 @@ void Physics::internalTimeStep(GameState& gameState)
     {
         mListeners[index]->timeStepAfter(this);
     }
-
-#if defined(WII) || defined(__wii__)
-    if(stepVerbose) WiiDebugLog("[PHYS] internalTimeStep exit\n");
-    ++sStepLog;
-#endif
 
 }
 

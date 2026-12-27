@@ -59,7 +59,7 @@ LLTLoader::LLTLoader() : mNameGenNodes("Scene/Node/LLT/Name")
 void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool isDebugLLT) const
 {
 #if defined(WII) || defined(__wii__)
-    WiiDebugLog("[LLT] load() start\n");
+    WiiTraceLog("[LLT] load() start\n");
 #endif
 
     if(!isDebugLLT)
@@ -68,30 +68,10 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
     const std::string baseDir = gameState.getSTRPowerslide().getBaseDir(gameState.getTrackName());
 
 #if defined(WII) || defined(__wii__)
-    WiiDebugLog("[LLT] track=%s baseDir=%s\n", gameState.getTrackName().c_str(), baseDir.c_str());
-    WiiDebugLog("[LLT] PF inited data=%d store=%d\n",
+    WiiTraceLog("[LLT] track=%s baseDir=%s\n", gameState.getTrackName().c_str(), baseDir.c_str());
+    WiiTraceLog("[LLT] PF inited data=%d store=%d\n",
         gameState.getPFLoaderData().isInited() ? 1 : 0,
         gameState.getPFLoaderStore().isInited() ? 1 : 0);
-
-    {
-        struct stat st;
-        const char* probes[] = {
-            "./data.pf",
-            "./store.pf",
-            "./wii_build/data.pf",
-            "./wii_build/store.pf",
-            "./wii_build/powerslide/data.pf",
-            "./wii_build/powerslide/store.pf",
-            "sd:/data.pf",
-            "sd:/powerslide/data.pf",
-            "sd:/powerslide/store.pf"
-        };
-        for(size_t p = 0; p < sizeof(probes) / sizeof(probes[0]); ++p)
-        {
-            const int ok = ::stat(probes[p], &st);
-            WiiDebugLog("[LLT] stat %s => %d\n", probes[p], ok == 0 ? 1 : 0);
-        }
-    }
 
     if(baseDir.empty())
     {
@@ -104,11 +84,11 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
             std::string buf;
             buf.resize(sz);
             const size_t rd = strData->read(&buf[0], sz);
-            WiiDebugLog("[LLT] powerslide.str bytes=%u read=%u\n", static_cast<unsigned int>(sz), static_cast<unsigned int>(rd));
+            WiiTraceLog("[LLT] powerslide.str bytes=%u read=%u\n", static_cast<unsigned int>(sz), static_cast<unsigned int>(rd));
 
             const std::string section = "[" + gameState.getTrackName() + " parameters]";
             const size_t secPos = buf.find(section);
-            WiiDebugLog("[LLT] section '%s' found=%d\n", section.c_str(), secPos == std::string::npos ? 0 : 1);
+            WiiTraceLog("[LLT] section '%s' found=%d\n", section.c_str(), secPos == std::string::npos ? 0 : 1);
 
             if(secPos != std::string::npos)
             {
@@ -118,7 +98,7 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
 
                 const char* key = "base directory =";
                 const size_t keyPos = chunk.find(key);
-                WiiDebugLog("[LLT] key '%s' found=%d\n", key, keyPos == std::string::npos ? 0 : 1);
+                WiiTraceLog("[LLT] key '%s' found=%d\n", key, keyPos == std::string::npos ? 0 : 1);
                 if(keyPos != std::string::npos)
                 {
                     size_t valStart = keyPos + std::strlen(key);
@@ -128,7 +108,7 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
                     while(valEnd < chunk.size() && chunk[valEnd] != '\r' && chunk[valEnd] != '\n')
                         ++valEnd;
                     const std::string rawVal = chunk.substr(valStart, valEnd - valStart);
-                    WiiDebugLog("[LLT] raw base directory value='%s'\n", rawVal.c_str());
+                    WiiTraceLog("[LLT] raw base directory value='%s'\n", rawVal.c_str());
                 }
             }
 
@@ -162,14 +142,14 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
             for(size_t f = 0; f < candidateFiles.size() && (!fileToLoad.get() || !fileToLoad->isReadable()); ++f)
             {
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[LLT] try dir='%s' file='%s'\n", candidateDirs[d].c_str(), candidateFiles[f].c_str());
+                WiiTraceLog("[LLT] try dir='%s' file='%s'\n", candidateDirs[d].c_str(), candidateFiles[f].c_str());
 #endif
                 Ogre::DataStreamPtr candidate = gameState.getPFLoaderData().getFile(candidateDirs[d], candidateFiles[f]);
                 if(candidate.get() && candidate->isReadable())
                 {
                     fileToLoad = candidate;
 #if defined(WII) || defined(__wii__)
-                    WiiDebugLog("[LLT] open ok dir='%s' file='%s' size=%u\n", candidateDirs[d].c_str(), candidateFiles[f].c_str(), static_cast<unsigned int>(fileToLoad->size()));
+                    WiiTraceLog("[LLT] open ok dir='%s' file='%s' size=%u\n", candidateDirs[d].c_str(), candidateFiles[f].c_str(), static_cast<unsigned int>(fileToLoad->size()));
 #endif
                 }
             }
@@ -179,7 +159,7 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
     if(fileToLoad.get())
     {
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[LLT] file ptr ok, readable=%d size=%u\n",
+        WiiTraceLog("[LLT] file ptr ok, readable=%d size=%u\n",
             fileToLoad->isReadable() ? 1 : 0,
             static_cast<unsigned int>(fileToLoad->size()));
 #endif
@@ -187,18 +167,18 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
     else
     {
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[LLT] file ptr null\n");
+        WiiTraceLog("[LLT] file ptr null\n");
 #endif
     }
 
 #if defined(WII) || defined(__wii__)
     if(sceneMgr)
     {
-        WiiDebugLog("[LLT] sceneMgr ok\n");
+        WiiTraceLog("[LLT] sceneMgr ok\n");
     }
     else
     {
-        WiiDebugLog("[LLT] sceneMgr null\n");
+        WiiTraceLog("[LLT] sceneMgr null\n");
     }
 #endif
 
@@ -215,14 +195,14 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
         const size_t readFlag = fileToLoad->read(&flag, 4);
 #endif
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[LLT] read flag bytes=%u flag=%u\n", static_cast<unsigned int>(readFlag), static_cast<unsigned int>(flag));
+        WiiTraceLog("[LLT] read flag bytes=%u flag=%u\n", static_cast<unsigned int>(readFlag), static_cast<unsigned int>(flag));
 #endif
         if(flag <= 1)
         {
             char LLTINFO[8];
             const size_t readHeader = fileToLoad->read(LLTINFO, 8);
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[LLT] read LLTINFO bytes=%u raw='%.8s'\n", static_cast<unsigned int>(readHeader), LLTINFO);
+            WiiTraceLog("[LLT] read LLTINFO bytes=%u raw='%.8s'\n", static_cast<unsigned int>(readHeader), LLTINFO);
 #endif
             if(std::string(LLTINFO) == "LLTINFO")
             {
@@ -235,7 +215,7 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
 #endif
 
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[LLT] someCount bytes=%u value=%u\n", static_cast<unsigned int>(readSomeCount), static_cast<unsigned int>(someCount));
+                WiiTraceLog("[LLT] someCount bytes=%u value=%u\n", static_cast<unsigned int>(readSomeCount), static_cast<unsigned int>(someCount));
 #endif
 
                 Ogre::uint32 something = 0;
@@ -248,7 +228,7 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
                     const size_t readSomething = fileToLoad->read(&something, 4);
 #endif
 #if defined(WII) || defined(__wii__)
-                    WiiDebugLog("[LLT] something bytes=%u value=%u\n", static_cast<unsigned int>(readSomething), static_cast<unsigned int>(something));
+                    WiiTraceLog("[LLT] something bytes=%u value=%u\n", static_cast<unsigned int>(readSomething), static_cast<unsigned int>(something));
 #endif
                 }
 
@@ -265,20 +245,20 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
 #endif
 
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[LLT] someCount3 bytes=%u value=%u\n", static_cast<unsigned int>(readSomeCount3), static_cast<unsigned int>(someCount3));
-                WiiDebugLog("[LLT] someCount2 bytes=%u value=%u\n", static_cast<unsigned int>(readSomeCount2), static_cast<unsigned int>(someCount2));
+                WiiTraceLog("[LLT] someCount3 bytes=%u value=%u\n", static_cast<unsigned int>(readSomeCount3), static_cast<unsigned int>(someCount3));
+                WiiTraceLog("[LLT] someCount2 bytes=%u value=%u\n", static_cast<unsigned int>(readSomeCount2), static_cast<unsigned int>(someCount2));
 #endif
 
                 if(someCount2 == 0)
                 {
 #if defined(WII) || defined(__wii__)
-                    WiiDebugLog("[LLT] gate: someCount2 is zero, no vertices to read\n");
+                    WiiTraceLog("[LLT] gate: someCount2 is zero, no vertices to read\n");
 #endif
                 }
                 else
                 {
 #if defined(WII) || defined(__wii__)
-                    WiiDebugLog("[LLT] entering vertex loop count=%u\n", static_cast<unsigned int>(someCount2));
+                    WiiTraceLog("[LLT] entering vertex loop count=%u\n", static_cast<unsigned int>(someCount2));
 #endif
                 }
 
@@ -334,11 +314,11 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
 #if defined(WII) || defined(__wii__)
                     if(q == 0)
                     {
-                        WiiDebugLog("[LLT] first vertex %.3f %.3f %.3f idx=%u\n", tp.vert.x, tp.vert.y, tp.vert.z, static_cast<unsigned int>(tp.index));
+                        WiiTraceLog("[LLT] first vertex %.3f %.3f %.3f idx=%u\n", tp.vert.x, tp.vert.y, tp.vert.z, static_cast<unsigned int>(tp.index));
                     }
                     else if(q == 1)
                     {
-                        WiiDebugLog("[LLT] second vertex %.3f %.3f %.3f idx=%u\n", tp.vert.x, tp.vert.y, tp.vert.z, static_cast<unsigned int>(tp.index));
+                        WiiTraceLog("[LLT] second vertex %.3f %.3f %.3f idx=%u\n", tp.vert.x, tp.vert.y, tp.vert.z, static_cast<unsigned int>(tp.index));
                     }
 #endif
 
@@ -484,7 +464,7 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
             std::vector<bool> isCheckpoints(track.size());
 
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[LLT] parsed track points=%u\n", static_cast<unsigned int>(track.size()));
+            WiiTraceLog("[LLT] parsed track points=%u\n", static_cast<unsigned int>(track.size()));
 #endif
 
             size_t nextIndex = 0;
@@ -499,7 +479,7 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
             }
 
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[LLT] vectors built positions=%u checkpoints=%u\n",
+            WiiTraceLog("[LLT] vectors built positions=%u checkpoints=%u\n",
                 static_cast<unsigned int>(positions.size()),
                 static_cast<unsigned int>(isCheckpoints.size()));
 #endif
@@ -516,16 +496,16 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
             if(isDebugLLT)
             {
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[LLT] debug ManualObjects disabled on Wii\n");
+                WiiTraceLog("[LLT] debug ManualObjects disabled on Wii\n");
 #else
 #if defined(WII) || defined(__wii__)
-                WiiDebugLog("[LLT] debug draw path enabled\n");
+                WiiTraceLog("[LLT] debug draw path enabled\n");
 #endif
                 if(!positions.empty())
                 {
 #if defined(WII) || defined(__wii__)
-                    WiiDebugLog("[LLT] creating debug line object\n");
-                    WiiDebugLog("[LLT] debug line points=%u\n", static_cast<unsigned int>(positions.size()));
+                    WiiTraceLog("[LLT] creating debug line object\n");
+                    WiiTraceLog("[LLT] debug line points=%u\n", static_cast<unsigned int>(positions.size()));
 #endif
                     gameState.setLLTObject(sceneMgr->createManualObject("llt")); 
                     Ogre::SceneNode* lltNode = sceneMgr->getRootSceneNode()->createChildSceneNode("node_llt"); 
@@ -550,12 +530,12 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
 
 #if defined(WII) || defined(__wii__)
                     gameState.getLLTObject()->setVisible(true);
-                    WiiDebugLog("[LLT] forcing LLT debug object visible on Wii\n");
+                    WiiTraceLog("[LLT] forcing LLT debug object visible on Wii\n");
 #endif
                     
                     lltNode->attachObject(gameState.getLLTObject());
 #if defined(WII) || defined(__wii__)
-                    WiiDebugLog("[LLT] debug line object attached\n");
+                    WiiTraceLog("[LLT] debug line object attached\n");
 #endif
                 }
 
@@ -563,7 +543,7 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
                 if(!isCheckpoints.empty())
                 {
 #if defined(WII) || defined(__wii__)
-                    WiiDebugLog("[LLT] creating checkpoint debug markers\n");
+                    WiiTraceLog("[LLT] creating checkpoint debug markers\n");
 #endif
                     for(size_t q = 0; q < isCheckpoints.size(); ++q)
                     {
@@ -614,7 +594,7 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
                 if(!dirs.empty())
                 {
 #if defined(WII) || defined(__wii__)
-                    WiiDebugLog("[LLT] creating direction debug markers\n");
+                    WiiTraceLog("[LLT] creating direction debug markers\n");
 #endif
                     for(size_t q = 0; q < dirs.size(); ++q)
                     {
@@ -655,13 +635,13 @@ void LLTLoader::load(GameState& gameState, Ogre::SceneManager* sceneMgr, bool is
             gameState.getPlayerCar().getLapUtils().setData(positions, dirs, weights, isCheckpoints, sceneMgr, gameState.isLugeTrack(), isDebugLLT);
 
 #if defined(WII) || defined(__wii__)
-            WiiDebugLog("[LLT] lap data distributed\n");
+            WiiTraceLog("[LLT] lap data distributed\n");
 #endif
         }
 
         fileToLoad->close();
 #if defined(WII) || defined(__wii__)
-        WiiDebugLog("[LLT] load() end success\n");
+        WiiTraceLog("[LLT] load() end success\n");
 #endif
     }
     else {
