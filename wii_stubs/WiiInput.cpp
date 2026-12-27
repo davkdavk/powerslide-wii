@@ -1,5 +1,8 @@
 #include "WiiInput.h"
 #include <cstring>
+#if defined(WII) || defined(__wii__)
+#include "../orig_src/WiiDebugLog.h"
+#endif
 
 namespace WiiInput
 {
@@ -29,26 +32,62 @@ namespace WiiInput
     void InputManager::update()
     {
 #ifdef WII
-        // WPAD scanning disabled for Dolphin stability until real hardware pass.
-        memset(mControllers, 0, sizeof(mControllers));
-        memset(mPrevButtons, 0, sizeof(mPrevButtons));
-        return;
+        WPAD_ScanPads();
 #endif
         
         for (int i = 0; i < 4; i++) {
             WPADData* data = WPAD_Data(i);
-            if (data) {
-                mControllers[i].buttons = data->btns_h;
-                mControllers[i].buttonsDown = data->btns_d;
-                mControllers[i].buttonsUp = mPrevButtons[i] & ~data->btns_d;
-                mPrevButtons[i] = data->btns_h;
-                
-                if (data->exp.type == WPAD_EXP_NUNCHUK) {
-                    mControllers[i].stickX = data->exp.nunchuk.js.pos.x / 128.0f;
-                    mControllers[i].stickY = data->exp.nunchuk.js.pos.y / 128.0f;
-                    mControllers[i].stickMag = data->exp.nunchuk.js.mag;
-                    mControllers[i].stickAngle = data->exp.nunchuk.js.ang;
-                }
+            static int sPadLog = 0;
+            if(sPadLog < 12 && i == 0 && data)
+            {
+                WiiDebugLog("[WII_PAD] err=%d type=%d btns_h=0x%08x btns_d=0x%08x\n",
+                    (int)data->err, data->exp.type, data->btns_h, data->btns_d);
+                ++sPadLog;
+            }
+            if (!data || data->err != WPAD_ERR_NONE) {
+                mControllers[i].buttons = 0;
+                mControllers[i].buttonsDown = 0;
+                mControllers[i].buttonsUp = 0;
+                mControllers[i].stickX = 0;
+                mControllers[i].stickY = 0;
+                mControllers[i].stickMag = 0;
+                continue;
+            }
+            mControllers[i].buttons = data->btns_h;
+            mControllers[i].buttonsDown = data->btns_d;
+            mControllers[i].buttonsUp = mPrevButtons[i] & ~data->btns_h;
+            mPrevButtons[i] = data->btns_h;
+
+            if (data->exp.type == WPAD_EXP_NUNCHUK) {
+                const float ncx = data->exp.nunchuk.js.center.x > 0 ? (float)data->exp.nunchuk.js.center.x : 128.0f;
+                const float ncy = data->exp.nunchuk.js.center.y > 0 ? (float)data->exp.nunchuk.js.center.y : 128.0f;
+                float nx = ((float)data->exp.nunchuk.js.pos.x - ncx) / 128.0f;
+                float ny = ((float)data->exp.nunchuk.js.pos.y - ncy) / 128.0f;
+                if (nx > 1.0f) nx = 1.0f; if (nx < -1.0f) nx = -1.0f;
+                if (ny > 1.0f) ny = 1.0f; if (ny < -1.0f) ny = -1.0f;
+                if (nx > -0.08f && nx < 0.08f) nx = 0.0f;
+                if (ny > -0.08f && ny < 0.08f) ny = 0.0f;
+                mControllers[i].stickX = nx;
+                mControllers[i].stickY = ny;
+                mControllers[i].stickMag = data->exp.nunchuk.js.mag;
+                mControllers[i].stickAngle = data->exp.nunchuk.js.ang;
+            } else if (data->exp.type == WPAD_EXP_CLASSIC) {
+                const float ccx = data->exp.classic.ljs.center.x > 0 ? (float)data->exp.classic.ljs.center.x : 128.0f;
+                const float ccy = data->exp.classic.ljs.center.y > 0 ? (float)data->exp.classic.ljs.center.y : 128.0f;
+                float cx = ((float)data->exp.classic.ljs.pos.x - ccx) / 128.0f;
+                float cy = ((float)data->exp.classic.ljs.pos.y - ccy) / 128.0f;
+                if (cx > 1.0f) cx = 1.0f; if (cx < -1.0f) cx = -1.0f;
+                if (cy > 1.0f) cy = 1.0f; if (cy < -1.0f) cy = -1.0f;
+                if (cx > -0.08f && cx < 0.08f) cx = 0.0f;
+                if (cy > -0.08f && cy < 0.08f) cy = 0.0f;
+                mControllers[i].stickX = cx;
+                mControllers[i].stickY = cy;
+                mControllers[i].stickMag = data->exp.classic.ljs.mag;
+                mControllers[i].stickAngle = data->exp.classic.ljs.ang;
+            } else {
+                mControllers[i].stickX = 0;
+                mControllers[i].stickY = 0;
+                mControllers[i].stickMag = 0;
             }
         }
     }

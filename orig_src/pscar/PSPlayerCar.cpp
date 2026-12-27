@@ -33,7 +33,8 @@ void PSPlayerCar::initModel(    lua_State * pipeline,
 
     for(int q = 0; q < 5; ++q)
     {
-        mModelEntity[q]->setCastShadows(gameState.isCastShadows());
+        if(mModelEntity[q])
+            mModelEntity[q]->setCastShadows(gameState.isCastShadows());
     }
 }
 

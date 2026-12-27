@@ -8,6 +8,10 @@
 
 #include "../listeners/PhysicsListener.h"
 
+#if defined(WII) || defined(__wii__)
+#include "../WiiDebugLog.h"
+#endif
+
 
 Physics::Physics(StaticMeshProcesser * meshProesser)
     : 
@@ -41,10 +45,19 @@ void Physics::timeStep(GameState& gameState)
 
 void Physics::internalTimeStep(GameState& gameState)
 {
+#if defined(WII) || defined(__wii__)
+    static int sStepLog = 0;
+    const bool stepVerbose = (sStepLog < 4);
+    if(stepVerbose) WiiDebugLog("[PHYS] internalTimeStep enter\n");
+#endif
     for (physicsListener::iterator i = mListeners.begin(), j = mListeners.end(); i != j; ++i)
     {
         (*i)->timeStepBefore(this);
     }
+
+#if defined(WII) || defined(__wii__)
+    if(stepVerbose) WiiDebugLog("[PHYS] before-stage done listeners=%u\n", (unsigned)mListeners.size());
+#endif
 
     if(!gameState.isGamePaused())
     {
@@ -54,6 +67,10 @@ void Physics::internalTimeStep(GameState& gameState)
             (*i).second->timeStep(gameState);
             (*i).first->processCamera(gameState);
         }
+
+#if defined(WII) || defined(__wii__)
+        if(stepVerbose) WiiDebugLog("[PHYS] vehicles done count=%u\n", (unsigned)mVehicles.size());
+#endif
 
         //process collisions
         for (vehicles::iterator i = mVehicles.begin(), j = mVehicles.end(); i != j; ++i)
@@ -98,6 +115,11 @@ void Physics::internalTimeStep(GameState& gameState)
     {
         mListeners[index]->timeStepAfter(this);
     }
+
+#if defined(WII) || defined(__wii__)
+    if(stepVerbose) WiiDebugLog("[PHYS] internalTimeStep exit\n");
+    ++sStepLog;
+#endif
 
 }
 

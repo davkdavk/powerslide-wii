@@ -1,5 +1,14 @@
 # Progress
 
+## 2026-09-12 - M4 player car + Classic input bring-up, Dolphin crash hunt (no-crash baseline)
+
+- Reproduced the Dolphin crash/hang locally with `dolphin-emu-nogui`: first `mWorld->timeStep` never returned.
+- Bisected with throttled Wii probes (`[PHYS]`, `[VEH]`, `[COL]`) to `performCollisionDetection` on an empty tree with NaN car pos.
+- Fixed crash class, verified full frames complete in content-empty Dolphin (`[VEH] timeStep exit`, `[WII_CAR]`, terrain render call, no `Invalid`/PC lines).
+- Enabled M4 slice: Classic stick/buttons live with centering/deadzone, player-only car init (sphere fallback nodes), physics steps, terrain preserved in normal path, race auto-start.
+- This environment has no `wii_data`/`.pf` assets, so content bugs (NaN setup, empty tree/LLT) are expected here; real-asset validation pending on hardware.
+- Remaining for visible M4: GX car marker at player pose (scene entities are skipped in native pipeline).
+
 ## 2026-04-02 - crash triage streak, reset-to-loader QoL, and terrain texture-name resolution
 
 - Mapped repeated Wii crash dumps with addr2line to concrete null-deref sites and fixed incrementally:

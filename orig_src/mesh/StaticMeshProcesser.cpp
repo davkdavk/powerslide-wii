@@ -1435,8 +1435,8 @@ const Ogre::Image * StaticMeshProcesser::getTerrainMap(const std::string& terrai
     if(terrainMapName != "")
     {
         std::map<std::string, CommonIncludes::shared_ptr<Ogre::Image> >::const_iterator im = mTerrainMaps.find(terrainMapName);
-        CommonIncludes::shared_ptr<Ogre::Image> imagePtr = (*im).second;
-        ret = imagePtr.get();
+        if(im != mTerrainMaps.end() && im->second.get())
+            ret = im->second.get();
     }
     return ret;
 }

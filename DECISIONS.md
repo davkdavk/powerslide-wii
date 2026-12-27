@@ -1,5 +1,16 @@
 # Decisions Log
 
+## 2026-09-12 (M4 crash-hunt and graceful-degradation policy)
+
+- Treat missing-asset states as first-class: empty collision tree, empty LLT, null particles, uninitialized AI cars all degrade to skip+log instead of dereferencing. Rationale: Dolphin-without-SD must boot to a diagnosable state, and hardware must never hang on a missing file.
+- Use per-frame physics input polling (`WiiInput::Update` in `frameStarted`) mapping Classic left-stick -> `setSteering`, `CLASSIC_BTN_A` -> throttle, `CLASSIC_BTN_B` -> brakes, `CLASSIC_BTN_PLUS` -> pause toggle. Rationale: `InputHandler` is OIS-only and has no Wii backend.
+- Auto-start the race on Wii native path. Rationale: start-sequence UI is stubbed, and without `raceStarted` the physics `zeroImpulses` branch freezes the car, blocking all movement validation.
+- Keep AI init skipped (player-only) until player car is validated on hardware with real assets.
+- Defer the GX car marker until the no-crash baseline is confirmed on hardware, to avoid stacking untested GX state changes on top of physics bring-up.
+- Fix Makefile to relative paths. Rationale: `find $(CURDIR)` breaks on spaces, which silently emptied the object list and failed the link with `undefined reference to main`.
+- Correct `CLASSIC_BTN_*` codes to `WPAD_CLASSIC_BUTTON_*` values. Rationale: `WPAD_Data::btns_h` carries pre-shifted classic bits; the old raw `classic_ctrl_t` values never matched.
+- Center unsigned raw stick bytes on calibration (`center`, else 128) with clamp + deadzone. Rationale: raw neutral is ~128, which previously read as full deflection.
+
 ## 2026-04-04 (confirmed native GX texture contract fix)
 - Confirmed by real Wii result that the remaining desert track mapping bug was not DE2 UV decoding.
 - Root cause: native direct GX real-texture path uploaded terrain/world-object textures as row-major `RGB565`, while GX expects tiled memory layout for `GX_TF_RGB565`.

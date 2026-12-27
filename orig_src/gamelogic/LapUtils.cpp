@@ -98,6 +98,8 @@ void LapUtils::setData( const std::vector<Ogre::Vector3>& pos,
 
 void LapUtils::checkCheckPoints(const Ogre::Vector3& carPos, bool isSpeedCheatsUsed)
 {
+    if(mLLTDataSegments.empty() || mWeights.empty())
+        return;
     //size_t minIndex = findLapPosition(carPos);
     Ogre::Vector3 pointInLine;
     size_t segment = getClosestSegment(carPos, pointInLine);
@@ -263,6 +265,12 @@ size_t LapUtils::getClosestSegment(const Ogre::Vector3& carPos, Ogre::Vector3& p
 
     Ogre::Real minDist = 10000.0f;
 
+    if(mLLTDataSegments.empty())
+    {
+        pointInLineRes = carPos;
+        return res;
+    }
+
     if(!mPrevClosestSegmentInited)
     {
         for(size_t q = 0; q < mLLTDataSegments.size(); ++q)
@@ -301,6 +309,9 @@ size_t LapUtils::getClosestSegment(const Ogre::Vector3& carPos, Ogre::Vector3& p
 
 size_t LapUtils::getRelativeClosestSegment(const Ogre::Vector3& carPos)
 {
+    if(mLLTDataSegments.empty())
+        return 0;
+
     size_t ret = mPrevClosestSegmentIndex;
 
     size_t indexCur = mPrevClosestSegmentIndex;

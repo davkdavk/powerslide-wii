@@ -1,5 +1,13 @@
 # Known Issues / Limitations
 
+## 2026-09-12 M4 status (Dolphin crash fixed, hardware validation pending)
+
+- FIXED (was: Dolphin crash/hang on first physics step): null wheel particles, uninitialized AI stepping, empty collision tree OOB walk, empty LLT OOB, uncentered stick. Full frames now complete in content-empty Dolphin.
+- OPEN: GX car marker not yet implemented, so the player car is simulated but not visible (native pipeline skips scene entities). Terrain still renders.
+- OPEN: needs real-asset run (hardware or asset-synced Dolphin) to validate STR/PHY parsing (historical `0x8005c0fc` class), real collision tree traversal cost, and actual driving feel. This dev environment has no `wii_data`/`.pf`, so NaN setup + empty tree/LLT here is expected and guarded, not a bug.
+- OPEN: Dolphin shows `dataValid=0` (no terrain) without assets; pre-existing environmental gap, unchanged.
+- WATCH: `[WII_INPUT] stick` showed `0.53` deflection with the user's Dolphin Classic profile at neutral; if the car pulls on hardware, raise the deadzone or calibrate against `max/min`.
+
 ## 2026-04-02 current blocker update (post white-texture debug run)
 - Textured terrain can still regress to visually incorrect output even when batch routing executes.
 - In the recent forced per-batch debug run, terrain turned white because binds resolved to placeholder `Loaders/Texture1` instead of populated track textures.

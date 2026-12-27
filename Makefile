@@ -22,16 +22,16 @@ OBJ_DIR		:=	$(BUILD)/obj
 
 # Compiler flags
 CFLAGS		:=	-g -O2 -Wall $(MACHDEP) \
-			-I$(CURDIR)/wii_stubs/OGRE \
-			-I$(CURDIR)/wii_stubs/OIS \
-			-I$(CURDIR)/wii_stubs/AL \
-			-I$(CURDIR)/wii_stubs/SFML \
-			-I$(CURDIR)/wii_stubs \
-			-I$(CURDIR) \
-			-I$(CURDIR)/orig_src \
-			-I$(CURDIR)/orig_src/includes \
-			-I$(CURDIR)/game \
-			-I$(CURDIR)/game/lua \
+			-Iwii_stubs/OGRE \
+			-Iwii_stubs/OIS \
+			-Iwii_stubs/AL \
+			-Iwii_stubs/SFML \
+			-Iwii_stubs \
+			-I. \
+			-Iorig_src \
+			-Iorig_src/includes \
+			-Igame \
+			-Igame/lua \
 			-I$(LIBOGC_INC) $(INCLUDE) \
 			-DNO_OPENAL -DWII -D__wii__ -DGEKKO -DNO_OGRE_PLUGINS -DOGRE_STATIC_LIB -DWII_FULL_BUILD -DWII_NATIVE_ASSET_PIPELINE -DNDEBUG
 CXXFLAGS	:=	$(CFLAGS) -fno-exceptions -fno-rtti -std=gnu++17
@@ -46,13 +46,13 @@ LIBS		:=	-lfat -lwiiuse -lbte -logc -lm
 # Library paths  
 LIBPATHS	:=	-L$(LIBOGC_LIB) -L$(DEVKITPPC)/lib
 
-# Source files
-ORIG_SOURCES	:=	$(shell find $(CURDIR)/orig_src -name '*.cpp')
-STUB_SOURCES	:=	$(shell find $(CURDIR)/wii_stubs -name '*.cpp')
+# Source files (relative paths: CURDIR may contain spaces)
+ORIG_SOURCES	:=	$(shell find orig_src -name '*.cpp')
+STUB_SOURCES	:=	$(shell find wii_stubs -name '*.cpp')
 SOURCES		:=	$(ORIG_SOURCES) $(STUB_SOURCES)
 
 # Object files - mirror source tree under build/obj
-OBJS		:=	$(patsubst $(CURDIR)/%.cpp,$(OBJ_DIR)/%.o,$(SOURCES))
+OBJS		:=	$(patsubst %.cpp,$(OBJ_DIR)/%.o,$(SOURCES))
 
 # Output files
 ELF		:=	$(BUILD)/$(TARGET).elf
@@ -69,7 +69,7 @@ $(OBJ_DIR): | $(BUILD)
 	@mkdir -p $(OBJ_DIR)
 
 # Compile source files
-$(OBJ_DIR)/%.o: $(CURDIR)/%.cpp | $(OBJ_DIR)
+$(OBJ_DIR)/%.o: %.cpp | $(OBJ_DIR)
 	@mkdir -p $(dir $@)
 	@echo "Compiling $<"
 	$(CXX) $(CXXFLAGS) -c $< -o $@

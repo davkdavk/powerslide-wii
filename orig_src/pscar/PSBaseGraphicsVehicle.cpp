@@ -37,24 +37,33 @@ void PSBaseGraphicsVehicle::initGraphicsModel(  lua_State * pipeline,
                             bool isAdvancedLighting)
 {
 #if defined(WII) || defined(__wii__)
-    (void)pipeline;
-    (void)gameState;
-    (void)sceneMgr;
-    (void)mainNode;
-    (void)modelsPool;
-    (void)characterName;
-    (void)initialVehicleSetup;
-    (void)isAdvancedLighting;
-
+    mCharacterName = characterName;
+    modelsPool->getCopyOfVehicle(gameState, characterName, mModelEntity);
+    Ogre::SceneNode* modelNode = mainNode->createChildSceneNode();
     for(size_t q = 0; q < 5; ++q)
-        mModelEntity[q] = NULL;
+    {
+        if(mModelEntity[q])
+            modelNode->attachObject(mModelEntity[q]);
+    }
     for(size_t q = 0; q < InitialVehicleSetup::mWheelsAmount; ++q)
     {
-        mWheelNodes[q] = NULL;
-        mWheelEntitys[q] = NULL;
+        Ogre::SceneNode* wheelNode = mainNode->createChildSceneNode();
+        mWheelNodes[q] = wheelNode;
+        mWheelEntitys[q] = mModelEntity[q + 1];
+        if(mWheelEntitys[q])
+            wheelNode->attachObject(mWheelEntitys[q]);
+        wheelNode->setOrientation(initialVehicleSetup.mCarRot);
+        wheelNode->setPosition(initialVehicleSetup.mCarGlobalPos + initialVehicleSetup.mCarRot * initialVehicleSetup.mConnectionPointWheel[q]);
     }
-    mModelNode = NULL;
-    WiiDebugLog("[MODEL] PSBaseGraphicsVehicle::initGraphicsModel Wii bypass\n");
+    mModelNode = modelNode;
+    mModelNode->setOrientation(initialVehicleSetup.mCarRot);
+    mModelNode->setPosition(initialVehicleSetup.mCarGlobalPos + initialVehicleSetup.mCarRot * initialVehicleSetup.mCOG);
+    mBackROriginalPos = initialVehicleSetup.mConnectionPointWheel[0];
+    mBackLOriginalPos = initialVehicleSetup.mConnectionPointWheel[1];
+    mFrontROriginalPos = initialVehicleSetup.mConnectionPointWheel[2];
+    mFrontLOriginalPos = initialVehicleSetup.mConnectionPointWheel[3];
+    mCOG = initialVehicleSetup.mCOG;
+    WiiDebugLog("[MODEL] PSBaseGraphicsVehicle::initGraphicsModel Wii minimal spheres\n");
     return;
 #endif
 

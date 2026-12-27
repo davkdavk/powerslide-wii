@@ -23,8 +23,65 @@ public:
 
     SI_Error LoadData(const char* data, size_t len)
     {
-        (void)data;
-        (void)len;
+        mData.clear();
+        if(!data || len == 0)
+            return 0;
+        std::string curSection;
+        size_t pos = 0;
+        while(pos < len)
+        {
+            size_t eol = pos;
+            while(eol < len && data[eol] != '\n')
+                ++eol;
+            std::string line(data + pos, eol - pos);
+            pos = (eol < len) ? (eol + 1) : len;
+            while(!line.empty() && (line[line.size() - 1] == '\r' || line[line.size() - 1] == ' ' || line[line.size() - 1] == '\t'))
+                line.erase(line.size() - 1);
+            size_t start = 0;
+            while(start < line.size() && (line[start] == ' ' || line[start] == '\t'))
+                ++start;
+            if(start >= line.size())
+                continue;
+            if(line[start] == ';' || line[start] == '#')
+                continue;
+            if(line[start] == '[')
+            {
+                size_t end = line.find(']', start + 1);
+                if(end != std::string::npos)
+                {
+                    std::string sec = line.substr(start + 1, end - start - 1);
+                    size_t a = 0;
+                    while(a < sec.size() && (sec[a] == ' ' || sec[a] == '\t'))
+                        ++a;
+                    size_t b = sec.size();
+                    while(b > a && (sec[b - 1] == ' ' || sec[b - 1] == '\t'))
+                        --b;
+                    curSection = sec.substr(a, b - a);
+                }
+                continue;
+            }
+            size_t eq = line.find('=', start);
+            if(eq == std::string::npos)
+                eq = line.find(':', start);
+            if(eq == std::string::npos)
+                continue;
+            std::string key = line.substr(start, eq - start);
+            size_t kb = key.size();
+            while(kb > 0 && (key[kb - 1] == ' ' || key[kb - 1] == '\t'))
+                --kb;
+            key.erase(kb);
+            std::string value = line.substr(eq + 1);
+            size_t va = 0;
+            while(va < value.size() && (value[va] == ' ' || value[va] == '\t'))
+                ++va;
+            size_t vb = value.size();
+            while(vb > va && (value[vb - 1] == ' ' || value[vb - 1] == '\t'))
+                --vb;
+            value = value.substr(va, vb - va);
+            if(value.size() >= 2 && value[0] == '"' && value[value.size() - 1] == '"')
+                value = value.substr(1, value.size() - 2);
+            mData[curSection][key] = value;
+        }
         return 0;
     }
 

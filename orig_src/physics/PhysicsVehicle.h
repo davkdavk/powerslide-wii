@@ -116,6 +116,7 @@ public:
     Ogre::Real getOriginalSteering() const {return mSteeringOriginal;}
 
     Ogre::Real getSuspensionHeight(size_t wheelIndex) const{return mPhysicsWheels.getSuspensionHeight(wheelIndex);}
+    Ogre::Vector3 getWheelSuspensionGlobal(size_t wheelIndex) const{return mPhysicsWheels.getSuspensionGlobal(wheelIndex);}
 
     const InitialVehicleSetup& getVehicleSetup()const{ return mVehicleSetup;}
 

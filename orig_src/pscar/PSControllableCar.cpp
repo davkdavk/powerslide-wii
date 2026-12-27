@@ -67,11 +67,14 @@ void PSControllableCar::initModel(  lua_State * pipeline,
         isAI);
 
 #if defined(WII) || defined(__wii__)
+    mIsPossesCamera = isPossesCamera;
     if(!mModelNode || !mPhysicsVehicle)
     {
         WiiDebugLog("[MODEL] PSControllableCar::initModel Wii bypass tail (no model/physics)\n");
         return;
     }
+    WiiDebugLog("[MODEL] PSControllableCar::initModel Wii skip particle tail\n");
+    return;
 #endif
 
 #if 0
@@ -202,6 +205,11 @@ void PSControllableCar::initModel(  lua_State * pipeline,
 void PSControllableCar::processFrameBeforePhysics(const StaticMeshProcesser& processer, bool isRaceStarted)
 {
     processSounds();
+
+#if defined(WII) || defined(__wii__)
+    if(!mWheelBackLParticle || !mWheelBackRParticle)
+        return;
+#endif
 
     Ogre::Vector3 carUpVector = mInitialVehicleSetup.mCarRot * Ogre::Vector3::UNIT_Y;
     Ogre::Real upProjY = Ogre::Vector3::UNIT_Y.dotProduct(carUpVector);

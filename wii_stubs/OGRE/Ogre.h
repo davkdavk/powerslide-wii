@@ -900,6 +900,12 @@ namespace Ogre
                 return ColourValue::Black;
             }
             const size_t pixel = static_cast<size_t>(y) * mWidth + x;
+            size_t bpp = 4;
+            if(mFormat == PF_R5G6B5) bpp = 2;
+            else if(mFormat == PF_R8G8B8 || mFormat == PF_BYTE_RGB || mFormat == PF_B8G8R8) bpp = 3;
+            if((pixel + 1) * bpp > mData.size()) {
+                return ColourValue::Black;
+            }
             switch (mFormat)
             {
                 case PF_R5G6B5:

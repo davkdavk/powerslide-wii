@@ -9,6 +9,13 @@
 #include <string>
 #include <string.h>
 
+namespace Ogre
+{
+    class Entity;
+    class SceneNode;
+    class Mesh;
+}
+
 #define WIIGX_MAX_VERTICES 10000
 #define WIIGX_MAX_TERRAIN_VERTICES 65535
 #define WIIGX_MAX_MESHES 100
@@ -98,6 +105,11 @@ namespace WiiGX
         void setTerrainFocusF32(float x, float y, float z);
         void setCarStartPositionF32(float x, float y, float z);
         void setCarForwardDirF32(float x, float y, float z);
+        void setPlayerPosF32(float x, float y, float z);
+        void renderCarEntities(Ogre::Entity* bodyEntity, Ogre::SceneNode* bodyNode,
+            Ogre::Entity* wheelEntity[4], Ogre::SceneNode* wheelNode[4]);
+        void uploadCarPart(int part, Ogre::Mesh* mesh);
+        void renderCarDirect(float x, float y, float z, float yawRad, const float wheelPos[12]);
         void setTerrainTextureName(const std::string& textureName);
         void setTerrainTextureClamp(bool clampTexture);
         void setTerrainTextureScale(float scaleU, float scaleV);
@@ -169,6 +181,10 @@ namespace WiiGX
         float mCarForwardX;
         float mCarForwardY;
         float mCarForwardZ;
+        float mPlayerX;
+        float mPlayerY;
+        float mPlayerZ;
+        bool mPlayerValid;
         float mCameraOffsetX;
         float mCameraOffsetY;
         float mCameraOffsetZ;
@@ -185,6 +201,16 @@ namespace WiiGX
         float mTerrainTextureScaleV;
         bool mTerrainDirectDataValid;
         bool mFramePresentEnabled;
+        static const int WIIGX_CAR_PARTS = 5;
+        static const u32 WIIGX_CAR_MAX_VERTS = 20000u;
+        float mCarVerts[5][20000 * 3];
+        u8 mCarColors[5][20000 * 4];
+        float mCarUVs[5][20000 * 2];
+        u32 mCarVertCount[5];
+        std::vector<u16> mCarTexPixels;
+        u32 mCarTexW;
+        u32 mCarTexH;
+        bool mCarTexReady;
     };
     
     class Timer

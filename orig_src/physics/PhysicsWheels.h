@@ -47,6 +47,7 @@ public:
     const Ogre::Vector3& getWorldNormalWeighted(size_t wheelIndex) const{return mWorldNormalWeighted[wheelIndex];}
 
     Ogre::Real getSuspensionHeight(size_t wheelIndex) const{return mSuspensionHeight[wheelIndex];}
+    Ogre::Vector3 getSuspensionGlobal(size_t wheelIndex) const{return mWheelsSuspensionGlobal[wheelIndex];}
 
 private:
 

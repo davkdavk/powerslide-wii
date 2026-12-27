@@ -127,6 +127,22 @@ void PSBaseCar::initModel(  lua_State * pipeline,
     initialVehicleSetup.mCarGlobalPos = initialVehicleSetup.mTrackPosition.getTrans();
     initialVehicleSetup.mCarRot = rot;
 
+#if defined(WII) || defined(__wii__)
+    {
+        const Ogre::Vector3& gp = initialVehicleSetup.mCarGlobalPos;
+        const Ogre::Quaternion& qr = initialVehicleSetup.mCarRot;
+        const bool finitePos = (gp.x == gp.x) && (gp.y == gp.y) && (gp.z == gp.z);
+        const bool finiteRot = (qr.w == qr.w) && (qr.x == qr.x) && (qr.y == qr.y) && (qr.z == qr.z);
+        if(!finitePos || !finiteRot)
+        {
+            WiiDebugLog("[MODEL] PSBaseCar::initModel non-finite setup, reset to origin\n");
+            initialVehicleSetup.mTrackPosition = Ogre::Matrix4();
+            initialVehicleSetup.mCarGlobalPos = Ogre::Vector3::ZERO;
+            initialVehicleSetup.mCarRot = Ogre::Quaternion::IDENTITY;
+        }
+    }
+#endif
+
     initialVehicleSetup.mRoofRadius[0] = mCarSettings.getFloatValue("", "roof back radius");
     initialVehicleSetup.mRoofRadius[1] = initialVehicleSetup.mRoofRadius[0];
     Ogre::Vector3 roofBack = mCarSettings.getArray3Value("", "roof back");

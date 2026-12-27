@@ -24,6 +24,7 @@ public:
     LapUtils();
 
     void checkCheckPoints(const Ogre::Vector3& carPos, bool isSpeedCheatsUsed);
+    bool hasLapData() const { return !mLLTDataSegments.empty() && !mWeights.empty(); }
 
     Ogre::Quaternion getArrowOrientation(const Ogre::Vector3& carPos, Ogre::Vector3 carDir)const;
 

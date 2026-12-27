@@ -22,8 +22,8 @@
 #define WII_TERRAIN_DIAG_STAGE 4
 #endif
 static volatile int gWiiTerrainDiagStage = WII_TERRAIN_DIAG_STAGE;
-static const bool kForceTransformIsolation = true;
-static volatile bool gUseGameplayCameraMode = false;
+static const bool kForceTransformIsolation = false;
+static volatile bool gUseGameplayCameraMode = true;
 static volatile float gCameraYawDeg = 0.0f;
 enum TerrainPipelineStage
 {
@@ -253,6 +253,10 @@ namespace WiiGX
            mCarForwardX(0.0f),
            mCarForwardY(0.0f),
            mCarForwardZ(-1.0f),
+           mPlayerX(0.0f),
+           mPlayerY(0.0f),
+           mPlayerZ(0.0f),
+           mPlayerValid(false),
            mCameraOffsetX(0.0f),
            mCameraOffsetY(0.0f),
            mCameraOffsetZ(0.0f),
@@ -263,9 +267,14 @@ namespace WiiGX
             mTerrainTextureClamp(false),
             mTerrainTextureScaleU(1.0f),
             mTerrainTextureScaleV(1.0f),
-            mFramePresentEnabled(true)
-    {
-    }
+             mFramePresentEnabled(true)
+     {
+         for(int i = 0; i < 5; ++i)
+             mCarVertCount[i] = 0;
+         mCarTexW = 0;
+         mCarTexH = 0;
+         mCarTexReady = false;
+     }
 
     void Renderer::clearTerrainBuffer()
     {
@@ -840,6 +849,382 @@ namespace WiiGX
         mCarForwardZ = z;
     }
 
+    void Renderer::setPlayerPosF32(float x, float y, float z)
+    {
+        if(x == x && y == y && z == z)
+        {
+            mPlayerX = x;
+            mPlayerY = y;
+            mPlayerZ = z;
+            mPlayerValid = true;
+        }
+    }
+
+    static void WiiGX_RotateXZ(float dx, float dz, float yawRad, float* outX, float* outZ)
+    {
+        const float c = cosf(yawRad);
+        const float s = sinf(yawRad);
+        *outX = dx * c - dz * s;
+        *outZ = dx * s + dz * c;
+    }
+
+    static void WiiGX_LoadChaseCamera(float anchorX, float anchorY, float anchorZ,
+        float fwdX, float fwdY, float fwdZ, float offX, float offY, float offZ)
+    {
+        const float yawRad = gCameraYawDeg * 0.01745329251f;
+        float camRX = -fwdX * 65.0f;
+        float camRZ = -fwdZ * 65.0f;
+        float lookRX = fwdX * 120.0f;
+        float lookRZ = fwdZ * 120.0f;
+        float camOX, camOZ, lookOX, lookOZ;
+        WiiGX_RotateXZ(camRX, camRZ, yawRad, &camOX, &camOZ);
+        WiiGX_RotateXZ(lookRX, lookRZ, yawRad, &lookOX, &lookOZ);
+        Mtx view;
+        Mtx modelView;
+        guVector camera = {anchorX + camOX + offX,
+                           anchorY + 15.0f + offY,
+                           anchorZ + camOZ + offZ};
+        guVector up = {0.0f, 1.0f, 0.0f};
+        guVector look = {anchorX + lookOX + offX,
+                         anchorY + 6.0f + offY,
+                         anchorZ + lookOZ + offZ};
+        Mtx44 projection;
+        const float aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
+        guPerspective(projection, 60.0f, aspect, 1.0f, 20000.0f);
+        GX_LoadProjectionMtx(projection, GX_PERSPECTIVE);
+        guLookAt(view, &camera, &up, &look);
+        guMtxIdentity(modelView);
+        guMtxConcat(view, modelView, modelView);
+        GX_LoadPosMtxImm(modelView, GX_PNMTX0);
+        GX_SetCurrentMtx(GX_PNMTX0);
+        GX_SetCullMode(GX_CULL_NONE);
+        GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+        GX_ClearVtxDesc();
+        GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+        GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+        GX_SetNumChans(1);
+        GX_SetNumTexGens(0);
+        GX_SetNumTevStages(1);
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+    }
+
+
+    void Renderer::renderCarEntities(Ogre::Entity* bodyEntity, Ogre::SceneNode* bodyNode,
+        Ogre::Entity* wheelEntity[4], Ogre::SceneNode* wheelNode[4])
+    {
+        Ogre::Entity* entities[5] = {bodyEntity, wheelEntity[0], wheelEntity[1], wheelEntity[2], wheelEntity[3]};
+        Ogre::SceneNode* nodes[5] = {bodyNode, wheelNode[0], wheelNode[1], wheelNode[2], wheelNode[3]};
+
+        GX_ClearVtxDesc();
+        GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+        GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+        GX_SetNumChans(1);
+        GX_SetNumTexGens(0);
+        GX_SetNumTevStages(1);
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+        GX_SetCullMode(GX_CULL_NONE);
+        GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+
+        for(int part = 0; part < 5; ++part)
+        {
+            Ogre::Entity* entity = entities[part];
+            Ogre::SceneNode* node = nodes[part];
+            if(!entity || !node || !entity->isVisible())
+                continue;
+            Ogre::MeshPtr mesh = entity->getMesh();
+            if(!mesh || !mesh->sharedVertexData || !mesh->sharedVertexData->vertexDeclaration || !mesh->sharedVertexData->vertexBufferBinding)
+                continue;
+            Ogre::VertexData* vd = mesh->sharedVertexData;
+            const Ogre::VertexElement* posElement = vd->vertexDeclaration->findElementBySemantic(Ogre::VES_POSITION);
+            if(!posElement || vd->vertexCount < 3)
+                continue;
+            Ogre::HardwareVertexBufferSharedPtr vb = vd->vertexBufferBinding->getBuffer(posElement->getSource());
+            if(!vb)
+                continue;
+            const void* raw = vb->lock(Ogre::HardwareBuffer::HBL_READ_ONLY);
+            if(!raw)
+                continue;
+            const Ogre::Vector3 origin = node->_getDerivedPosition();
+            const Ogre::Quaternion rotation = node->_getDerivedOrientation();
+            const u8 r = part == 0 ? 220 : 30;
+            const u8 g = part == 0 ? 30 : 30;
+            const u8 b = part == 0 ? 30 : 30;
+            const size_t drawCount = (vd->vertexCount / 3u) * 3u;
+            GX_Begin(GX_TRIANGLES, GX_VTXFMT0, static_cast<u16>(drawCount));
+            for(size_t i = 0; i < drawCount; ++i)
+            {
+                const unsigned char* base = static_cast<const unsigned char*>(raw) + i * vb->getVertexSize();
+                const float* pos = 0;
+                posElement->baseVertexPointerToElement(base, &pos);
+                if(pos)
+                {
+                    const Ogre::Vector3 p = origin + rotation * Ogre::Vector3(pos[0], pos[1], pos[2]);
+                    GX_Position3f32(p.x, p.y, p.z);
+                }
+                else
+                {
+                    GX_Position3f32(origin.x, origin.y, origin.z);
+                }
+                GX_Color4u8(r, g, b, 255);
+            }
+            GX_End();
+            vb->unlock();
+        }
+    }
+
+    void Renderer::uploadCarPart(int part, Ogre::Mesh* mesh)
+    {
+        if(part < 0 || part >= 5 || !mesh || !mesh->sharedVertexData ||
+           !mesh->sharedVertexData->vertexDeclaration || !mesh->sharedVertexData->vertexBufferBinding)
+        {
+            WiiDebugLog("[CARMESH] upload part %d rejected (null)\n", part);
+            return;
+        }
+        Ogre::VertexData* vd = mesh->sharedVertexData;
+        const Ogre::VertexElement* posElement = vd->vertexDeclaration->findElementBySemantic(Ogre::VES_POSITION);
+        const Ogre::VertexElement* colElement = vd->vertexDeclaration->findElementBySemantic(Ogre::VES_DIFFUSE);
+        if(!posElement || vd->vertexCount < 3)
+        {
+            WiiDebugLog("[CARMESH] upload part %d rejected (no pos/count=%u)\n", part, (unsigned)vd->vertexCount);
+            return;
+        }
+        Ogre::HardwareVertexBufferSharedPtr vb = vd->vertexBufferBinding->getBuffer(posElement->getSource());
+        if(!vb)
+        {
+            WiiDebugLog("[CARMESH] upload part %d rejected (no vb)\n", part);
+            return;
+        }
+        const void* raw = vb->lock(Ogre::HardwareBuffer::HBL_READ_ONLY);
+        if(!raw)
+        {
+            WiiDebugLog("[CARMESH] upload part %d rejected (lock)\n", part);
+            return;
+        }
+        u32 count = static_cast<u32>(vd->vertexCount);
+        if(count > WIIGX_CAR_MAX_VERTS)
+            count = WIIGX_CAR_MAX_VERTS;
+        count = (count / 3u) * 3u;
+        for(u32 i = 0; i < count; ++i)
+        {
+            const unsigned char* base = static_cast<const unsigned char*>(raw) + i * vb->getVertexSize();
+            const float* pos = 0;
+            posElement->baseVertexPointerToElement(base, &pos);
+            mCarVerts[part][i * 3 + 0] = pos ? pos[0] : 0.0f;
+            mCarVerts[part][i * 3 + 1] = pos ? pos[1] : 0.0f;
+            mCarVerts[part][i * 3 + 2] = pos ? pos[2] : 0.0f;
+            if(pos)
+            {
+                mCarUVs[part][i * 2 + 0] = pos[6];
+                mCarUVs[part][i * 2 + 1] = pos[7];
+            }
+            else
+            {
+                mCarUVs[part][i * 2 + 0] = 0.0f;
+                mCarUVs[part][i * 2 + 1] = 0.0f;
+            }
+            u8 r = 200, g = 40, b = 40, a = 255;
+            if(colElement)
+            {
+                const Ogre::RGBA* packed = 0;
+                colElement->baseVertexPointerToElement(base, &packed);
+                if(packed)
+                {
+                    const Ogre::uint32 v = *packed;
+                    a = static_cast<u8>((v >> 24) & 0xFF);
+                    r = static_cast<u8>((v >> 16) & 0xFF);
+                    g = static_cast<u8>((v >> 8) & 0xFF);
+                    b = static_cast<u8>(v & 0xFF);
+                    if(a == 0) a = 255;
+                }
+            }
+            mCarColors[part][i * 4 + 0] = r;
+            mCarColors[part][i * 4 + 1] = g;
+            mCarColors[part][i * 4 + 2] = b;
+            mCarColors[part][i * 4 + 3] = a;
+        }
+        vb->unlock();
+        mCarVertCount[part] = count;
+        float minX = 1e30f, minY = 1e30f, minZ = 1e30f, maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+        unsigned long sumR = 0, sumG = 0, sumB = 0;
+        for(u32 i = 0; i < count; ++i)
+        {
+            const float vx = mCarVerts[part][i * 3 + 0];
+            const float vy = mCarVerts[part][i * 3 + 1];
+            const float vz = mCarVerts[part][i * 3 + 2];
+            if(vx < minX) minX = vx; if(vx > maxX) maxX = vx;
+            if(vy < minY) minY = vy; if(vy > maxY) maxY = vy;
+            if(vz < minZ) minZ = vz; if(vz > maxZ) maxZ = vz;
+            sumR += mCarColors[part][i * 4 + 0];
+            sumG += mCarColors[part][i * 4 + 1];
+            sumB += mCarColors[part][i * 4 + 2];
+        }
+        if(count > 0)
+        {
+            WiiDebugLog("[CARMESH] part %d verts=%u bbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f) avgcol=(%u,%u,%u)\n",
+                part, (unsigned)count, minX, minY, minZ, maxX, maxY, maxZ,
+                (unsigned)(sumR / count), (unsigned)(sumG / count), (unsigned)(sumB / count));
+            float umin = 1e30f, umax = -1e30f, vmin = 1e30f, vmax = -1e30f;
+            for(u32 i = 0; i < count; ++i)
+            {
+                const float u = mCarUVs[part][i * 2 + 0];
+                const float v = mCarUVs[part][i * 2 + 1];
+                if(u < umin) umin = u; if(u > umax) umax = u;
+                if(v < vmin) vmin = v; if(v > vmax) vmax = v;
+            }
+            WiiDebugLog("[CARMESH] part %d uv=(%.2f,%.2f)-(%.2f,%.2f)\n", part, umin, vmin, umax, vmax);
+        }
+        else
+        {
+            WiiDebugLog("[CARMESH] upload part %d verts=%u\n", part, (unsigned)count);
+        }
+    }
+
+    void Renderer::renderCarDirect(float x, float y, float z, float yawRad, const float wheelPos[12])
+    {
+        if(!(x == x && y == y && z == z && yawRad == yawRad))
+            return;
+        static int sGroundLog = 0;
+        if(sGroundLog < 6 && !mTerrainDirectVertices.empty())
+        {
+            float ground = -1e30f;
+            float bestD2 = 1e30f;
+            float bestY = 0.0f;
+            const size_t n = mTerrainDirectVertices.size() / 3u;
+            for(size_t i = 0; i < n; ++i)
+            {
+                const float vx = mTerrainDirectVertices[i * 3 + 0];
+                const float vz = mTerrainDirectVertices[i * 3 + 2];
+                const float dx = vx - x;
+                const float dz = vz - z;
+                const float d2 = dx * dx + dz * dz;
+                if(d2 < bestD2)
+                {
+                    bestD2 = d2;
+                    bestY = mTerrainDirectVertices[i * 3 + 1];
+                }
+                if(d2 < 100.0f)
+                {
+                    const float vy = mTerrainDirectVertices[i * 3 + 1];
+                    if(vy > ground)
+                        ground = vy;
+                }
+            }
+            WiiDebugLog("[WII_GROUND] carY=%.1f groundY=%.1f diff=%.1f nearest=%.1f@%.1f\n", y, ground, y - ground, bestY, sqrtf(bestD2));
+            ++sGroundLog;
+        }
+        static int sCarFrameLog = 0;
+        if(sCarFrameLog < 40)
+        {
+            WiiDebugLog("[CARDRAW] body=%.1f,%.1f,%.1f yaw=%.2f w0=%.1f,%.1f,%.1f w3=%.1f,%.1f,%.1f\n",
+                x, y, z, yawRad,
+                wheelPos[0], wheelPos[1], wheelPos[2], wheelPos[9], wheelPos[10], wheelPos[11]);
+            ++sCarFrameLog;
+        }
+        f32 fwdX = mCarForwardX;
+        f32 fwdY = mCarForwardY;
+        f32 fwdZ = mCarForwardZ;
+        const f32 fwdLenSq = fwdX * fwdX + fwdY * fwdY + fwdZ * fwdZ;
+        if(fwdLenSq > 0.0001f)
+        {
+            const f32 invLen = 1.0f / sqrtf(fwdLenSq);
+            fwdX *= invLen;
+            fwdY *= invLen;
+            fwdZ *= invLen;
+        }
+        else
+        {
+            fwdX = -sinf(yawRad);
+            fwdY = 0.0f;
+            fwdZ = -cosf(yawRad);
+        }
+        WiiGX_LoadChaseCamera(x, y, z, fwdX, fwdY, fwdZ,
+            mCameraOffsetX, mCameraOffsetY, mCameraOffsetZ);
+        static bool sCarTexBisectOff = true;
+        if(!mCarTexReady && !sCarTexBisectOff)
+        {
+            Ogre::TexturePtr tex = Ogre::TextureManager::getSingleton().getByName("WiiCarSkin", "tempRes");
+            const Ogre::Texture* texPtr = tex.get();
+            if(texPtr && texPtr->getRawData() && texPtr->getWidth() > 0 && texPtr->getHeight() > 0)
+            {
+                const unsigned int w = texPtr->getWidth();
+                const unsigned int h = texPtr->getHeight();
+                mCarTexPixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+                buildTiledTextureRGB565(&mCarTexPixels[0], w, h, texPtr->getRawData(), texPtr->getFormat());
+                DCFlushRange(&mCarTexPixels[0], mCarTexPixels.size() * sizeof(u16));
+                mCarTexW = w;
+                mCarTexH = h;
+                mCarTexReady = true;
+                WiiDebugLog("[CARMESH] skin ready %ux%u\n", w, h);
+            }
+        }
+        static GXTexObj sCarTexObj;
+        if(mCarTexReady)
+        {
+            GX_InitTexObj(&sCarTexObj, &mCarTexPixels[0], mCarTexW, mCarTexH, GX_TF_RGB565, GX_REPEAT, GX_REPEAT, GX_FALSE);
+            GX_InitTexObjLOD(&sCarTexObj, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE, GX_ANISO_1);
+            GX_LoadTexObj(&sCarTexObj, GX_TEXMAP0);
+            GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+            GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+            GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+            GX_SetNumTexGens(1);
+            GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+            GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+        }
+        else
+        {
+            GX_SetVtxDesc(GX_VA_TEX0, GX_NONE);
+            GX_SetNumTexGens(0);
+            GX_SetNumTevStages(1);
+            GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+            GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+        }
+        const float cosY = cosf(yawRad);
+        const float sinY = sinf(yawRad);
+        for(int part = 0; part < 5; ++part)
+        {
+            const u32 count = mCarVertCount[part];
+            if(count < 3)
+                continue;
+            float anchorX = x, anchorY = y, anchorZ = z;
+            u8 pr = 200, pg = 30, pb = 30;
+            if(part > 0)
+            {
+                const float wx = wheelPos[(part - 1) * 3 + 0];
+                const float wy = wheelPos[(part - 1) * 3 + 1];
+                const float wz = wheelPos[(part - 1) * 3 + 2];
+                if(!(wx == wx && wy == wy && wz == wz))
+                    continue;
+                anchorX = wx;
+                anchorY = wy;
+                anchorZ = wz;
+                pr = 25; pg = 25; pb = 25;
+            }
+            GX_Begin(GX_TRIANGLES, GX_VTXFMT0, static_cast<u16>(count));
+            for(u32 i = 0; i < count; ++i)
+            {
+                const float lx = mCarVerts[part][i * 3 + 0];
+                const float ly = mCarVerts[part][i * 3 + 1];
+                const float lz = mCarVerts[part][i * 3 + 2];
+                GX_Position3f32(anchorX + lx * cosY + lz * sinY,
+                                anchorY + ly,
+                                anchorZ - lx * sinY + lz * cosY);
+                if(mCarTexReady)
+                    GX_Color4u8(255, 255, 255, 255);
+                else
+                    GX_Color4u8(pr, pg, pb, 255);
+                if(mCarTexReady)
+                    GX_TexCoord2f32(mCarUVs[part][i * 2 + 0], mCarUVs[part][i * 2 + 1]);
+            }
+            GX_End();
+        }
+    }
+
     void Renderer::setTerrainTextureName(const std::string& textureName)
     {
         if(textureName.empty())
@@ -934,58 +1319,25 @@ namespace WiiGX
     void Renderer::updateCameraFromInput()
     {
         static u32 sPrevHeld = 0;
-        static u32 sPrevGCHeld = 0;
 
         WPAD_ScanPads();
-        PAD_ScanPads();
+        // NOTE: no PAD_ScanPads/PAD_Buttons* here: GameCube PAD was never
+        // initialized (no PAD_Init) and PAD_Read jumps through a null SI
+        // vector -> ISI at 0x00000000. Debug camera is Wiimote-only.
+        // NOTE: camera no longer moves from input. Controls drive the car;
+        // the chase camera follows the car yaw/position every frame.
+        // Buttons 1/2 still cycle the terrain render stage for diagnostics.
         const u32 held = WPAD_ButtonsHeld(0);
         const u32 down = WPAD_ButtonsDown(0);
-        const u32 gcHeld = PAD_ButtonsHeld(0);
-        const u32 gcDown = PAD_ButtonsDown(0);
         const u32 rising = held & ~sPrevHeld;
-        const u32 gcRising = gcHeld & ~sPrevGCHeld;
 
-        const float speed = 100.0f;
-        const float yawStep = 1.5f;
+        mCameraOffsetX = 0.0f;
+        mCameraOffsetY = 0.0f;
+        mCameraOffsetZ = 0.0f;
+        gCameraYawDeg = 0.0f;
+        gUseGameplayCameraMode = true;
 
-        if(held & WPAD_BUTTON_UP)    mCameraOffsetZ -= speed;
-        if(held & WPAD_BUTTON_DOWN)  mCameraOffsetZ += speed;
-        if(gcHeld & PAD_BUTTON_UP)   mCameraOffsetZ -= speed;
-        if(gcHeld & PAD_BUTTON_DOWN) mCameraOffsetZ += speed;
-
-        if(held & WPAD_BUTTON_A)     mCameraOffsetY += speed;
-        if(held & WPAD_BUTTON_B)     mCameraOffsetY -= speed;
-        if(gcHeld & PAD_BUTTON_A)    mCameraOffsetY += speed;
-        if(gcHeld & PAD_BUTTON_B)    mCameraOffsetY -= speed;
-
-        if(gUseGameplayCameraMode)
-        {
-            if(held & WPAD_BUTTON_LEFT)   gCameraYawDeg -= yawStep;
-            if(held & WPAD_BUTTON_RIGHT)  gCameraYawDeg += yawStep;
-            if(gcHeld & PAD_BUTTON_LEFT)  gCameraYawDeg -= yawStep;
-            if(gcHeld & PAD_BUTTON_RIGHT) gCameraYawDeg += yawStep;
-        }
-        else
-        {
-            if(held & WPAD_BUTTON_LEFT)   mCameraOffsetX -= speed;
-            if(held & WPAD_BUTTON_RIGHT)  mCameraOffsetX += speed;
-            if(gcHeld & PAD_BUTTON_LEFT)  mCameraOffsetX -= speed;
-            if(gcHeld & PAD_BUTTON_RIGHT) mCameraOffsetX += speed;
-        }
-
-        if((down & WPAD_BUTTON_PLUS) || (gcDown & PAD_TRIGGER_L))
-        {
-            gUseGameplayCameraMode = true;
-            WiiDebugLog("[CAM_MODE] gameplay\n");
-        }
-        if((down & WPAD_BUTTON_MINUS) || (gcDown & PAD_TRIGGER_R))
-        {
-            gUseGameplayCameraMode = false;
-            WiiDebugLog("[CAM_MODE] offset\n");
-        }
-
-        if((down & WPAD_BUTTON_1) || (down & WPAD_BUTTON_2) || (rising & WPAD_BUTTON_1) || (rising & WPAD_BUTTON_2) ||
-           (gcDown & PAD_BUTTON_X) || (gcDown & PAD_BUTTON_Y) || (gcRising & PAD_BUTTON_X) || (gcRising & PAD_BUTTON_Y))
+        if((down & WPAD_BUTTON_1) || (down & WPAD_BUTTON_2) || (rising & WPAD_BUTTON_1) || (rising & WPAD_BUTTON_2))
         {
             gTerrainPipelineStage = getNextTerrainPipelineStage(gTerrainPipelineStage);
             WiiDebugLog("[TERRAIN_PIPELINE] stage=%d (%s)\n",
@@ -994,7 +1346,6 @@ namespace WiiGX
         }
 
         sPrevHeld = held;
-        sPrevGCHeld = gcHeld;
     }
 
     void Renderer::renderTerrainBuffer()
@@ -1105,9 +1456,9 @@ namespace WiiGX
                 static_cast<unsigned int>(vertexCount));
         }
 
-        const f32 useX = mCarStartX != 0.0f ? mCarStartX : mTerrainFocusX;
-        const f32 useY = mCarStartY != 0.0f ? mCarStartY : mTerrainFocusY;
-        const f32 useZ = mCarStartZ != 0.0f ? mCarStartZ : mTerrainFocusZ;
+        const f32 useX = mPlayerValid ? mPlayerX : (mCarStartX != 0.0f ? mCarStartX : mTerrainFocusX);
+        const f32 useY = mPlayerValid ? mPlayerY : (mCarStartY != 0.0f ? mCarStartY : mTerrainFocusY);
+        const f32 useZ = mPlayerValid ? mPlayerZ : (mCarStartZ != 0.0f ? mCarStartZ : mTerrainFocusZ);
 
         f32 fwdX = mCarForwardX;
         f32 fwdY = mCarForwardY;
@@ -1127,9 +1478,9 @@ namespace WiiGX
             fwdZ = -1.0f;
         }
 
-        const f32 cameraBackDist = 160.0f;
-        const f32 cameraHeight = 55.0f;
-        const f32 lookAheadDist = 240.0f;
+        const f32 cameraBackDist = 65.0f;
+        const f32 cameraHeight = 15.0f;
+        const f32 lookAheadDist = 120.0f;
 
         static int sCamLogCounter = 0;
         if(sCamLogCounter < 3)
@@ -1162,13 +1513,17 @@ namespace WiiGX
         const f32 centerZ = (minZ + maxZ) * 0.5f;
 
         const bool fixedCam = kForceTransformIsolation ? true : (gWiiTerrainDiagStage <= 3);
-        const f32 focusX = fixedCam ? centerX : (useX + fwdX * lookAheadDist + mCameraOffsetX);
-        const f32 focusY = fixedCam ? centerY : (useY + 15.0f + mCameraOffsetY);
-        const f32 focusZ = fixedCam ? centerZ : (useZ + fwdZ * lookAheadDist + mCameraOffsetZ);
+        const float yawRadCam = gCameraYawDeg * 0.01745329251f;
+        float camOffX = 0.0f, camOffZ = 0.0f, lookOffX = 0.0f, lookOffZ = 0.0f;
+        WiiGX_RotateXZ(-fwdX * cameraBackDist, -fwdZ * cameraBackDist, yawRadCam, &camOffX, &camOffZ);
+        WiiGX_RotateXZ(fwdX * lookAheadDist, fwdZ * lookAheadDist, yawRadCam, &lookOffX, &lookOffZ);
+        const f32 focusX = fixedCam ? centerX : (useX + lookOffX + mCameraOffsetX);
+        const f32 focusY = fixedCam ? centerY : (useY + 6.0f + mCameraOffsetY);
+        const f32 focusZ = fixedCam ? centerZ : (useZ + lookOffZ + mCameraOffsetZ);
         guVector camera = {
-            fixedCam ? centerX : (useX - fwdX * cameraBackDist + mCameraOffsetX),
+            fixedCam ? centerX : (useX + camOffX + mCameraOffsetX),
             fixedCam ? (maxY + 900.0f) : (useY + cameraHeight + mCameraOffsetY),
-            fixedCam ? centerZ : (useZ - fwdZ * cameraBackDist + mCameraOffsetZ)
+            fixedCam ? centerZ : (useZ + camOffZ + mCameraOffsetZ)
         };
         guVector up = {0.0f, 1.0f, 0.0f};
         guVector look = {focusX, focusY, focusZ};
@@ -1575,11 +1930,11 @@ namespace WiiGX
                         ++invalid;
                     lastValid = static_cast<u16>(vi);
 
-                    const float rx = (mTerrainDirectVertices[vi * 3 + 0] - centerX) - mCameraOffsetX;
-                    const float fy = (mTerrainDirectVertices[vi * 3 + 1] - centerY) - mCameraOffsetY;
-                    const float rz = (mTerrainDirectVertices[vi * 3 + 2] - centerZ - 1200.0f) - mCameraOffsetZ;
-                    const float fx = rx * cYaw - rz * sYaw;
-                    const float fz = rx * sYaw + rz * cYaw;
+                    const float rx = mTerrainDirectVertices[vi * 3 + 0];
+                    const float fy = mTerrainDirectVertices[vi * 3 + 1];
+                    const float rz = mTerrainDirectVertices[vi * 3 + 2];
+                    const float fx = rx;
+                    const float fz = rz;
                     const float wy = mTerrainDirectVertices[vi * 3 + 1];
 
                     const s16 sx = (fx < -32768.0f) ? static_cast<s16>(-32768) : ((fx > 32767.0f) ? static_cast<s16>(32767) : static_cast<s16>(fx));

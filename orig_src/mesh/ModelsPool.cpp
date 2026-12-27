@@ -9,6 +9,11 @@
 #include "../tools/OgreTools.h"
 
 #include "../loaders/DE2Loader.h"
+#include "../loaders/TEXLoader.h"
+
+#if defined(WII) || defined(__wii__)
+#include "../../wii_stubs/OGRE/WiiGXRenderer.h"
+#endif
 
 
 #include "StaticMeshProcesser.h"
@@ -216,14 +221,43 @@ Ogre::Entity * ModelsPool::createEntityFromMSH(MSHData& source, const std::strin
 void ModelsPool::getCopyOfVehicle(const GameState& gameState, const std::string& vehicleName, Ogre::Entity* vehicleModel[5])
 {
 #if defined(WII) || defined(__wii__)
-    (void)gameState;
-    (void)vehicleName;
+    WiiDebugLog("[MODEL] getCopyOfVehicle: Wii direct upload for '%s'\n", vehicleName.c_str());
+    {
+        std::string carName = gameState.getSTRPowerslide().getValue(vehicleName + " parameters", "car", "feral max");
+        std::string de2Path = gameState.getSTRPowerslide().getValue(carName + " parameters", "base directory", "feral max");
+        std::set<char> delim;
+        delim.insert('\\');
+        std::vector<std::string> pathComponents = Tools::splitpath(de2Path, delim, false);
+        std::string de2Name = gameState.getSTRPowerslide().getValue(carName + " parameters", "de2 filename", "car.de2");
+        ModelsPool::vehicleModel loadedModel;
+        loadVehicle(gameState.getPFLoaderData(), loadedModel, "data/cars/" + pathComponents[pathComponents.size() - 1], de2Name);
+        {
+            std::string carPath = pathComponents[pathComponents.size() - 1];
+            std::string carSkinName = gameState.getSTRPowerslide().getValue(carName + " parameters", "texture name", "feral max texture");
+            carSkinName += "_m_1.tex";
+            TEXLoader().load(gameState.getPFLoaderData(), "data/cars/" + carPath + "/textures/default/" + vehicleName, carSkinName, "WiiCarSkin", gameState.getX2LUTs(), gameState.getX4LUTs(), TEMP_RESOURCE_GROUP_NAME, gameState.getGamma(), gameState.getDoUpscale());
+            WiiDebugLog("[MODEL] car skin load attempted '%s'\n", carSkinName.c_str());
+            {
+                Ogre::TexturePtr probe = Ogre::TextureManager::getSingleton().getByName("WiiCarSkin", TEMP_RESOURCE_GROUP_NAME);
+                const Ogre::Texture* pp = probe.get();
+                WiiDebugLog("[MODEL] WiiCarSkin state w=%u h=%u data=%d\n",
+                    pp ? pp->getWidth() : 0, pp ? pp->getHeight() : 0, (pp && pp->getRawData()) ? 1 : 0);
+            }
+        }
+        for(size_t q = 0; q < 5; ++q)
+        {
+            Ogre::Entity* ent = loadedModel.mVehicleModel[q];
+            if(ent && ent->getMesh() && ent->getMesh()->sharedVertexData)
+                WiiGX::Renderer::getInstance().uploadCarPart(static_cast<int>(q), ent->getMesh().get());
+            else
+                WiiDebugLog("[MODEL] car part %u missing, skipped\n", (unsigned)q);
+        }
+    }
     for(size_t q = 0; q < 5; ++q)
     {
         Ogre::String fallbackName = nameGenMeshes.generate();
         vehicleModel[q] = mSceneMgr->createEntity(fallbackName, Ogre::SceneManager::PT_SPHERE);
     }
-    WiiDebugLog("[MODEL] getCopyOfVehicle: Wii fallback spheres\n");
     return;
 #endif
 

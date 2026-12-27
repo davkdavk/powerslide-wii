@@ -40,6 +40,9 @@ public:
 
     Ogre::SceneNode* getModelNode(){return mModelNode;}
     Ogre::SceneNode* getModelNode() const{return mModelNode;}
+    Ogre::Entity* getModelEntity(int index){return (index >= 0 && index < 5) ? mModelEntity[index] : NULL;}
+    Ogre::Entity* getWheelEntity(int index){return (index >= 0 && index < InitialVehicleSetup::mWheelsAmount) ? mWheelEntitys[index] : NULL;}
+    Ogre::SceneNode* getWheelNode(int index){return (index >= 0 && index < InitialVehicleSetup::mWheelsAmount) ? mWheelNodes[index] : NULL;}
 
     //for time trial ghost
     const Ogre::SceneNode *const* getWheelNodes() const{return mWheelNodes;}

@@ -22,6 +22,7 @@
 #include "../WiiDebugLog.h"
 #include "../WiiMemoryBudget.h"
 #include "../../wii_stubs/OGRE/WiiGXRenderer.h"
+#include "../../wii_stubs/WiiInput.h"
 #include <malloc.h>
 #endif
 
@@ -694,12 +695,10 @@ void BaseRaceMode::initModel(LoaderListener* loaderListener)
     WiiDebugLog("[RACE] models pool initialized\n");
 
 #if defined(WII_NATIVE_ASSET_PIPELINE)
-    WiiDebugLog("[RACE] WII_NATIVE_ASSET_PIPELINE active: stubbing vehicle/AI init\n");
-    Ogre::LogManager::getSingleton().logMessage(Ogre::LML_NORMAL, "[BaseRaceMode::initModel]: vehicle/AI init skipped for native Wii asset pipeline");
+    WiiDebugLog("[RACE] WII_NATIVE_ASSET_PIPELINE active: player-only vehicle init\n");
+    Ogre::LogManager::getSingleton().logMessage(Ogre::LML_NORMAL, "[BaseRaceMode::initModel]: player-only init for Wii M4");
     if(loaderListener)
-        loaderListener->loadState(0.9f, "vehicle and ai stubs active");
-    WiiDebugLog("[RACE] initModel exit (stubbed)\n");
-    return;
+        loaderListener->loadState(0.9f, "player vehicle init");
 #endif
 #endif
 
@@ -715,6 +714,46 @@ void BaseRaceMode::initModel(LoaderListener* loaderListener)
     {
         Ogre::LogManager::getSingleton().logMessage(Ogre::LML_CRITICAL, "[BaseRaceMode::initModel]: missing player PHY setup, using fallback");
     }
+
+#if defined(WII) || defined(__wii__)
+    {
+        for(size_t s = 0; s < initialSetups.size() && s < 12; ++s)
+        {
+            const Ogre::Vector3 st = initialSetups[s].mTrackPosition.getTrans();
+            WiiDebugLog("[RACE] grid slot %u trans=%.1f,%.1f,%.1f\n",
+                (unsigned)s, st.x, st.y, st.z);
+        }
+        const Ogre::Vector3 t = playerSetup->mTrackPosition.getTrans();
+        WiiDebugLog("[RACE] player setup idx=%u of %u trans=%.1f,%.1f,%.1f\n",
+            (unsigned)playerSetupIndex, (unsigned)initialSetups.size(), t.x, t.y, t.z);
+        const bool finiteT = (t.x == t.x) && (t.y == t.y) && (t.z == t.z);
+        if(finiteT)
+        {
+            float surfaceY = t.y;
+            float surfaceX = t.x;
+            float surfaceZ = t.z;
+            const std::vector<Ogre::Vector3>& trackPts = mModeContext.mGameState.getPlayerCar().getLapUtils().getTrackPositionsDebug();
+            if(!trackPts.empty())
+            {
+                float best = 1e30f;
+                for(size_t ti = 0; ti < trackPts.size(); ++ti)
+                {
+                    const float dx = trackPts[ti].x - t.x;
+                    const float dz = trackPts[ti].z - t.z;
+                    const float d2 = dx * dx + dz * dz;
+                    if(d2 < best) { best = d2; surfaceY = trackPts[ti].y; surfaceX = trackPts[ti].x; surfaceZ = trackPts[ti].z; }
+                }
+                WiiDebugLog("[RACE] Wii centerline snap dist=%.1f\n", sqrtf(best));
+            }
+            playerSetup->mTrackPosition.setTrans(Ogre::Vector3(surfaceX, surfaceY + 3.0f, surfaceZ));
+            playerSetup->mInitialImpulseLinear = Ogre::Vector3::ZERO;
+            playerSetup->mInitialImpulseLinearInc = Ogre::Vector3::ZERO;
+            playerSetup->mInitialImpulseRot = Ogre::Vector3::ZERO;
+            playerSetup->mInitialImpulseRotInc = Ogre::Vector3::ZERO;
+            WiiDebugLog("[RACE] Wii spawn on surface=%.1f lift=%.1f, impulses zeroed\n", surfaceY, surfaceY + 3.0f);
+        }
+    }
+#endif
 
     if(loaderListener)
         loaderListener->loadState(0.8f, "player model loading");
@@ -815,6 +854,9 @@ void BaseRaceMode::initModel(LoaderListener* loaderListener)
     WiiDebugLog("[RACE] before AI init loop\n");
 #endif
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    WiiDebugLog("[RACE] Wii M4: AI init skipped, player-only\n");
+#else
     for(size_t q = 0; q < mModeContext.mGameState.getAICountInRace(); ++q)
     {
         PSAICar& aiCar = mModeContext.mGameState.getAICar(q);
@@ -860,6 +902,7 @@ void BaseRaceMode::initModel(LoaderListener* loaderListener)
         if(loaderListener)
             loaderListener->loadState(0.81f + 0.09f * static_cast<float>(q) / static_cast<float>(mModeContext.mGameState.getAICountInRace()), "ai model loaded");
     }
+#endif
 
 #if defined(WII) || defined(__wii__)
     WiiDebugLog("[RACE] after AI init loop\n");
@@ -1136,7 +1179,167 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
     mUIRace->setPointerPosition(playerPhysics->getOriginalSteering(), mModeContext.mGameState.getPlayerCar().getBrake());
 #endif
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    WiiInput::Update();
+    {
+        static bool sAutoDriveChecked = false;
+        static bool sAutoDrive = false;
+        if(!sAutoDriveChecked)
+        {
+            sAutoDriveChecked = true;
+            FILE* probe = fopen("sd:/autodrive.txt", "rb");
+            if(probe)
+            {
+                sAutoDrive = true;
+                fclose(probe);
+            }
+            WiiDebugLog("[WII_AUTO] autodrive=%d\n", sAutoDrive ? 1 : 0);
+        }
+        WiiInput::InputManager& wiiIn = WiiInput::InputManager::getInstance();
+        if(!mModeContext.mGameState.getRaceStarted())
+        {
+            mModeContext.mGameState.getPlayerCar().raceStarted();
+            mModeContext.mGameState.getPlayerCar().getLapUtils().resetLapTimer();
+            mModeContext.mGameState.setRaceStarted(true);
+            WiiDebugLog("[WII_RACE] auto-started for Wii bring-up\n");
+        }
+        const float stickX = wiiIn.getStickX(0);
+        playerPhysics->setSteering(stickX);
+        playerPhysics->setSteeringLeft(stickX < -0.25f);
+        playerPhysics->setSteeringRight(stickX > 0.25f);
+        const bool accel = sAutoDrive ? true : (wiiIn.isButtonPressed(0, WiiInput::InputManager::CLASSIC_BTN_A)
+            || wiiIn.isButtonPressed(0, WiiInput::InputManager::NUNCHUK_BTN_Z));
+        const bool brake = wiiIn.isButtonPressed(0, WiiInput::InputManager::CLASSIC_BTN_B)
+            || wiiIn.isButtonPressed(0, WiiInput::InputManager::NUNCHUK_BTN_C);
+        playerPhysics->setThrottle(accel ? 1.0f : 0.0f);
+        playerPhysics->setBrakes(brake ? 1.0f : 0.0f);
+        if(wiiIn.isButtonJustPressed(0, WiiInput::InputManager::CLASSIC_BTN_PLUS))
+        {
+            if(mModeContext.mGameState.isGamePaused())
+                mModeContext.mGameState.resetGamePaused();
+            else
+                mModeContext.mGameState.setGamePaused();
+        }
+        static int sInputLog = 0;
+        if(sInputLog < 5)
+        {
+            WiiDebugLog("[WII_INPUT] stick=%.2f accel=%d brake=%d\n", stickX, accel ? 1 : 0, brake ? 1 : 0);
+            ++sInputLog;
+        }
+    }
+#endif
+
     mWorld->timeStep(mModeContext.mGameState);
+
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    {
+        WiiGX::Renderer& gx = WiiGX::Renderer::getInstance();
+        Ogre::SceneNode* playerNode = mModeContext.mGameState.getPlayerCar().getModelNode();
+        Ogre::Vector3 carPos = Ogre::Vector3::ZERO;
+        bool haveCar = false;
+        if(playerNode)
+        {
+            carPos = playerNode->getPosition();
+            if(carPos.x == carPos.x && carPos.y == carPos.y && carPos.z == carPos.z)
+            {
+                haveCar = true;
+                gx.setPlayerPosF32(carPos.x, carPos.y, carPos.z);
+            }
+            static int sCarLog = 0;
+            if(sCarLog < 10)
+            {
+                WiiDebugLog("[WII_CAR] pos=%.1f,%.1f,%.1f\n", carPos.x, carPos.y, carPos.z);
+                if(sCarLog == 0)
+                {
+                    const DE2::AABB& cbox = mStaticMeshProcesser.getBoundingBoxAABB();
+                    WiiDebugLog("[WII_SPACE] colbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f)\n",
+                        cbox.min.x, cbox.min.y, cbox.min.z,
+                        cbox.max.x, cbox.max.y, cbox.max.z);
+                    const std::vector<Ogre::Vector3>& tp = mModeContext.mGameState.getPlayerCar().getLapUtils().getTrackPositionsDebug();
+                    if(!tp.empty())
+                    {
+                        Ogre::Vector3 tmin = tp[0], tmax = tp[0];
+                        for(size_t ti = 1; ti < tp.size(); ++ti)
+                        {
+                            if(tp[ti].x < tmin.x) tmin.x = tp[ti].x; if(tp[ti].x > tmax.x) tmax.x = tp[ti].x;
+                            if(tp[ti].y < tmin.y) tmin.y = tp[ti].y; if(tp[ti].y > tmax.y) tmax.y = tp[ti].y;
+                            if(tp[ti].z < tmin.z) tmin.z = tp[ti].z; if(tp[ti].z > tmax.z) tmax.z = tp[ti].z;
+                        }
+                        WiiDebugLog("[WII_SPACE] trackbox=(%.1f,%.1f,%.1f)-(%.1f,%.1f,%.1f)\n",
+                            tmin.x, tmin.y, tmin.z, tmax.x, tmax.y, tmax.z);
+                    }
+                }
+                Ogre::Ray downRay(Ogre::Vector3(carPos.x, carPos.y + 50.0f, carPos.z), Ogre::Vector3(0.0f, -1.0f, 0.0f));
+                Ogre::Vector3 hitPt = Ogre::Vector3::ZERO;
+                short hitPart = -1, hitTri = -1;
+                const bool hit = mStaticMeshProcesser.performPointCollisionDetection(downRay, hitPt, hitPart, hitTri);
+                WiiDebugLog("[WII_GROUNDTRUTH] hit=%d y=%.1f part=%d tri=%d\n", hit ? 1 : 0, hitPt.y, (int)hitPart, (int)hitTri);
+                PhysicsVehicle* pv = mModeContext.mGameState.getPlayerCar().getPhysicsVehicle();
+                if(pv)
+                {
+                    WiiDebugLog("[WII_WHEEL] bl_col=%d br_col=%d bl_sus=%.2f br_sus=%.2f bl_terr=%d br_terr=%d\n",
+                        pv->getWheelBackLCollision() ? 1 : 0, pv->getWheelBackRCollision() ? 1 : 0,
+                        pv->getSuspensionHeight(1), pv->getSuspensionHeight(0),
+                        (int)pv->getWheelBackLTerrainIndex(), (int)pv->getWheelBackRTerrainIndex());
+                }
+                const std::vector<Ogre::Vector3>& trackPts = mModeContext.mGameState.getPlayerCar().getLapUtils().getTrackPositionsDebug();
+                if(!trackPts.empty())
+                {
+                    float best = 1e30f;
+                    float bestY = 0.0f;
+                    for(size_t ti = 0; ti < trackPts.size(); ++ti)
+                    {
+                        const float dx = trackPts[ti].x - carPos.x;
+                        const float dz = trackPts[ti].z - carPos.z;
+                        const float d2 = dx * dx + dz * dz;
+                        if(d2 < best) { best = d2; bestY = trackPts[ti].y; }
+                    }
+                    WiiDebugLog("[WII_TRACK] pts=%u nearest=%.1f@%.1f\n", (unsigned)trackPts.size(), bestY, sqrtf(best));
+                }
+                else
+                {
+                    WiiDebugLog("[WII_TRACK] no centerline points\n");
+                }
+                ++sCarLog;
+            }
+        }
+        gx.setFramePresentEnabled(true);
+        gx.beginFrame();
+        gx.renderTerrainBuffer();
+        if(haveCar)
+        {
+            PSPlayerCar& playerCar = mModeContext.mGameState.getPlayerCar();
+            Ogre::SceneNode* bodyNode = playerCar.getModelNode();
+            Ogre::Vector3 fwd = Ogre::Vector3::NEGATIVE_UNIT_Z;
+            if(bodyNode)
+                fwd = bodyNode->_getDerivedOrientation() * Ogre::Vector3::NEGATIVE_UNIT_Z;
+            if(fwd.x == fwd.x && fwd.y == fwd.y && fwd.z == fwd.z)
+                gx.setCarForwardDirF32(fwd.x, fwd.y, fwd.z);
+            const float yaw = (fwd.x == fwd.x && fwd.z == fwd.z) ? atan2f(fwd.x, fwd.z) : 0.0f;
+            static int sYawLog = 0;
+            if(sYawLog < 10)
+            {
+                WiiDebugLog("[WII_YAW] fwd=%.2f,%.2f,%.2f yaw=%.2f\n", fwd.x, fwd.y, fwd.z, yaw);
+                ++sYawLog;
+            }
+            float wheelPos[12] = {0};
+            PhysicsVehicle* wheelPV = playerCar.getPhysicsVehicle();
+            if(wheelPV)
+            {
+                for(int w = 0; w < 4; ++w)
+                {
+                    const Ogre::Vector3 wp = wheelPV->getWheelSuspensionGlobal(w);
+                    wheelPos[w * 3 + 0] = wp.x;
+                    wheelPos[w * 3 + 1] = wp.y;
+                    wheelPos[w * 3 + 2] = -wp.z;
+                }
+            }
+            gx.renderCarDirect(carPos.x, carPos.y, carPos.z, yaw, wheelPos);
+        }
+        gx.endFrame();
+        gx.setFramePresentEnabled(false);
+    }
+#endif
 
     Ogre::LogManager::getSingleton().logMessage(Ogre::LML_TRIVIAL, "[BaseRaceMode::frameStarted]: Exit");
 }
@@ -1411,7 +1614,12 @@ void BaseRaceMode::timeStepBefore(Physics * physics)
     if(!mModeContext.mGameState.getRaceFinished())
         mModeContext.mGameState.getPlayerCar().getLapUtils().checkCheckPoints(playerPos, mModeContext.mGameState.getSpeedCheatUsed());
 
+#if defined(WII) || defined(__wii__)
+    if(mModeContext.mGameState.getPlayerCar().getLapUtils().hasLapData() && mModeContext.mGameState.getArrowNode())
+        mModeContext.mGameState.getArrowNode()->setOrientation(mModeContext.mGameState.getPlayerCar().getLapUtils().getArrowOrientation(playerPos, playerDir));
+#else
     mModeContext.mGameState.getArrowNode()->setOrientation(mModeContext.mGameState.getPlayerCar().getLapUtils().getArrowOrientation(playerPos, playerDir));
+#endif
 
     if(!mModeContext.mGameState.isGamePaused())
     {
@@ -1424,6 +1632,7 @@ void BaseRaceMode::timeStepBefore(Physics * physics)
             {
 #if defined(WII) || defined(__wii__)
                 WiiDebugLog("[RACE] timeStepBefore: ai idx=%u model node is null, skipping lap check\n", static_cast<unsigned int>(q));
+                continue;
 #endif
             }
             else if(!mModeContext.mGameState.getRaceFinished())

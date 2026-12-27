@@ -1,6 +1,11 @@
 
 #include "CollisionDetection.h"
 
+#if defined(WII) || defined(__wii__)
+#include "../WiiDebugLog.h"
+static size_t sColVisits = 0;
+#endif
+
 void CollisionDetection::init(const DE2::DE2_File& de2File)
 {
     mCollisionGobal = de2File.CollisionInfo_Global;
@@ -30,6 +35,22 @@ void CollisionDetection::init(const DE2::DE2_File& de2File)
 
 void CollisionDetection::performCollisionDetection(const Ogre::Vector3& pos, const Ogre::Vector3& coreBaseGlobal, Ogre::Real collisionDistance)
 {
+#if defined(WII) || defined(__wii__)
+    static int sColLog = 0;
+    const bool colVerbose = (sColLog < 2);
+    sColVisits = 0;
+    if(colVerbose) WiiDebugLog("[COL] enter dist=%.1f global=%u parts=%u pos=%.1f,%.1f,%.1f\n",
+        collisionDistance, (unsigned)mCollisionGobal.size(), (unsigned)mCollisionParts.size(), pos.x, pos.y, pos.z);
+#endif
+    if(mCollisionGobal.empty() || mCollisionParts.empty())
+    {
+#if defined(WII) || defined(__wii__)
+        if(colVerbose) WiiDebugLog("[COL] empty tree, skip\n");
+        ++sColLog;
+#endif
+        mFoundCollisions.clear();
+        return;
+    }
     mFoundCollisions.clear();
     mFoundCollisions.reserve(20);
 
@@ -65,6 +86,10 @@ void CollisionDetection::performCollisionDetection(const Ogre::Vector3& pos, con
         Ogre::Vector3 someVector = (coreBaseGlobal - pointA);
         mFoundCollisions[q].mIsFarFromCoreBase = (someVector.dotProduct(mFoundCollisions[q].mNormal)) <= 0.0f;
     }
+#if defined(WII) || defined(__wii__)
+    if(colVerbose) WiiDebugLog("[COL] exit found=%u visits=%u\n", (unsigned)mFoundCollisions.size(), (unsigned)sColVisits);
+    ++sColLog;
+#endif
 }
 
 bool CollisionDetection::collideSphere(const Ogre::Vector3& spherePos, Ogre::Real radius, Ogre::Real tol,
@@ -416,6 +441,11 @@ Ogre::Vector3 CollisionDetection::getOnlyNegative(const Ogre::Vector3& a, const 
 
 void CollisionDetection::broadSearch(const DE2::DE2_CollisionInfo& subTree, const Ogre::Vector3& pos)
 {
+#if defined(WII) || defined(__wii__)
+    ++sColVisits;
+    if((sColVisits & 0xFFFFF) == 0)
+        WiiDebugLog("[COL] broadSearch visits=%u (still going)\n", (unsigned)sColVisits);
+#endif
     Ogre::Vector3 maxDiff = convert(subTree.aabb.max) - pos;
     Ogre::Vector3 minDiff = pos - convert(subTree.aabb.min);
     Ogre::Real sqrLen = getOnlyNegative(minDiff, maxDiff).squaredLength();
