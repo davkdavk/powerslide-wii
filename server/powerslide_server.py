@@ -21,6 +21,7 @@ import configparser
 import html
 import json
 import logging
+import math
 import random
 import os
 import socket
@@ -30,7 +31,7 @@ import time
 from collections import deque
 
 LOG = logging.getLogger('powerslide')
-VERSION = '1.6'
+VERSION = '1.7'
 EJECTED, JOINED, LEFT, NEW_HOST, CLOSED_BY_HOST = 1, 2, 4, 8, 16
 REGULAR, RACE_TIME, RACE_TIME_AI, CHEATS = range(4)  # MultiplayerLobbyDataType
 MAX_MESSAGE = 64 * 1024
@@ -536,10 +537,92 @@ class Original:
         self.id = 0
 
 
+def turn(a, b):
+    """The turn b followed by the turn a, both x, y, z, w."""
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz)
+
+
+def turned(vector):
+    """The turn around this axis, by its length."""
+    size = math.sqrt(sum(v * v for v in vector))
+    part = math.sin(size / 2) / size if size > 1e-6 else 0.5
+    return vector[0] * part, vector[1] * part, vector[2] * part, math.cos(size / 2)
+
+
+def between(old, new):
+    """What turns old into new, as an axis with the angle for its length."""
+    x, y, z, w = turn(new, (-old[0], -old[1], -old[2], old[3]))
+    if w < 0:
+        x, y, z, w = -x, -y, -z, -w
+    size = math.sqrt(x * x + y * y + z * z)
+    part = 2 * math.atan2(size, w) / size if size > 1e-6 else 2
+    return x * part, y * part, z * part
+
+
+class Track:
+    """Where a car is at any moment. News of it comes a few times a second and not evenly. The original works out the speed of a
+    car from the last two places it was told, so between the news it has to be told a smooth way. This goes on from the last
+    news by speed and turn, and lets what was wrong before fade away."""
+    # The other versions tell their speed as an impulse: mass 45, 60 steps a second. For turns it is measured, z the other way.
+    SPEED, TURN = 0.75, 0.016
+    AHEAD, FADE = 0.6, 9.0
+
+    def __init__(self):
+        self.stamp, self.offset, self.data = None, 0, {}
+        self.place, self.speed, self.around, self.spin = (0, 0, 0), (0, 0, 0), (0, 0, 0, 1), (0, 0, 0)
+        self.news, self.since = 0, 0
+        self.off, self.drift, self.askew, self.swing = ((0, 0, 0),) * 4
+
+    def heard(self, data, now):
+        stamp = float(data['timestamp']) / 1000
+        if self.stamp is not None and stamp <= self.stamp:
+            return
+        place, speed, spin = ([float(data[k + a]) for a in 'xyz'] for k in ('', 'vel', 'velang'))
+        around = [float(data['rot' + a]) for a in 'xyzw']
+        size = math.sqrt(sum(v * v for v in around))
+        if not size > 0.01 or not all(-1e5 < v < 1e5 for v in place + speed + spin):
+            return
+        # The sender's clock, by the news that came quickest.
+        offset = now - stamp
+        fresh = self.stamp is None or abs(offset - self.offset) > 1
+        shown = None if fresh else self.moment(now)
+        self.offset = offset if fresh or offset < self.offset else self.offset + (offset - self.offset) * 0.02
+        self.stamp, self.news, self.data = stamp, stamp + self.offset, data
+        self.place, self.around = place, [v / size for v in around]
+        self.speed = [v / self.SPEED for v in speed[:2]] + [-speed[2] / self.SPEED]
+        self.spin = [v * self.TURN for v in spin[:2]] + [-spin[2] * self.TURN]
+        self.off = self.drift = self.askew = self.swing = (0, 0, 0)
+        if shown:
+            here = self.moment(now)
+            off = [a - b for a, b in zip(shown[0], here[0])]
+            if sum(v * v for v in off) < 3600:
+                self.since, self.off, self.askew = now, off, between(here[1], shown[1])
+                self.drift, self.swing = ([a - b for a, b in zip(shown[i], here[i])] for i in (2, 3))
+
+    def moment(self, now):
+        """Its place, turn, speed and spin."""
+        ahead = max(-0.1, min(self.AHEAD, now - self.news))
+        rest = max(0, now - self.since)
+        fade = math.exp(-self.FADE * rest)
+        # Without a jerk: it starts with the speed that was shown last.
+        push = [d + self.FADE * o for o, d in zip(self.off, self.drift)]
+        twist = [d + self.FADE * o for o, d in zip(self.askew, self.swing)]
+        off = [(o + p * rest) * fade for o, p in zip(self.off, push)]
+        askew = [(o + p * rest) * fade for o, p in zip(self.askew, twist)]
+        still = ahead == self.AHEAD
+        speed = [(0 if still else v) + p * fade - self.FADE * o for v, p, o in zip(self.speed, push, off)]
+        spin = [(0 if still else v) + p * fade - self.FADE * o for v, p, o in zip(self.spin, twist, askew)]
+        around = turn(turned(askew), turn(turned([v * ahead for v in self.spin]), self.around))
+        return [p + v * ahead + o for p, v, o in zip(self.place, self.speed, off)], around, speed, spin
+
+
 class Guest:
     """An original in a house room, among the other versions. To the lobby and the race this is a client like any other. To the
     game of 1998 it is the host: that game has a table of names and values which the host keeps for everybody, a few signals to
-    start and end a race, and 60 times a second a frame with the places of the cars. Every guest has the server for itself, so
+    start and end a race, and many times a second a frame with the places of the cars. Every guest has the server for itself, so
     the numbers of the cars are nobody else's business."""
     HOST, ID = 0x1007, 0x2007
     WHO_IS_MASTER, ASSOCIATE, DISASSOCIATE, STORE, BUNDLE, SPOINT, LOCK, LOAD = 0x0e, 0x0f, 0x10, 0x12, 0x13, 0x14, 0x15, 0x17
@@ -564,7 +647,7 @@ class Guest:
         self.stage, self.waits, self.phase = 0, None, 'lobby'
         self.race, self.cars, self.count, self.start, self.finish = None, {}, 0, 0, None
         self.last, self.extra, self.stamp, self.lap = None, {}, 0, (0, 0.0)
-        self.missing, self.places, self.typed, self.late = [], {}, '', None
+        self.missing, self.places, self.shown, self.typed, self.late = [], {}, -1, '', None
         self.times, self.known = {}, {}  # who has finished the race, and what the others were last seen doing
 
     def clock(self):
@@ -786,7 +869,7 @@ class Guest:
             self.store('car %d info' % number, 'must have CD', self.INT, 1 if number in numbers else 0)
         self.store('track info', 'track', self.STRING, race['hostinfo']['trackName'])
         self.store('track info', 'laps', self.INT, race['hostinfo']['lapsCount'])
-        self.count, self.finish, self.last, self.extra, self.stamp, self.lap, self.places = 0, None, None, {}, 0, (0, 0.0), {}
+        self.count, self.finish, self.last, self.extra, self.stamp, self.lap, self.places, self.shown = 0, None, None, {}, 0, (0, 0.0), {}, -1
         self.say(self.LOCK)
         self.meet(1, self.go_load)
 
@@ -830,7 +913,10 @@ class Guest:
 
     def placed(self, who, data):
         if who in self.cars and 'x' in data:
-            self.places[who] = data
+            try:
+                self.places.setdefault(who, Track()).heard(data, time.monotonic())
+            except (KeyError, TypeError, ValueError):
+                return
             self.known[who] = self.known[who][:2] + (float(data.get('lap', 0)) + float(data.get('lappos', 0)),)
 
     def frame(self, data):
@@ -869,18 +955,22 @@ class Guest:
         if not place or not all(-1e5 < v < 1e5 for v in place):
             return
         before, now = self.last, time.monotonic()
-        if before and (frame <= before[0] or now - before[2] < 0.045):
+        # Sixty a second come, every third is passed on. By their numbers, as they may come in bunches.
+        if before and frame < before[0] + 3:
             return
-        speed = [0, 0, 0]
-        if before:
-            speed = [(a - b) * 60 / (frame - before[0]) for a, b in zip(place[:3], before[1][:3])]
+        speed, spin = [0, 0, 0], [0, 0, 0]
+        if before and frame < before[0] + 60:
+            steps = 60 / (frame - before[0])
+            speed = [(a - b) * steps * Track.SPEED for a, b in zip(place[:3], before[1][:3])]
+            old, new = ((p[4], p[5], -p[6], -p[3]) for p in (before[1], place))
+            spin = [v * steps / Track.TURN for v in between(old, new)]
         self.last = frame, place, now
         self.stamp += 1
         steering, throttle = getattr(self, 'steer', (0, 0))
         # Its z points the other way, and w comes first in its rotations.
         x, y, z, w, i, j, k = (round(v, 4) for v in place)
         data = dict(x=x, y=y, z=-z, rotx=i, roty=j, rotz=-k, rotw=-w, timestamp=int(frame * 1000 / 60),
-                    velx=round(speed[0], 3), vely=round(speed[1], 3), velz=round(speed[2], 3), velangx=0, velangy=0, velangz=0,
+                    velx=round(speed[0], 3), vely=round(speed[1], 3), velz=round(speed[2], 3), velangx=round(spin[0], 2), velangy=round(spin[1], 2), velangz=round(-spin[2], 2),
                     isAcc=throttle > 0.1, isBrake=False, steering=round(steering, 3), lap=self.lap[0], lappos=round(self.lap[1], 4))
         if self.room and self.room.session:
             self.room.session.handle(pack('Update', playerName=self.name, timestamp=self.stamp, data=text(data)), (self.ip, self.number))
@@ -888,12 +978,16 @@ class Guest:
     def show(self):
         """The other cars, as one frame."""
         frame = int((self.clock() - self.start) * 60)
-        if frame < 0 or not self.places:
+        if frame < 0 or frame <= self.shown or not self.places or self.line.writer.transport.get_write_buffer_size() > 32768:
             return
-        body, number, now = b'', 0, time.monotonic()
-        for who, data in self.places.items():
+        self.shown = frame
+        body, number, now, moment = b'', 0, time.monotonic(), self.born + self.start + frame / 60
+        for who, way in self.places.items():
+            data = way.data
+            if not data:
+                continue
             car, flags = self.cars[who], 0xC0
-            x, y, z, i, j, k, w = (float(data[k]) for k in ('x', 'y', 'z', 'rotx', 'roty', 'rotz', 'rotw'))
+            (x, y, z), (i, j, k, w), _, _ = way.moment(moment)
             place = struct.pack('<7f', x, y, -z, -w, i, j, -k)
             place += struct.pack('bB', max(-127, min(127, int(float(data.get('steering', 0)) * 1.0526 * 127))), 255 if data.get('isAcc') else 0)
             if now - self.extra.get(who, 0) > 1:
@@ -903,7 +997,6 @@ class Guest:
             body += bytes((flags | car,)) + place
             number += 1
         self.count = self.count + 1 & 255
-        self.places = {}
         self.write(b'\0\x20' + struct.pack('<BI', number, frame) + frame.to_bytes(3, 'little') + bytes((number, self.count, 0, 0x10)) + body)
 
     def end(self):
@@ -1330,8 +1423,10 @@ class Server:
             writer.close()
 
     async def drive_guests(self):
+        due = time.monotonic()
         while True:
-            await asyncio.sleep(0.05)
+            due = max(due + 1 / 30, time.monotonic())
+            await asyncio.sleep(due - time.monotonic())
             for guest in list(self.guests.values()):
                 try:
                     guest.tick()
