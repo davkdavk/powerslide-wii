@@ -1433,6 +1433,21 @@ namespace WiiGX
         memcpy(sCameraAt, position, sizeof(sCameraAt));
     }
 
+    bool Renderer::whereOnScreen(const float point[3], float& x, float& y, float& away) const
+    {
+        float seen[3];
+        for(int i = 0; i < 3; ++i)
+            seen[i] = mGameView[i][0] * point[0] + mGameView[i][1] * point[1] + mGameView[i][2] * point[2] + mGameView[i][3];
+        away = -seen[2];
+        if(!mGameCameraValid || !(away > 1.0f))
+            return false;
+        const float aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
+        const float half = tanf(mGameFovy * 3.14159265f / 360.0f) * away;
+        x = 320.0f + 320.0f * seen[0] / (half * aspect);
+        y = 240.0f - 240.0f * seen[1] / half - mSceneShift * 480.0f;
+        return true;
+    }
+
     void Renderer::freeTerrainLists()
     {
         if(!mTerrainLists.empty())

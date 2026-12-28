@@ -43,6 +43,7 @@ bool MultiplayerControllerSlave::startLobbySlave(std::string ip, uint16_t port, 
         if(roomFound)
         {
             multislider::Lobby::Status status = mLobby->joinRoom(userName, rooms[index], this);
+            mEnterStatus = status;
 
             if(status == multislider::Lobby::SUCCESS)
             {
@@ -140,8 +141,8 @@ void MultiplayerControllerSlave::onSessionStart(multislider::Lobby* lobby, const
     std::vector<std::string> aiSkins;
     std::map<std::string, std::string> readyPlayers;
     std::string trackName = "dam";
-    size_t aiStrength;
-    size_t lapsCount;
+    size_t aiStrength = 0;
+    size_t lapsCount = 3;
 
     {
 

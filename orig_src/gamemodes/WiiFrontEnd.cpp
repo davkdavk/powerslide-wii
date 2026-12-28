@@ -21,7 +21,11 @@
 #include "WiiSound.h"
 #include "WiiUI.h"
 #if defined(X360)
+#include <xsdk/xam.h>
 #include "../../x360/xenos_video.h"
+#include "../gamelogic/RacingGridGeneration.h"
+#include "../multiplayer/MultiplayerControllerMaster.h"
+#include "../multiplayer/MultiplayerControllerSlave.h"
 #define PICK "A: PICK"
 #define GO_BACK "B: BACK"
 #define TO_QUIT "PRESS A TO QUIT"
@@ -49,6 +53,10 @@ namespace WiiFrontEnd
         const float kLeft = 34.0f, kRight = 606.0f, kTop = 28.0f;
 
         Action sAction = Nothing;
+
+        // A race over the network: its menu does not stop it, and it is over when everybody has finished.
+        struct OnlineState { bool menu, done, over; float time; int position, cars; };
+        OnlineState sOnline = {};
         GameMode sMode = ModeRaceSingle;
 
         // Lets the game be driven by a script when testing: one letter per
@@ -114,6 +122,19 @@ namespace WiiFrontEnd
         {
             std::transform(s.begin(), s.end(), s.begin(), ::toupper);
             return s;
+        }
+
+        // The fonts have no more than ASCII.
+        std::string plain(const std::string& s)
+        {
+            std::string out;
+            for(size_t i = 0; i < s.size(); ++i)
+            {
+                const unsigned char c = s[i];
+                if((c & 0xC0) != 0x80)// one sign for a letter of several bytes
+                    out += c >= 32 && c < 127 ? static_cast<char>(c) : '?';
+            }
+            return out;
         }
 
         std::string number(size_t n) { return Conversions::DMToString(n); }
@@ -422,8 +443,8 @@ namespace WiiFrontEnd
             }
 
             sDash.playerIcon = load("gameshell/" + driverIcon(gs, driver), BlackKey);
-            for(size_t q = 0; q < gs.getAICountInRace(); ++q)
-                sDash.icons.push_back(load("gameshell/" + driverIcon(gs, gs.getAICar(q).getCharacterName()), BlackKey));
+            for(size_t q = 0; q < gs.getRivalCount(); ++q)
+                sDash.icons.push_back(gs.getRival(q) ? load("gameshell/" + driverIcon(gs, gs.getRival(q)->getCharacterName()), BlackKey) : NULL);
             for(int i = 1; i <= 4; ++i)
                 load("misc/" + number(i) + "_m_1.tex");
             sDashReady = true;
@@ -468,8 +489,10 @@ namespace WiiFrontEnd
             const float playerAt = player.getLapUtils().getCurrentLap() + player.getLapUtils().getLapPosition();
             for(size_t q = 0; q < sDash.icons.size(); ++q)
             {
-                const LapUtils& lap = gs.getAICar(q).getLapUtils();
-                const float ahead = lap.getCurrentLap() + lap.getLapPosition() - playerAt;
+                const PSControllableCar* const car = gs.getRival(q);
+                if(!car)
+                    continue;
+                const float ahead = car->getCurrentLap() + car->getLapPosition() - playerAt;
                 if(ahead > -1.0f && ahead < 1.0f)
                     dashCar(sDash.icons[q], here + here * ahead);
             }
@@ -585,19 +608,21 @@ namespace WiiFrontEnd
         bool drawPause(GameState& gs, const WiiInput::Controls& c)
         {
             // A trial ends when the player says so. A championship race left early counts as last place.
-            const char* const allRows[3][4] = {
+            const char* const allRows[4][4] = {
                 {"CARRY ON", "START AGAIN", "BACK TO MENU", "QUIT GAME"},
                 {"CARRY ON", "START AGAIN", "END TRIAL", "QUIT GAME"},
-                {"CARRY ON", "START AGAIN", "FORFEIT RACE", "GIVE UP"}};
-            const Action allActions[3][4] = {
+                {"CARRY ON", "START AGAIN", "FORFEIT RACE", "GIVE UP"},
+                {"CARRY ON", "LEAVE RACE", "MAIN MENU", "QUIT GAME"}};
+            const Action allActions[4][4] = {
                 {Nothing, Restart, BackToMenu, QuitGame},
                 {Nothing, Restart, BackToMenu, QuitGame},
-                {Nothing, Restart, LeaveRace, GiveUp}};
-            const int kind = sMode == ModeRaceTimetrial ? 1 : sMode == ModeRaceChampionship ? 2 : 0;
+                {Nothing, Restart, LeaveRace, GiveUp},
+                {Nothing, LeaveRace, BackToMenu, QuitGame}};
+            const int kind = sMode == ModeRaceTimetrial ? 1 : sMode == ModeRaceChampionship ? 2 : sMode == ModeRaceMulti ? 3 : 0;
             const char* const* rows = allRows[kind];
             rect(0, 0, 640, 480, 0x00000080);
             image(load("misc/paused_bg.tga"), 215, 78, 210, 250);
-            text(Big, 320, 96, 26, "PAUSED", 0x1A1208FF, Center);
+            text(Big, 320, 96, 26, kind == 3 ? "RACE ON" : "PAUSED", 0x1A1208FF, Center);
             for(int i = 0; i < 4; ++i)
             {
                 const float y = 146 + i * 42.0f;
@@ -617,6 +642,29 @@ namespace WiiFrontEnd
             }
             return c.pause || c.back || (c.accept && sPauseRow == 0);
         }
+
+#if defined(X360)
+        // Over the other players' cars.
+        void drawNames(GameState& gs)
+        {
+            const std::vector<std::string> names = gs.getMultiplayerCarHumanNames();
+            for(size_t i = 0; i < names.size(); ++i)
+            {
+                const Ogre::SceneNode* const node = gs.getMultiplayerCarHuman(names[i]).getModelNode();
+                if(!node)
+                    continue;
+                const Ogre::Vector3 p = node->getPosition();
+                const float over[3] = {p.x, p.y + 7.0f, p.z};
+                float x, y, away;
+                if(!WiiGX::Renderer::getInstance().whereOnScreen(over, x, y, away) || away > 260.0f || y > 330.0f)
+                    continue;
+                const float size = std::min(std::max(15.0f - away * 0.04f, 9.0f), 14.0f);
+                const u32 fade = static_cast<u32>(std::min((260.0f - away) / 60.0f, 1.0f) * 255.0f);
+                text(Small, x + 1, y + 1, size, plain(names[i]), fade * 3 / 4, Center);
+                text(Small, x, y, size, plain(names[i]), 0xFFC060u << 8 | fade, Center);
+            }
+        }
+#endif
 
         void raceSounds(GameState& gs, const StaticMeshProcesser& track)
         {
@@ -651,19 +699,19 @@ namespace WiiFrontEnd
                 }
             }
 
-            std::vector<WiiSound::Car> others(gs.getAICountInRace());
+            std::vector<WiiSound::Car> others(gs.getRivalCount());
             float nearest = 1e9f;
             for(size_t q = 0; q < others.size(); ++q)
             {
-                const PSAICar& car = gs.getAICar(q);
+                const PSControllableCar* const car = gs.getRival(q);
                 others[q].distance = 1e6f;
                 others[q].rpm = 3000.0f;
                 others[q].pan = 0.0f;
-                if(!car.getModelNode() || !car.getPhysicsVehicle())
+                if(!car || !car->getModelNode() || !car->getPhysicsVehicle())
                     continue;
-                const Ogre::Vector3 to = car.getModelNode()->getPosition() - at;
+                const Ogre::Vector3 to = car->getModelNode()->getPosition() - at;
                 others[q].distance = to.length();
-                others[q].rpm = car.getPhysicsVehicle()->getCarEngine().getEngineRPM();
+                others[q].rpm = car->getPhysicsVehicle()->getCarEngine().getEngineRPM();
                 others[q].pan = others[q].distance > 1.0f ? right.dotProduct(to) / others[q].distance : 0.0f;
                 nearest = std::min(nearest, others[q].distance);
             }
@@ -804,7 +852,14 @@ namespace WiiFrontEnd
             freeImages();
         }
 
-        enum MainRow { MainSingle, MainChampionship, MainTrial, MainRecords, MainQuit, MainCount };
+        enum MainRow
+        {
+            MainSingle, MainChampionship, MainTrial,
+#if defined(X360)
+            MainOnline,
+#endif
+            MainRecords, MainQuit, MainCount
+        };
 
         // The original's icons in the black squares, at its positions. Each picture holds four 83 line
         // states: normal, pointed at, chosen, not available. The first shows the mode, as in the original.
@@ -830,8 +885,17 @@ namespace WiiFrontEnd
         MainRow mainScreen()
         {
             static int row = 0;
-            const char* const names[MainCount] = {"SINGLE RACE", "CHAMPIONSHIP", "TIME TRIAL", "BEST LAPS", "QUIT"};
-            const char* const symbols[MainCount] = {"single", "champ", "time", "single", "single"};
+            const char* const names[MainCount] = {"SINGLE RACE", "CHAMPIONSHIP", "TIME TRIAL",
+#if defined(X360)
+                "MULTIPLAYER",
+#endif
+                "BEST LAPS", "QUIT"};
+            const char* const symbols[MainCount] = {"single", "champ", "time",
+#if defined(X360)
+                "single",
+#endif
+                "single", "single"};
+            const float step = 250.0f / MainCount;
             for(;;)
             {
                 const WiiInput::Controls in = readControls();
@@ -850,9 +914,9 @@ namespace WiiFrontEnd
                 text(Big, 320, 38, 40, "POWERSLIDE", kWhite, Center);
                 for(int i = 0; i < MainCount; ++i)
                 {
-                    const float y = 108 + i * 50.0f;
-                    rect(150, y, 340, 43, i == row ? kButton : kDark);
-                    text(Big, 320, y + 11, 21, names[i], i == row ? kWhite : kDim, Center);
+                    const float y = 108 + i * step;
+                    rect(150, y, 340, step - 7, i == row ? kButton : kDark);
+                    text(Big, 320, y + (step - 28) / 2, 21, names[i], i == row ? kWhite : kDim, Center);
                 }
                 hint("UP/DOWN: CHOOSE    " PICK);
                 // The best laps are among the options in the original.
@@ -1197,6 +1261,10 @@ namespace WiiFrontEnd
         }
     }
 
+#if defined(X360)
+#include "WiiOnline.inl"
+#endif
+
     GameMode menu(GameState& gs)
     {
         WiiSound::init();
@@ -1206,6 +1274,9 @@ namespace WiiFrontEnd
         if(drivers.empty())
             drivers.push_back("frantic");
 
+#if defined(X360)
+        static std::vector<std::string> sAllDrivers;
+#endif
         // The first time, start from player.str. After that, from the last race.
         static bool loaded = false;
         if(!loaded)
@@ -1244,6 +1315,14 @@ namespace WiiFrontEnd
             case MainChampionship: sMode = ModeRaceChampionship; break;
             case MainTrial: sMode = ModeRaceTimetrial; break;
             case MainRecords: recordsScreen(gs); continue;
+#if defined(X360)
+            case MainOnline:
+                sDrivers = &sAllDrivers;
+                sAllDrivers = drivers;
+                if(serverScreen(gs))
+                    return ModeRaceMulti;
+                continue;
+#endif
             default: exit(0);
             }
             if(setup(gs, sMode, drivers))
@@ -1253,12 +1332,21 @@ namespace WiiFrontEnd
 
     void loading(GameState& gs, float done)
     {
+#if defined(X360)
+        if(sMode == ModeRaceMulti)
+            keepInTouch();
+#endif
         beginScreen();
         image(load("misc/loading/background.tga"), 0, 0, 640, 480);
         text(Big, 320, 214, 34, trackTitle(gs, trackIndex(gs.getTrackName())), kWhite, Center);
         text(Small, 320, 262, 16, driverTitle(gs.getPlayerCar().getCharacterName()) + "  -  " + carTitle(gs, gs.getPlayerCar().getCharacterName()), kDim, Center);
         if(sMode == ModeRaceTimetrial)
             text(Small, 320, 290, 16, "TIME TRIAL", kDim, Center);
+#if defined(X360)
+        else if(sMode == ModeRaceMulti)
+            text(Small, 320, 290, 16, number(sRoom.race.mPlayers.size()) + " PLAYERS    " +
+                (sRoom.race.mAISkins.empty() ? "" : number(sRoom.race.mAISkins.size()) + " COMPUTER CARS    ") + number(gs.getLapsCount()) + " LAPS", kDim, Center);
+#endif
         else if(gs.isAITrack())
             text(Small, 320, 290, 16, std::string(kLevels[std::min(static_cast<int>(gs.getAIStrength()), 3)]) + "    " + number(gs.getAICountInRace()) + " OPPONENTS    " + number(gs.getLapsCount()) + " LAPS", kDim, Center);
         if(sMode == ModeRaceChampionship)
@@ -1271,7 +1359,7 @@ namespace WiiFrontEnd
 
     void message(const std::string& value)
     {
-        sMessage = value;
+        sMessage = plain(value);
         sMessageLeft = 4.0f;
     }
 
@@ -1287,6 +1375,7 @@ namespace WiiFrontEnd
         sFinishFrames = 0;
         sHitWait = 0;
         sLastVelocity = Ogre::Vector3::ZERO;
+        sOnline = OnlineState();
 
         WiiSound::Curve curves[3];
         std::vector<std::string> others;
@@ -1295,8 +1384,8 @@ namespace WiiFrontEnd
             curves[i].pitch = gs.getPlayerCar().getSoundCurve("frequency " + number(i));
             curves[i].volume = gs.getPlayerCar().getSoundCurve("volume " + number(i));
         }
-        for(size_t q = 0; q < gs.getAICountInRace(); ++q)
-            others.push_back("cars/" + lower(gs.getAICar(q).getCarPath(gs)));
+        for(size_t q = 0; q < gs.getRivalCount(); ++q)
+            others.push_back("cars/" + lower((gs.getRival(q) ? static_cast<const PSBaseCar*>(gs.getRival(q)) : &gs.getPlayerCar())->getCarPath(gs)));
         WiiSound::startRace("cars/" + lower(gs.getPlayerCar().getCarPath(gs)), curves, others);
     }
 
@@ -1307,10 +1396,42 @@ namespace WiiFrontEnd
         sDashReady = false;
     }
 
+    bool raceMenuOpen() { return sOnline.menu; }
+
+    void onlineFinish(float time)
+    {
+        sOnline.done = true;
+        sOnline.time = time;
+    }
+
+    void onlineRaceOver(int position, int cars)
+    {
+        sOnline.over = true;
+        sOnline.position = position;
+        sOnline.cars = cars;
+    }
+
+    void onlineLost()
+    {
+        if(sAction == Nothing)
+            sAction = LeaveRace;
+    }
+
     void raceFrame(GameState& gs, int position, int cars, const StaticMeshProcesser& track)
     {
         const WiiInput::Controls in = readControls(false);
+        const bool online = sMode == ModeRaceMulti;
         WiiUI::begin();
+#if defined(X360)
+        if(online)
+            drawNames(gs);
+#endif
+        if(online && sOnline.over)
+        {
+            position = sOnline.position;
+            cars = sOnline.cars;
+            sMessage.clear();
+        }
         if(gs.getRaceFinished())
         {
             ++sFinishFrames;
@@ -1319,13 +1440,21 @@ namespace WiiFrontEnd
             const float y = std::min(-190.0f + sFinishFrames * 14.0f, 50.0f);
             image(load("misc/" + number(sign) + "_m_1.tex"), 230, y, 180, 180);
             if(sFinishFrames > 60)
-                text(Big, 320, 250, 24, "TIME  " + clock(gs.getPlayerCar().getLapUtils().getTotalTime()), kWhite, Center);
+                text(Big, 320, 250, 24, "TIME  " + clock(online ? sOnline.time : gs.getPlayerCar().getLapUtils().getTotalTime()), kWhite, Center);
         }
         drawDash(gs, position, cars);
         if(sMode == ModeRaceTimetrial)
             drawTrialTimes(gs);
         else
             drawStartLights(gs);
+        if(online && !gs.getRaceStarted() && gs.getBeforeStartTimerTime() < 200)
+            text(Big, 320, 60, 20, "WAITING FOR THE START", kWhite, Center);
+        if(online && sOnline.done && !gs.getRaceFinished())
+        {
+            rect(170, 30, 300, 62, 0x000000A0);
+            text(Big, 320, 40, 19, "YOUR TIME  " + clock(sOnline.time), kOrange, Center);
+            text(Small, 320, 68, 14, "WAITING FOR THE OTHERS TO FINISH", kWhite, Center);
+        }
         if(sMessageLeft > 0.0f && !sMessage.empty())
         {
             const u32 fade = sMessageLeft < 1.0f ? static_cast<u32>(sMessageLeft * 255.0f) : 255u;
@@ -1335,7 +1464,13 @@ namespace WiiFrontEnd
                 sMessageLeft -= 1.0f / 60.0f;
         }
 
-        if(gs.isGamePaused())
+        if(sOnline.menu)
+        {
+            raceSounds(gs, track);
+            if(drawPause(gs, in) || gs.getRaceFinished())
+                sOnline.menu = false;
+        }
+        else if(gs.isGamePaused())
         {
             WiiSound::setPaused(true);
             if(drawPause(gs, in))
@@ -1350,11 +1485,14 @@ namespace WiiFrontEnd
             if(gs.getRaceFinished())
             {
                 if((in.accept && sFinishFrames > 120) || sFinishFrames > 480)
-                    sAction = BackToMenu;
+                    sAction = online ? LeaveRace : BackToMenu;
             }
             else if(in.pause)
             {
-                gs.setGamePaused();
+                if(online)
+                    sOnline.menu = true;
+                else
+                    gs.setGamePaused();
                 sPauseRow = 0;
             }
         }

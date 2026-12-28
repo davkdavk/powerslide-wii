@@ -1,6 +1,9 @@
 #ifndef MULTIPLAYER_JSONXX_H
 #define MULTIPLAYER_JSONXX_H
 
+#if defined(X360)
+#include "../../x360/net/jsonxx_small.h"
+#else
 #include <string>
 
 namespace jsonxx
@@ -92,5 +95,7 @@ namespace jsonxx
         std::string json() const { return std::string("{}"); }
     };
 }
+
+#endif
 
 #endif

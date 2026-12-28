@@ -5,6 +5,7 @@
 
 #if defined(WII_NATIVE_ASSET_PIPELINE)
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,8 @@
 #include "../gamelogic/FinishBoard.h"
 
 class StaticMeshProcesser;
+class MultiplayerController;
+struct MultiplayerSessionStartInfo;
 
 namespace WiiFrontEnd
 {
@@ -32,11 +35,30 @@ namespace WiiFrontEnd
     void checkFiles(const GameState& gameState);
 
     void raceStarting(const GameState& gameState);
+    bool raceMenuOpen();// the race goes on behind it, which only happens in a network game
     // Once per frame, after the race itself is drawn.
     void raceFrame(GameState& gameState, int position, int cars, const StaticMeshProcesser& track);
     // A line of text over the race for a few seconds.
     void message(const std::string& text);
     void raceEnded();
+
+    // A race over the network. The screens before and after it are in WiiOnline.inl.
+    struct OnlineResult
+    {
+        std::string name, driver;// no name: a computer's car
+        float total, best;
+        bool me;
+    };
+    void onlineFinish(float time);// this player's, others may still be driving
+    void onlineRaceOver(int position, int cars);
+    void onlineLost();// the server or its race is gone
+#if defined(X360)
+    std::shared_ptr<MultiplayerController> onlineController();
+    const MultiplayerSessionStartInfo& onlineRace();
+    // Back to the room, with a table if there are results. True when the next race starts.
+    void leaveOnline();
+    bool onlineRoom(GameState& gameState, const std::vector<OnlineResult>& results);
+#endif
 
     // What the player chose in the pause screen, or after the finish.
     Action takeAction();

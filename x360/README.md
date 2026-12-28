@@ -41,3 +41,10 @@ CAR SHADOWS in the race menu is REAL or SIMPLE. Simple is the Wii's: one flat ou
 cars once from the sun into a 1280x768 picture before the frame, 160 units across for all of them and finer round the
 player's car (`shaders/sun.*`), and the road and the cars look there (`shaders/shade_*`): the shadow has the car's own
 shape, follows bumps and falls on other cars. A track without a sun keeps the simple ones.
+
+## Multiplayer
+
+`net/` is the network library, `../orig_src/gamemodes/WiiOnline.inl` the screens, `../server` the server with its own README. Up
+to 12 cars, consoles and the PC version together. The console finds a server on its own network by itself; any other address is
+typed in, or put in `wii_online.txt` as `server <address>`. In Xenia, UDP does not work as of this writing: it swaps the bytes of
+the addresses in `XSocket::SendTo`.

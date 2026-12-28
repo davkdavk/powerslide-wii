@@ -7,6 +7,10 @@
 
 #include "../includes/MyGUI_KeyCode.h"
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+#include "WiiFrontEnd.h"
+#endif
+
 class MultiplayerAILapFinishController;
 class UIRaceMulti;
 
@@ -57,6 +61,12 @@ public:
     void prepareDataForSession(const MultiplayerSessionStartInfo& sessionStartInfo);
     const MultiplayerSessionStartInfo& getMultiplayerSessionStartInfo()const{return mSessionStartInfo;}
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    // Everybody who started and the computer's cars that finished. No time: not finished.
+    std::vector<WiiFrontEnd::OnlineResult> getResults()const;
+    bool isSelfFinished()const{return mIsSelfFinished;}
+#endif
+
     void tabPressed();
 
     void clearData()override;
@@ -88,6 +98,19 @@ private:
     void onRaceFinishedByAI(PSAICar& aiCar);
 
     void checkRaceFinished();
+
+    void showMessage(const std::string& text, const Ogre::ColourValue& col = Ogre::ColourValue::White);
+    void exchangeData();
+
+    std::string mHostName;
+    std::set<std::string> mGone;
+    std::map<std::string, Ogre::Real> mBestLapByHuman;
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    bool follow(PSMultiplayerCar& car, const MultiplayerSessionData& data);//true if it was news
+    std::map<std::string, Ogre::Timer> mSinceHeard;
+    std::vector<WiiFrontEnd::OnlineResult> mResultsAI;
+    bool mIsCountdown = false;
+#endif
 
     bool mIsSessionStarted;
 

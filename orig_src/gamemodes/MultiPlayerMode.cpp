@@ -14,6 +14,10 @@
 
 #include "../cheats/Cheats.h"
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+#include "WiiFrontEnd.h"
+#endif
+
 class MultiplayerAILapFinishController : public LapUtils::Events
 {
 public:
@@ -51,10 +55,14 @@ MultiPlayerMode::MultiPlayerMode(const ModeContext& modeContext, const CommonInc
     mIsSessionStarted(false),
     mIsSelfFinished(false),
     mIsBurn(false),
-    mIsBomb(false)
+    mIsBomb(false),
+    mIsNitro(false),
+    mSelfTotalRaceTime(0.0f)
 {
 
+#if !defined(WII_NATIVE_ASSET_PIPELINE)//no overlays or keyboard there
     mUIRaceMulti = std::make_shared<UIRaceMulti>(modeContext, this);
+#endif
 
     assert(controller.get());
 
@@ -77,13 +85,28 @@ void MultiPlayerMode::initCamera()
 
 void MultiPlayerMode::frameStarted(const Ogre::FrameEvent &evt)
 {
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    // Not within the physics step as below: a player who leaves takes a car out of the lists that it goes through.
+    exchangeData();
+    BaseRaceMode::frameStarted(evt);
+#else
     BaseRaceMode::frameStarted(evt);
     mUIRaceMulti->frameStarted(evt);
+#endif
+}
+
+void MultiPlayerMode::showMessage(const std::string& text, const Ogre::ColourValue& col)
+{
+    mUIRace->addMiscPanelText(text, col);
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    WiiFrontEnd::message(text);
+#endif
 }
 
 void MultiPlayerMode::keyUp(MyGUI::KeyCode _key, wchar_t _char)
 {
-    mUIRaceMulti->keyUp(_key, _char);
+    if(mUIRaceMulti.get())
+        mUIRaceMulti->keyUp(_key, _char);
 }
 
 void MultiPlayerMode::createBurnByPlayer()
@@ -113,13 +136,14 @@ void MultiPlayerMode::onLapFinished()
         Ogre::Real lastLapTime = mModeContext.mGameState.getPlayerCar().getLapUtils().getLastLapTime();
         std::string time = Tools::SecondsToString(lastLapTime);
         std::string lapS = Conversions::DMToString(lap);
-        mUIRace->addMiscPanelText("Lap finished " + Ogre::String(lapS) + ": [" + Ogre::String(time) + "]", mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
+        showMessage("Lap finished " + Ogre::String(lapS) + ": [" + Ogre::String(time) + "]", mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
     }
 
     //final self lap finished
     if(lap == mModeContext.mGameState.getLapsCount())
     {
 
+#if !defined(WII_NATIVE_ASSET_PIPELINE)//there the table is for time trials
         //update hiscores
         {
             bool isBestBeaten = mModeContext.getGameState().updateHiscores(
@@ -130,9 +154,10 @@ void MultiPlayerMode::onLapFinished()
             if(isBestBeaten)
             {
                 std::string bestTime = Tools::SecondsToString(mModeContext.mGameState.getPlayerCar().getLapUtils().getBestLapTime());
-                mUIRace->addMiscPanelText("Track record updated: [" + bestTime + "]", Ogre::ColourValue::Red);
+                showMessage("Track record updated: [" + bestTime + "]", Ogre::ColourValue::Red);
             }
         }
+#endif
 
 
         mSelfTotalRaceTime = mModeContext.mGameState.getPlayerCar().getLapUtils().getTotalTime();
@@ -147,15 +172,18 @@ void MultiPlayerMode::onLapFinished()
         if(success)
         {
             std::string totalTime = Tools::SecondsToString(mSelfTotalRaceTime);
-            mUIRace->addMiscPanelText("Final lap finished: [" + Ogre::String(totalTime) + "]", mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
+            showMessage("Final lap finished: [" + Ogre::String(totalTime) + "]", mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
 
             //check all other humans as well
             mIsSelfFinished = true;
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+            WiiFrontEnd::onlineFinish(mSelfTotalRaceTime);
+#endif
             checkRaceFinished();
         }
         else
         {
-            mUIRace->addMiscPanelText("Error sending finish data!!!", Ogre::ColourValue::Red);
+            showMessage("Error sending finish data!!!", Ogre::ColourValue::Red);
         }
     }
 }
@@ -164,7 +192,7 @@ void MultiPlayerMode::onRaceFinishedByAI(PSAICar& aiCar)
 {
     Ogre::Real aiTotalRaceTime = aiCar.getLapUtils().getTotalTime();
 
-    MultiplayerLobbyData multiplayerLobbyData(lobbyDataRaceTimeAI, aiTotalRaceTime, 0.0f, "");
+    MultiplayerLobbyData multiplayerLobbyData(lobbyDataRaceTimeAI, aiTotalRaceTime, aiCar.getLapUtils().getBestLapTime(), aiCar.getCharacterName());
 
     bool success = mMultiplayerController->sendLobbyMessage(multiplayerLobbyData, true, 10);
 }
@@ -197,7 +225,8 @@ void MultiPlayerMode::customClearScene()
 
 void MultiPlayerMode::customInitUI()
 {
-    mUIRaceMulti->load(mModeContext.mTrayMgr, mModeContext.mGameState);
+    if(mUIRaceMulti.get())
+        mUIRaceMulti->load(mModeContext.mTrayMgr, mModeContext.mGameState);
 }
 
 void MultiPlayerMode::customClearUI()
@@ -249,6 +278,13 @@ void MultiPlayerMode::customFrameStartedDoProcessFrameBeforePhysics()
 
 void MultiPlayerMode::customFrameStartedDoProcessFrameAfterPhysics()
 {
+#if !defined(WII_NATIVE_ASSET_PIPELINE)
+    exchangeData();
+#endif
+}
+
+void MultiPlayerMode::exchangeData()
+{
 
     if(mMultiplayerController.get())
     {
@@ -276,6 +312,19 @@ void MultiPlayerMode::customFrameStartedDoProcessFrameAfterPhysics()
         }
 
         mMultiplayerController->receiveData();
+
+#if defined(X360)
+        // Whoever has been silent this long is gone, though word of it was lost.
+        if(mMultiplayerController->getStartAge() > 15000)
+        {
+            const std::vector<std::string> names = mModeContext.mGameState.getMultiplayerCarHumanNames();
+            for(size_t q = 0; q < names.size(); ++q)
+                if(mSinceHeard[names[q]].getMilliseconds() > 25000)
+                    onPlayerQuitSession(names[q], false);
+        }
+        if(!mMultiplayerController->isInRoom() || mMultiplayerController->isSessionFailed())
+            WiiFrontEnd::onlineLost();
+#endif
 
         if(mIsSessionStarted)
         {
@@ -333,6 +382,14 @@ void MultiPlayerMode::customFrameRenderingQueuedDoBegining()
         {
             mModeContext.mGameState.resetBeforeStartTimer();
         }
+#if defined(X360)
+        else if(!mIsCountdown)
+        {
+            // Whoever was still loading joins the countdown where the others are.
+            mIsCountdown = true;
+            mModeContext.mGameState.resetBeforeStartTimer(mMultiplayerController->getStartAge());
+        }
+#endif
 
         mUIRace->setShowMiscText(true);
         size_t pingSession = mMultiplayerController->getSessionPing();
@@ -355,6 +412,12 @@ void MultiPlayerMode::customFrameRenderingQueuedDoRaceStarted()
     {
         mModeContext.mGameState.getMultiplayerCarHuman(playerNames[q]).raceStarted();
     }
+
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    for(size_t q = 0; q < mModeContext.mGameState.getRivalCount(); ++q)
+        if(PSControllableCar* car = mModeContext.mGameState.getRival(q))
+            car->getLapUtils().resetLapTimer();
+#endif
 }
 
 void MultiPlayerMode::customFrameRenderingQueuedDo2DUI()
@@ -380,27 +443,27 @@ void MultiPlayerMode::customFrameRenderingQueuedDo2DUI()
 
 void MultiPlayerMode::onPlayerEjected(const std::string& player)
 {
-    mUIRace->addMiscPanelText("Player ejected: [" + player + "]", Ogre::ColourValue::Red);
+    showMessage("Player ejected: [" + player + "]", Ogre::ColourValue::Red);
 }
 
 void MultiPlayerMode::onPlayerJoined(const std::string& player)
 {
-    mUIRace->addMiscPanelText("Player joined lobby: [" + player + "]", Ogre::ColourValue::Blue);
+    showMessage("Player joined lobby: [" + player + "]", Ogre::ColourValue::Blue);
 }
 
 void MultiPlayerMode::onPlayerLeft(const std::string& player)
 {
-    mUIRace->addMiscPanelText("Player left lobby: [" + player + "]", Ogre::ColourValue::Red);
+    showMessage("Player left lobby: [" + player + "]", Ogre::ColourValue::Red);
 }
 
 void MultiPlayerMode::onNewHost(const std::string& player)
 {
-    mUIRace->addMiscPanelText("New host: [" + player + "]", Ogre::ColourValue::Red);
+    showMessage("New host: [" + player + "]", Ogre::ColourValue::Red);
 }
 
 void MultiPlayerMode::onRoomClosed(const std::string& player)
 {
-    mUIRace->addMiscPanelText("Room closed: [" + player + "]", Ogre::ColourValue::Red);
+    showMessage("Room closed: [" + player + "]", Ogre::ColourValue::Red);
 }
 
 void MultiPlayerMode::onLobbyMessage(const std::string& player, const MultiplayerLobbyData& data)
@@ -408,15 +471,18 @@ void MultiPlayerMode::onLobbyMessage(const std::string& player, const Multiplaye
     if(data.mDataType == lobbyDataRegular)
     {
         if(!data.mPlayerMessage.empty())
-            mUIRace->addMiscPanelText(player + ": " + data.mPlayerMessage, Ogre::ColourValue::Green);
+            showMessage(player + ": " + data.mPlayerMessage, Ogre::ColourValue::Green);
     }
 
     //check other players finished all laps
     if(data.mDataType == lobbyDataRaceTime)
     {
         std::string time = Tools::SecondsToString(data.mRaceTotalTime);
-        mUIRace->addMiscPanelText("Race finished by [" + player + "]: " + Ogre::String(time), mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
+        showMessage("Race finished by [" + player + "]: " + Ogre::String(time), mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        mBestLapByHuman[player] = data.mRaceBestTime;
+#else
         //update hiscores
         {
             bool isBestBeaten = mModeContext.getGameState().updateHiscores(
@@ -427,9 +493,10 @@ void MultiPlayerMode::onLobbyMessage(const std::string& player, const Multiplaye
             if(isBestBeaten)
             {
                 std::string bestTime = Tools::SecondsToString(data.mRaceBestTime);
-                mUIRace->addMiscPanelText("Track record updated: [" + bestTime + "] by " + player, Ogre::ColourValue::Red);
+                showMessage("Track record updated: [" + bestTime + "] by " + player, Ogre::ColourValue::Red);
             }
         }
+#endif
 
         mIsRaceFinishedByHuman[player] = true;
         mRaceTimeByHuman[player] = data.mRaceTotalTime;
@@ -439,8 +506,16 @@ void MultiPlayerMode::onLobbyMessage(const std::string& player, const Multiplaye
     if(data.mDataType == lobbyDataRaceTimeAI)
     {
         std::string time = Tools::SecondsToString(data.mRaceTotalTime);
-        mUIRace->addMiscPanelText("Race finished by AI: " + Ogre::String(time), mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
+        showMessage("Race finished by AI: " + Ogre::String(time), mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
         mRaceTimeByAI.push_back(data.mRaceTotalTime);
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        WiiFrontEnd::OnlineResult result;
+        result.driver = data.mCharacterName;
+        result.total = data.mRaceTotalTime;
+        result.best = data.mRaceBestTime;
+        result.me = false;
+        mResultsAI.push_back(result);
+#endif
     }
 
     if(data.mDataType == lobbyDataCheats)
@@ -456,19 +531,28 @@ void MultiPlayerMode::onLobbyMessage(const std::string& player, const Multiplaye
 
 void MultiPlayerMode::onPlayerAddedToSession(const std::string& player)
 {
-    mUIRace->addMiscPanelText("Player added to session: [" + player + "]");
+    showMessage("Player added to session: [" + player + "]");
 }
 
 void MultiPlayerMode::onPlayerQuitSession(const std::string& player, bool isHost)
 {
     //isHost - true if remote player was host (not current host!!!)
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    // The room may have its new host already, and this may be told while the track still loads.
+    if(!mIsSessionStarted || player != mHostName)
+        isHost = false;
+    else
+        isHost = true;
+    mGone.insert(player);
+#endif
+
     //if(player != mModeContext.mGameState.getMultiplayerUserName())//if not self
     {
         if(!isHost)
-            mUIRace->addMiscPanelText("Player quit session: [" + player + "]", Ogre::ColourValue::Red);
+            showMessage("Player quit session: [" + player + "]", Ogre::ColourValue::Red);
         else
-            mUIRace->addMiscPanelText("Host player quit session: [" + player + "]", Ogre::ColourValue::Red);
+            showMessage("Host player quit session: [" + player + "]", Ogre::ColourValue::Red);
         
         //remove human
         std::vector<std::string>multiplayerNames = mModeContext.mGameState.getMultiplayerCarHumanNames();
@@ -510,12 +594,18 @@ void MultiPlayerMode::onPlayerQuitSession(const std::string& player, bool isHost
 void MultiPlayerMode::prepareDataForSession(const MultiplayerSessionStartInfo& sessionStartInfo)
 {
     mSessionStartInfo = sessionStartInfo;
+#if defined(X360)
+    mHostName = mMultiplayerController->getRoomInfo().getHostName();
+    if(mGone.count(mHostName))
+        mSessionStartInfo.mAISkins.clear();//they left with it
+#endif
 
     //hack to enable correct steering
     InputType originalInput = mModeContext.mGameState.getInputType();
     mModeContext.mGameState.setInputType(itMouse);
 
-    size_t aiCount = sessionStartInfo.mAISkins.size();
+    const size_t aiCount = sessionStartInfo.mAISkins.size();
+    const size_t aiCars = mSessionStartInfo.mAISkins.size();//none if their host has gone while the track was loading
 
     //playerIndex should start from 0
     mModeContext.mGameState.getPlayerCar().repositionVehicle(mModeContext.mGameState.getInitialVehicleSetup()[aiCount + sessionStartInfo.mPlayerIndex].mTrackPosition);
@@ -531,7 +621,7 @@ void MultiPlayerMode::prepareDataForSession(const MultiplayerSessionStartInfo& s
         //only human cars
         for(size_t q = 0; q < sessionStartInfo.mPlayers.size(); ++q)
         {
-            if(q != sessionStartInfo.mPlayerIndex)// minus self
+            if(q != sessionStartInfo.mPlayerIndex && !mGone.count(sessionStartInfo.mPlayers[q]))// minus self
             {
                 std::string humanCharacter = "frantic";
                 std::map<std::string, std::string>::const_iterator foundPlayerSkin = sessionStartInfo.mPlayersSkins.find(sessionStartInfo.mPlayers[q]);
@@ -575,7 +665,7 @@ void MultiPlayerMode::prepareDataForSession(const MultiplayerSessionStartInfo& s
         //human
         for(size_t q = 0; q < sessionStartInfo.mPlayers.size(); ++q)
         {
-            if(q != sessionStartInfo.mPlayerIndex)// minus self
+            if(q != sessionStartInfo.mPlayerIndex && !mGone.count(sessionStartInfo.mPlayers[q]))// minus self
             {
                 std::string humanCharacter = "frantic";
                 std::map<std::string, std::string>::const_iterator foundPlayerSkin = sessionStartInfo.mPlayersSkins.find(sessionStartInfo.mPlayers[q]);
@@ -605,9 +695,9 @@ void MultiPlayerMode::prepareDataForSession(const MultiplayerSessionStartInfo& s
         }
 
         //AI
-        mModeContext.mGameState.setMultiplayerCountAI(aiCount);
+        mModeContext.mGameState.setMultiplayerCountAI(aiCars);
 
-        for(size_t q = 0; q < aiCount; ++q)
+        for(size_t q = 0; q < aiCars; ++q)
         {
             std::string aiCharacter = "frantic";
             if(sessionStartInfo.mAISkins.size() > q)
@@ -641,12 +731,14 @@ void MultiPlayerMode::prepareDataForSession(const MultiplayerSessionStartInfo& s
 
 void MultiPlayerMode::tabPressed()
 {
-    mUIRaceMulti->switchVisibleMessageWidget();
+    if(mUIRaceMulti.get())
+        mUIRaceMulti->switchVisibleMessageWidget();
 }
 
 void MultiPlayerMode::clearData()
 {
-    mUIRaceMulti->destroy(mModeContext.mTrayMgr);
+    if(mUIRaceMulti.get())
+        mUIRaceMulti->destroy(mModeContext.mTrayMgr);
     BaseRaceMode::clearData();
 }
 
@@ -666,6 +758,26 @@ void MultiPlayerMode::reloadTextures()
 
 void MultiPlayerMode::onSessionUpdate(const playerToData& otherPlayersSessionData, const std::vector<MultiplayerSessionData>& aiPlayersSessionData, bool isHost)
 {
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+    if(!mIsSessionStarted)
+        return;
+    GameState& gs = mModeContext.mGameState;
+    if(!isHost && gs.getMultiplayerCountAI() == aiPlayersSessionData.size())
+        for(size_t q = 0; q < aiPlayersSessionData.size(); ++q)
+            follow(gs.getMultiplayerCarAI(q), aiPlayersSessionData[q]);
+    const std::vector<std::string> names = gs.getMultiplayerCarHumanNames();
+    for(size_t q = 0; q < names.size(); ++q)
+    {
+        const playerToData::const_iterator found = otherPlayersSessionData.find(names[q]);
+        if(found != otherPlayersSessionData.end() && follow(gs.getMultiplayerCarHuman(names[q]), found->second))
+            mSinceHeard[names[q]].reset();
+        // Of the PC version's cheats only this one is a matter of physics.
+        if(mIsOtherNitro.erase(names[q]))
+            gs.getMultiplayerCarHuman(names[q]).getPhysicsVehicle()->enableNitro();
+    }
+    return;
+#endif
+
     const float posDiffMax = 100.0f;
 
     if(!isHost)
@@ -868,9 +980,48 @@ void MultiPlayerMode::onSessionUpdate(const playerToData& otherPlayersSessionDat
     }
 }
 
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+bool MultiPlayerMode::follow(PSMultiplayerCar& car, const MultiplayerSessionData& data)
+{
+    if(car.getLastTimeOfUpdate() >= data.dataUpdateTimestamp || !car.getPhysicsVehicle())
+        return false;
+    car.follow(data.pos, data.rot, data.vel, data.velang, data.dataUpdateTimestamp);
+    car.setAcceleration(data.isAcc);
+    car.setBrake(data.isBrake);
+    car.getPhysicsVehicle()->setSteering(Ogre::Math::Clamp(data.steering, -1.0f, 1.0f));
+    car.setCurrentLap(data.currentLap);
+    car.setLapPosition(data.lapPosition);
+    return true;
+}
+
+std::vector<WiiFrontEnd::OnlineResult> MultiPlayerMode::getResults()const
+{
+    std::vector<WiiFrontEnd::OnlineResult> all = mResultsAI;
+    for(size_t q = 0; q < mSessionStartInfo.mPlayers.size(); ++q)
+    {
+        WiiFrontEnd::OnlineResult r;
+        r.name = mSessionStartInfo.mPlayers[q];
+        r.me = q == mSessionStartInfo.mPlayerIndex;
+        r.driver = mModeContext.mGameState.getPlayerCar().getCharacterName();
+        r.total = mIsSelfFinished ? mSelfTotalRaceTime : 0.0f;
+        r.best = mModeContext.mGameState.getPlayerCar().getLapUtils().getBestLapTime();
+        if(!r.me)
+        {
+            const std::map<std::string, std::string>::const_iterator skin = mSessionStartInfo.mPlayersSkins.find(r.name);
+            const std::map<std::string, Ogre::Real>::const_iterator time = mRaceTimeByHuman.find(r.name), best = mBestLapByHuman.find(r.name);
+            r.driver = skin != mSessionStartInfo.mPlayersSkins.end() ? skin->second : "frantic";
+            r.total = time != mRaceTimeByHuman.end() ? time->second : 0.0f;
+            r.best = best != mBestLapByHuman.end() ? best->second : 0.0f;
+        }
+        all.push_back(r);
+    }
+    return all;
+}
+#endif
+
 void MultiPlayerMode::onError(const std::string& message)
 {
-    mUIRace->addMiscPanelText("Error: [" + message + "]");
+    showMessage("Error: [" + message + "]");
 }
 
 void MultiPlayerMode::checkRaceFinished()
@@ -928,12 +1079,15 @@ void MultiPlayerMode::checkRaceFinished()
         }
 
         std::string totalTime = Tools::SecondsToString(raceTime);
-        mUIRace->addMiscPanelText("Race finished: [" + Ogre::String(totalTime) + "]", mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
+        showMessage("Race finished: [" + Ogre::String(totalTime) + "]", mModeContext.mGameState.getSTRPowerslide().getTrackTimeTrialColor(mModeContext.mGameState.getTrackName()));
 
         mModeContext.mGameState.getPlayerCar().setDisableMouse(false);
         mCamera->setPosition(mModeContext.mGameState.getSTRPowerslide().getFinishCameraPos(mModeContext.mGameState.getTrackName()));
         mUIRace->setRearViewMirrorPanelShow(false);
         mUIRace->setVisibleFinishSign(true, selfPosition + 1);
+#if defined(WII_NATIVE_ASSET_PIPELINE)
+        WiiFrontEnd::onlineRaceOver(static_cast<int>(selfPosition + 1), static_cast<int>(timeToSelf.size()));
+#endif
 
         mModeContext.mGameState.setRaceFinished(true);
     }

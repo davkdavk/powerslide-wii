@@ -1,6 +1,9 @@
 #ifndef MULTIPLAYER_MULTISLIDER_H
 #define MULTIPLAYER_MULTISLIDER_H
 
+#if defined(X360)
+#include "../../x360/net/multislider_small.h"
+#else
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -193,5 +196,7 @@ namespace multislider
 
     typedef std::shared_ptr<Session> SessionPtr;
 }
+
+#endif
 
 #endif

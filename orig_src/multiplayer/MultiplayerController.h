@@ -27,6 +27,16 @@ public:
 
     bool getStartHappen()const{return mStartHappened;}
 
+#if defined(X360)
+    // The console's MultiSlider does not throw or wait: it is asked how things are.
+    bool isInRoom()const{return mLobby.get() && mLobby->isConnected() && mLobby->isJoined();}
+    bool isHost()const{return mLobby.get() && mLobby->isHost();}
+    bool isSessionStarted()const{return mSession.get() && mSession->started();}
+    bool isSessionFailed()const{return mSession.get() && mSession->failed();}
+    multislider::Lobby::Status getEnterStatus()const{return mEnterStatus;}
+    size_t getStartAge(){return mStartHappened ? mStartSessionTimer.getMilliseconds() - 10000 : 0;}//ms since the countdown began
+#endif
+
     size_t getLobbyPing();
     size_t getSessionPing()const;
 
@@ -57,6 +67,8 @@ protected:
 
     bool mSessionStarted;
 
+    multislider::Lobby::Status mEnterStatus = multislider::Lobby::Status();
+
     playerToData mOtherPlayersSessionData;
 
     std::vector<MultiplayerSessionData> mAIPlayersSessionData;
@@ -73,6 +85,7 @@ private:
     Ogre::Timer mStartSessionTimer;//used to measure time from session start
 
     size_t mBroadcastInterval; // ms
+    size_t mSharedTurn = 0;
 
 };
 

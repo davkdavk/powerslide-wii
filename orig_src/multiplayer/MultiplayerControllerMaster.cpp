@@ -30,6 +30,7 @@ bool MultiplayerControllerMaster::startLobbyMaster(std::string ip, uint16_t port
         mLobby = std::make_shared<multislider::Lobby>(ip, port);
 
         multislider::Lobby::Status status = mLobby->createRoom(userName, roomName, version, playersLimits + aiAmount, aiAmount, this);
+        mEnterStatus = status;
         if(status == multislider::Lobby::SUCCESS)
         {
             addPlayer(userName);

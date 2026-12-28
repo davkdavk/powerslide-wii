@@ -67,6 +67,7 @@ GameState::GameState() :
     mMultiplayerServerIP(""),
     mMultiplayerServerPort(8800),
     mMultiplayerAmountAI(0),
+    mMultiplayerHumanPlaces(0),
     mMultiplayerBroadcastInterval(350),
     mDataDir("")
 {
@@ -865,12 +866,27 @@ void GameState::addMultiplayerCarHuman(const std::string& playerName)
     {
         size_t amount = mMultiplayerCarHumanIndexes.size();
         mMultiplayerCarHumanIndexes.insert(std::make_pair(playerName, amount));
+        mMultiplayerHumanPlaces = amount + 1;
     }
 }
 
 void GameState::clearMultiplayerCarsHuman()
 {
     mMultiplayerCarHumanIndexes.clear();
+    mMultiplayerHumanPlaces = 0;
+}
+
+PSControllableCar* GameState::getRival(size_t index)
+{
+    if(index < mAiOpponentsAmountInRace)
+        return &mPSCar[index];
+    index -= mAiOpponentsAmountInRace;
+    if(index >= mMultiplayerHumanPlaces)
+        return index - mMultiplayerHumanPlaces < mMultiplayerAmountAI ? &mMultiplayerCarAI[index - mMultiplayerHumanPlaces] : NULL;
+    for(std::map<std::string, size_t>::const_iterator i = mMultiplayerCarHumanIndexes.begin(); i != mMultiplayerCarHumanIndexes.end(); ++i)
+        if(i->second == index)
+            return &mMultiplayerCarHuman[index];
+    return NULL;
 }
 
 void GameState::removeMultiplayerCarHuman(const std::string& playerName)

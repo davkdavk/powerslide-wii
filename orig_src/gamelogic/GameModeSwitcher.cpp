@@ -115,6 +115,20 @@ void GameModeSwitcher::startWiiRace(GameMode mode)
         gameState.setAICountInRace(gameState.getAICount());
         WiiFrontEnd::checkFiles(gameState);
     }
+    gameState.clearMultiplayerCarsHuman();
+    gameState.setMultiplayerCountAI(0);
+#if defined(X360)
+    if(mode == ModeRaceMulti)
+    {
+        const CommonIncludes::shared_ptr<MultiPlayerMode> race = std::make_shared<MultiPlayerMode>(mContext, WiiFrontEnd::onlineController());
+        mPlayerMode = race;
+        race->initData(this);
+        race->initCamera();
+        race->prepareDataForSession(WiiFrontEnd::onlineRace());
+        WiiFrontEnd::raceStarting(gameState);
+        return;
+    }
+#endif
     mPlayerMode = std::make_shared<SinglePlayerMode>(mContext);
     mPlayerMode->initData(this);
     mPlayerMode->initCamera();
@@ -129,6 +143,29 @@ void GameModeSwitcher::wiiFrameEnded()
 
     GameState& gameState = mContext.getGameState();
     const GameMode mode = mGameMode;
+#if defined(X360)
+    if(mode == ModeRaceMulti)
+    {
+        const MultiPlayerMode* const race = static_cast<MultiPlayerMode*>(mPlayerMode.get());
+        std::vector<WiiFrontEnd::OnlineResult> results;
+        if(race->isSelfFinished() || gameState.getRaceFinished())
+            results = race->getResults();
+        // The others see this car go as soon as the session is closed.
+        WiiFrontEnd::onlineController()->setEvents(NULL);
+        WiiFrontEnd::onlineController()->clearSession();
+        clear();
+        if(action == WiiFrontEnd::QuitGame)
+            exit(0);
+        if(action != WiiFrontEnd::BackToMenu && WiiFrontEnd::onlineRoom(gameState, results))
+            startWiiRace(ModeRaceMulti);
+        else
+        {
+            WiiFrontEnd::leaveOnline();
+            startWiiRace(WiiFrontEnd::menu(gameState));
+        }
+        return;
+    }
+#endif
     const float bestLap = gameState.getPlayerCar().getLapUtils().getBestLapTime();
     // Leaving a championship race early counts as coming last, as on the PC.
     const bool finished = gameState.getRaceFinished() || (mode == ModeRaceChampionship && action == WiiFrontEnd::LeaveRace);

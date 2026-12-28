@@ -164,7 +164,8 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
     WiiProfile::mark("rest");
 
 #if defined(WII_NATIVE_ASSET_PIPELINE)
-    WiiFrontEnd::raceStarting(mModeContext.mGameState);
+    if(mModeContext.getGameModeSwitcher()->getMode() != ModeRaceMulti)//there the other cars are still to come
+        WiiFrontEnd::raceStarting(mModeContext.mGameState);
     mModeContext.mGameState.resetBeforeStartTimer();
 #endif
 
@@ -493,7 +494,8 @@ void BaseRaceMode::initScene(LoaderListener* loaderListener)
         bool isDebugAI = mLuaManager.ReadScalarBool("Terrain.Scene.IsDebugAI", mModeContext.mPipeline);
 
 #if defined(WII_NATIVE_ASSET_PIPELINE)
-        // The menu normally picks the opponents. There is no menu yet.
+        // The menu normally picks the opponents. There is no menu yet. In a network game the host has picked them.
+        if(mModeContext.getGameModeSwitcher()->getMode() != ModeRaceMulti)
         {
             GameState& gs = mModeContext.mGameState;
             std::vector<std::string> players(1, gs.getPlayerCar().getCharacterName());
@@ -1301,6 +1303,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 aiCar.raceStarted();
                 aiCar.getLapUtils().resetLapTimer();
             }
+            customFrameRenderingQueuedDoRaceStarted();
             mModeContext.mGameState.setRaceStarted(true);
             WiiDebugLog("[WII_RACE] started\n");
         }
@@ -1372,9 +1375,10 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
             }
         }
         // In the physics code a left turn is positive.
-        playerPhysics->setSteering(-steer);
-        const bool accel = !finished && ((sAutoDrive && autoThrottle) || controls.accelerate);
-        const bool brake = finished || controls.brake;
+        playerPhysics->setSteering(WiiFrontEnd::raceMenuOpen() ? 0.0f : -steer);
+        const bool menuOpen = WiiFrontEnd::raceMenuOpen();//in a network game the race goes on behind it
+        const bool accel = !finished && !menuOpen && ((sAutoDrive && autoThrottle) || controls.accelerate);
+        const bool brake = finished || (controls.brake && !menuOpen);
         mModeContext.mGameState.getPlayerCar().setAcceleration(accel);
         mModeContext.mGameState.getPlayerCar().setBrake(brake);
         playerPhysics->setThrottle(accel ? 1.0f : 0.0f);
@@ -1503,13 +1507,13 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
             const Ogre::Vector3 pp = carPos;
             const float playerAt[3] = {pp.x, pp.y, pp.z};
             flatShadows = !gx.startCarShadows(mModeContext.mGameState.getPlayerCar().getCharacterName(), playerAt);
-            const size_t others = mModeContext.mGameState.getAICountInRace();
+            const size_t others = mModeContext.mGameState.getRivalCount();
             for(size_t q = 0; q <= others && !flatShadows; ++q)
             {
                 PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
                 if(q < others)
-                    car = &mModeContext.mGameState.getAICar(q);
-                if(!car->getModelNode() || car->getModelNode()->getPosition().squaredDistance(mCamera->getPosition()) > 160.0f * 160.0f)
+                    car = mModeContext.mGameState.getRival(q);
+                if(!car || !car->getModelNode() || car->getModelNode()->getPosition().squaredDistance(mCamera->getPosition()) > 160.0f * 160.0f)
                     continue;
                 for(int part = 0; part < 5; ++part)
                     if(const Ogre::SceneNode* node = part == 0 ? car->getModelNode() : car->getWheelNode(part - 1))
@@ -1527,13 +1531,13 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         gx.renderTerrainBuffer();
         if(haveCar)
         {
-            const size_t opponents = mModeContext.mGameState.getAICountInRace();
+            const size_t opponents = mModeContext.mGameState.getRivalCount();
             for(size_t q = 0; flatShadows && q <= opponents; ++q)
             {
                 PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
                 if(q < opponents)
-                    car = &mModeContext.mGameState.getAICar(q);
-                const PhysicsVehicle* vehicle = car->getPhysicsVehicle();
+                    car = mModeContext.mGameState.getRival(q);
+                const PhysicsVehicle* vehicle = car ? car->getPhysicsVehicle() : NULL;
                 // Shadows fade out at 100 units from the camera.
                 if(!vehicle || !car->getModelNode() || !mCamera ||
                     car->getModelNode()->getPosition().squaredDistance(mCamera->getPosition()) > 110.0f * 110.0f)
@@ -1587,7 +1591,9 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
             {
                 PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
                 if(q < opponents)
-                    car = &mModeContext.mGameState.getAICar(q);
+                    car = mModeContext.mGameState.getRival(q);
+                if(!car)
+                    continue;
                 if(const Ogre::SceneNode* body = car->getModelNode())
                 {
                     const Ogre::Vector3 bp = body->_getDerivedPosition();
@@ -1634,13 +1640,13 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 {
                     PSControllableCar* car = &mModeContext.mGameState.getPlayerCar();
                     if(q < opponents)
-                        car = &mModeContext.mGameState.getAICar(q);
-                    if(!car->getModelNode())
+                        car = mModeContext.mGameState.getRival(q);
+                    if(!car || !car->getModelNode())
                         continue;
                     const Ogre::Vector3 p = car->getModelNode()->getPosition();
                     WiiDebugLog("[FIELD] frame=%u %s pos=%.0f,%.0f,%.0f lap=%u lappos=%.3f\n", sRaceFrame,
                         car->getCharacterName().c_str(), p.x, p.y, p.z,
-                        static_cast<unsigned int>(car->getLapUtils().getCurrentLap()), static_cast<float>(car->getLapUtils().getLapPosition()));
+                        static_cast<unsigned int>(car->getCurrentLap()), static_cast<float>(car->getLapPosition()));
                 }
         }
         gx.endScene();
@@ -1976,13 +1982,15 @@ void BaseRaceMode::timeStepAfter(Physics * physics)
         size_t nearest[kDusty];
         Ogre::Real distance[kDusty];
         size_t found = 0;
-        for(size_t q = 0; playerNode && q < mModeContext.mGameState.getAICountInRace(); ++q)
+        for(size_t q = 0; playerNode && q < mModeContext.mGameState.getRivalCount(); ++q)
         {
-            PSAICar& car = mModeContext.mGameState.getAICar(q);
-            car.setRaisesDust(false);
-            if(!car.getModelNode())
+            PSControllableCar* car = mModeContext.mGameState.getRival(q);
+            if(!car)
                 continue;
-            const Ogre::Real d = car.getModelNode()->getPosition().squaredDistance(playerNode->getPosition());
+            car->setRaisesDust(false);
+            if(!car->getModelNode())
+                continue;
+            const Ogre::Real d = car->getModelNode()->getPosition().squaredDistance(playerNode->getPosition());
             size_t at = found < kDusty ? found++ : kDusty;
             for(; at > 0 && distance[at - 1] > d; --at)
                 if(at < kDusty)
@@ -1997,7 +2005,7 @@ void BaseRaceMode::timeStepAfter(Physics * physics)
             }
         }
         for(size_t q = 0; q < found; ++q)
-            mModeContext.mGameState.getAICar(nearest[q]).setRaisesDust(true);
+            mModeContext.mGameState.getRival(nearest[q])->setRaisesDust(true);
 #endif
         mModeContext.mGameState.getPlayerCar().processSounds();
         processSounds();

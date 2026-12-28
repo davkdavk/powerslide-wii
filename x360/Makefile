@@ -11,7 +11,7 @@ OUT     := x360_build
 # The Wii's own start, pads and old test game.
 SKIP    := wii_stubs/stubs.cpp wii_stubs/GameMain.cpp wii_stubs/WiiInput.cpp
 GAME    := $(filter-out $(SKIP),$(patsubst $(ROOT)/%,%,$(shell find $(ROOT)/orig_src $(ROOT)/wii_stubs -name '*.cpp')))
-OWN     := $(wildcard *.cpp)
+OWN     := $(wildcard *.cpp net/*.cpp)
 SHADERS := $(wildcard shaders/*.vert shaders/*.frag)
 
 # WII chooses the console version of the game's code; the few places that differ here ask for X360.

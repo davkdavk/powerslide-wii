@@ -155,7 +155,11 @@ void MultiplayerController::receiveData()
 
     if(mSessionStarted)
     {
+#if defined(X360)
+        if(!mStartHappened && mSession->started())//startup() has not waited for that
+#else
         if(!mStartHappened)
+#endif
         {
             const size_t timeToWaitForOthersToLoad = 10000;//in ms
             if(mStartSessionTimer.getMilliseconds() > timeToWaitForOthersToLoad)
@@ -172,7 +176,9 @@ void MultiplayerController::receiveData()
     else
     {
         mLobby->receive();
+#if !defined(X360)//there it is called once per picture
         Tools::Sleep(10);
+#endif
     }
 }
 
@@ -189,7 +195,12 @@ void MultiplayerController::updateSessionData(const MultiplayerSessionData& data
 
             std::string sharedData = "";
 
+#if defined(X360)
+            // A console reports seven times as often as a PC. For the computer's cars, a big message, a third of that will do.
+            if (mLobby->isHost() && mSharedTurn++ % 3 == 0)
+#else
             if (mLobby->isHost())
+#endif
             {
                 jsonxx::Array jsonArray;
                 for(size_t q = 0; q < dataAI.size(); ++q)

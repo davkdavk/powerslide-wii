@@ -157,8 +157,8 @@ public:
     unsigned long getAfterFinishTimerTime(){return mTimerAfterFinish.getMilliseconds();}
     void resetAfterFinishTimer(){mTimerAfterFinish.reset();}
 
-    unsigned long getBeforeStartTimerTime(){return mBeforeStartTimer.getMilliseconds();}
-    void resetBeforeStartTimer(){mBeforeStartTimer.reset();}
+    unsigned long getBeforeStartTimerTime(){return mBeforeStartTimer.getMilliseconds() + mBeforeStartAhead;}
+    void resetBeforeStartTimer(unsigned long ahead = 0){mBeforeStartTimer.reset(); mBeforeStartAhead = ahead;}
 
     Ogre::SceneNode* getArrowNode(){return mArrowNode;}
     void setArrowNode(Ogre::SceneNode* node){mArrowNode = node;}
@@ -253,6 +253,12 @@ public:
     void clearMultiplayerCarsHuman();
     void removeMultiplayerCarHuman(const std::string& playerName);
 
+    // All the other cars of a race, wherever they are driven from: here, or by the players and the host of a network
+    // game. A car keeps its number for the whole race; NULL once its player has left.
+    size_t getRivalCount()const{return mAiOpponentsAmountInRace + mMultiplayerHumanPlaces + mMultiplayerAmountAI;}
+    PSControllableCar* getRival(size_t index);
+    const PSControllableCar* getRival(size_t index)const{return const_cast<GameState*>(this)->getRival(index);}
+
     const std::string& getDataDir()const {return mDataDir;}
     void setDataDir(const std::string& dir){ mDataDir = dir; }
 
@@ -318,6 +324,7 @@ private:
 
     bool mIsRaceStarted;
     PausedTimer mBeforeStartTimer;
+    unsigned long mBeforeStartAhead = 0;//ms, for whoever loads a network race after its countdown began
 
     bool mIsRaceFinished;
 
@@ -379,6 +386,7 @@ private:
     static const int mMultiplayerMaxHumans = 11;
     PSMultiplayerCar mMultiplayerCarHuman[mMultiplayerMaxHumans];
     std::map<std::string, size_t> mMultiplayerCarHumanIndexes;
+    size_t mMultiplayerHumanPlaces;
 
     std::string mDataDir;//for android
 };

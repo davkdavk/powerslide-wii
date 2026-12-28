@@ -134,6 +134,8 @@ namespace WiiGX
         void uploadCarPart(const std::string& car, int part, Ogre::Mesh* mesh);
         // Camera used for the track and the cars. Orientation is w, x, y, z.
         void setGameCamera(const float position[3], const float orientation[4], float fovyDegrees);
+        // Where the race shows a point, on the 640 x 480 screen of WiiUI. False if it is behind the camera.
+        bool whereOnScreen(const float point[3], float& x, float& y, float& away) const;
         // The track's lamps. One with a range of 20000 is the sun or moon. Kept until clearScene().
         void addLight(const float position[3], const float rgb[3], float rangeIn, float rangeOut);
         // Sets the light for the car drawn next. As on the PC, the player's car gets the six nearest lamps and
