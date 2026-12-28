@@ -30,7 +30,7 @@ import time
 from collections import deque
 
 LOG = logging.getLogger('powerslide')
-VERSION = '1.5'
+VERSION = '1.6'
 EJECTED, JOINED, LEFT, NEW_HOST, CLOSED_BY_HOST = 1, 2, 4, 8, 16
 REGULAR, RACE_TIME, RACE_TIME_AI, CHEATS = range(4)  # MultiplayerLobbyDataType
 MAX_MESSAGE = 64 * 1024
@@ -545,7 +545,7 @@ class Guest:
     WHO_IS_MASTER, ASSOCIATE, DISASSOCIATE, STORE, BUNDLE, SPOINT, LOCK, LOAD = 0x0e, 0x0f, 0x10, 0x12, 0x13, 0x14, 0x15, 0x17
     PLAY, END_PREP, END, DONE, FRAME, CHAT = 0x19, 0x1a, 0x1b, 0x1d, 0x20, 0x21
     INT, FLOAT, STRING, BYTES, LIST = 0, 1, 2, 3, 6
-    LIGHTS = 3.0  # seconds from the first frame until the cars may go
+    PATIENCE = 10  # seconds that the other versions let pass between the start of the session and the lights, for those who load slowly
     CAR_TYPES = ('feral max', 'mustang', 'pickup', 'exotic', 'orc', 'skeeto', 'supercar')
     drives = False
 
@@ -682,7 +682,7 @@ class Guest:
                 waits()
         elif kind == self.DONE and self.phase == 'racing' and self.finish is None:
             self.finish = time.monotonic()
-        elif kind == self.DISASSOCIATE and data[:1] == bytes((self.car,)) and self.phase in ('loading', 'waiting', 'racing'):
+        elif kind == self.DISASSOCIATE and data[:1] == bytes((self.car,)) and self.phase in ('loading', 'waiting', 'starting', 'racing'):
             # Escape. It goes back to the lobby without being told to.
             self.phase, self.over, self.waits, self.ready = 'podium', time.monotonic() - 7, None, False
             if self.room and self.room.session:
@@ -810,11 +810,7 @@ class Guest:
         """From the race: the others."""
         kind = str(message.get('jsonClass', '')).rpartition('$')[2]
         if kind == 'Start' and self.phase == 'waiting':
-            self.phase = 'racing'
-            self.start = self.clock() + 0.15
-            self.say(self.PLAY, struct.pack('<f', self.start))
-            for number in self.missing:
-                self.say(self.DISASSOCIATE, struct.pack('<B', number))
+            self.phase, self.start = 'starting', self.clock() + self.PATIENCE
         elif kind == 'Car':
             self.placed(message['name'], json.loads(message['data']))
         elif kind == 'SessionState' and message.get('sharedData'):
@@ -912,7 +908,7 @@ class Guest:
 
     def end(self):
         """Back to the lobby with it."""
-        if self.phase in ('racing', 'waiting', 'loading'):
+        if self.phase in ('racing', 'starting', 'waiting', 'loading'):
             self.phase, self.waits = 'ending', None
             self.say(self.END_PREP)
             self.meet(3, self.ended)
@@ -952,6 +948,14 @@ class Guest:
         if self.phase == 'lobby':
             if self.line.id:
                 self.sync()
+        elif self.phase == 'starting':
+            if not self.room or not self.room.session:
+                self.end()
+            elif self.start - self.clock() < 0.5:
+                self.phase = 'racing'
+                self.say(self.PLAY, struct.pack('<f', self.start))
+                for number in self.missing:
+                    self.say(self.DISASSOCIATE, struct.pack('<B', number))
         elif self.phase == 'racing':
             if not self.room or not self.room.session:
                 self.end()
