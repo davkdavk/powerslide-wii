@@ -53,9 +53,11 @@ For its Windows version there is windows/Set Server.bat.
 
 PLAY WITH THE ORIGINAL PROGRAM OF 1998
 
-With the bridge (DINPUT.dll) beside powerslide.exe it hosts and joins rooms
-on this server, and needs no DirectPlay. These rooms are for originals only
-so far: the other versions do not see them, nor the originals the others'.
+With the bridge (DINPUT.dll) beside powerslide.exe it finds this server under
+Multi Player, TCP/IP, Join, and needs no DirectPlay. In the server's own rooms
+it races the Xbox 360, the Wii, Windows and Linux. To drive the computer's
+cars takes one player with a newer version; originals alone race without them.
+Rooms that an original opens itself are for originals only.
 
 SETTINGS
 

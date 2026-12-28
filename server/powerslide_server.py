@@ -30,7 +30,7 @@ import time
 from collections import deque
 
 LOG = logging.getLogger('powerslide')
-VERSION = '1.4'
+VERSION = '1.5'
 EJECTED, JOINED, LEFT, NEW_HOST, CLOSED_BY_HOST = 1, 2, 4, 8, 16
 REGULAR, RACE_TIME, RACE_TIME_AI, CHEATS = range(4)  # MultiplayerLobbyDataType
 MAX_MESSAGE = 64 * 1024
@@ -47,6 +47,16 @@ DRIVERS = ('frantic cyber radiation zig zag beryl stig dodgy pepper colonel furn
 LEVELS = {'novice': (0, (8, 20, 10, 9, 14, 15, 2, 21, 22, 1, 0, 7)), 'advanced': (1, (16, 5, 3, 11, 24, 18, 4, 17, 23, 12, 8, 20)),
           'expert': (2, (29, 26, 6, 13, 27, 25, 28, 19, 30, 31, 16, 5)), 'insane': (3, (29, 26, 6, 13, 27, 25, 28, 19, 30, 31, 16, 5))}
 
+# Each driver's car, for the program of 1998, which lets them be mixed.
+CARS = {driver: car for car, drivers in {
+    'feral max': 'frantic radiation beryl zig zag cyber stig',
+    'mustang': 'dodgy furnace dwayne pepper massie pablo colonel',
+    'exotic': 'hemp hardy upjohn bill jean bendito',
+    'orc': 'marl miki yukio bimbeau rosie cinnamon',
+    'skeeto': 'crayz mad max',
+    'pickup': 'chuck punch driverx',
+    'supercar': 'mach armadillo alter komodo panther volt razer argon',
+}.items() for driver in drivers.split()}
 DEFAULTS = {
     'name': 'Powerslide Server', 'address': '0.0.0.0', 'lobby_port': '8800', 'race_port': '8700', 'page_port': '8080',
     'max_players': '64', 'max_rooms': '32',
@@ -217,6 +227,8 @@ class Room:
         else:
             client.name, client.room, client.ready, client.told, client.drives = name, self, False, '', False
             self.players.append(client)
+            # Everybody takes the grid in this order. The program of 1998 can only be at the back, see Guest.
+            self.players.sort(key=lambda p: p.car if isinstance(p, Guest) else 0)
             LOG.info('%s joined "%s", %d there', name, self.name, len(self.players))
             client.send(self.info(), GAP_ANSWER)
             self.update(name, JOINED, client)
@@ -317,6 +329,11 @@ class HouseRoom(Room):
         super().__init__(server, name, 'Always open' + (', %d computer cars' % self.bots if self.bots else ''), 12, 0)
         self.tracks, self.laps, self.needed = tracks, laps, needed
         self.at, self.starts, self.told, self.idle = 0, None, None, None
+        self.key = os.urandom(16)
+
+    def about(self):
+        """For the list that the program of 1998 shows. It counts the server as a player."""
+        return self.key + struct.pack('<7I', 0x44, 40, len(self.players) + 1, 0, 0, 0, 0) + self.name.encode('latin-1', 'replace')[:63].ljust(64, b'\0')
 
     @property
     def open(self):
@@ -370,6 +387,10 @@ class HouseRoom(Room):
         if self.session or not ready or not enough:
             if self.starts and self.players and not self.session:
                 self.announce('Waiting for players to be ready')
+            if ready and not enough and not self.session and self.told != 'more':
+                # Only the newer versions can drive the computer's cars, so an original has to wait for company.
+                self.told = 'more'
+                self.announce('Waiting for another player')
             self.starts = None
             return
         wait = 5 if ready == len(self.players) else 20
@@ -413,7 +434,7 @@ class Original:
 
     def __init__(self, server, reader, writer, ip):
         self.server, self.reader, self.writer, self.ip = server, reader, writer, ip
-        self.room, self.id = None, 0
+        self.room, self.id, self.guest = None, 0, None
 
     async def run(self, data):
         self.writer.write(b'PSLIDE98')
@@ -432,18 +453,30 @@ class Original:
                 data += more
                 if self.writer.transport.get_write_buffer_size() > 1 << 20:
                     break  # does not listen any more
-        except (ValueError, struct.error, asyncio.TimeoutError) as error:
+        except (LookupError, TypeError, ValueError, StopIteration, struct.error, asyncio.TimeoutError) as error:
             LOG.info('an original at %s sent something wrong: %s', self.ip, error)
         finally:
             self.leave()
             self.server.originals.discard(self)
 
     def tell(self, kind, data=b''):
-        self.writer.write(struct.pack('<HB', len(data) + 1, kind) + data)
+        if not self.writer.transport.is_closing():
+            self.writer.write(struct.pack('<HB', len(data) + 1, kind) + data)
 
     def handle(self, kind, data):
-        if kind == self.LIST:
-            self.tell(kind, b''.join(r.about() for r in list(self.server.original_rooms.values())[:32]))
+        if self.guest and kind in (self.PLAYER, self.SEND, self.LEAVE):
+            if kind == self.PLAYER and not self.id:
+                self.id = Guest.ID
+                self.tell(self.PLAYERS, struct.pack('<II', Guest.HOST, self.id))
+                self.tell(kind, struct.pack('<I', self.id))
+                self.guest.welcome()
+            elif kind == self.SEND and self.id and len(data) >= 9:
+                self.guest.heard(data[8:])
+            elif kind == self.LEAVE:
+                self.leave()
+        elif kind == self.LIST:
+            houses = sorted((r for r in self.server.rooms.values() if r.house), key=lambda r: (not r.open, r.name))
+            self.tell(kind, b''.join(r.about() for r in (houses + list(self.server.original_rooms.values()))[:32]))
         elif kind == self.CREATE:
             good = len(data) == self.ABOUT and not self.room and len(self.server.original_rooms) < self.server.max_rooms
             if good:
@@ -452,6 +485,14 @@ class Original:
                 self.tell(self.ROOM, self.room.about())
             self.tell(kind, struct.pack('<I', good))
         elif kind == self.JOIN:
+            house = next((r for r in self.server.rooms.values() if r.house and r.key == data[:16]), None)
+            if house and not self.room and not self.guest:
+                good = len(house.players) < min(house.limit, 11)
+                if good:
+                    self.guest = Guest(self, house)
+                    self.tell(self.ROOM, house.about())
+                self.tell(kind, struct.pack('<I', good))
+                return
             room = self.server.original_rooms.get(data[:16])
             good = bool(room and not self.room and not room.flags & self.CLOSED and len(room.members) < 12)
             if good:
@@ -481,6 +522,9 @@ class Original:
             self.leave()
 
     def leave(self):
+        guest, self.guest = self.guest, None
+        if guest:
+            guest.gone()
         room, self.room = self.room, None
         if room:
             room.members.remove(self)
@@ -490,6 +534,444 @@ class Original:
             if not room.members:
                 self.server.original_rooms.pop(room.key, None)
         self.id = 0
+
+
+class Guest:
+    """An original in a house room, among the other versions. To the lobby and the race this is a client like any other. To the
+    game of 1998 it is the host: that game has a table of names and values which the host keeps for everybody, a few signals to
+    start and end a race, and 60 times a second a frame with the places of the cars. Every guest has the server for itself, so
+    the numbers of the cars are nobody else's business."""
+    HOST, ID = 0x1007, 0x2007
+    WHO_IS_MASTER, ASSOCIATE, DISASSOCIATE, STORE, BUNDLE, SPOINT, LOCK, LOAD = 0x0e, 0x0f, 0x10, 0x12, 0x13, 0x14, 0x15, 0x17
+    PLAY, END_PREP, END, DONE, FRAME, CHAT = 0x19, 0x1a, 0x1b, 0x1d, 0x20, 0x21
+    INT, FLOAT, STRING, BYTES, LIST = 0, 1, 2, 3, 6
+    LIGHTS = 3.0  # seconds from the first frame until the cars may go
+    CAR_TYPES = ('feral max', 'mustang', 'pickup', 'exotic', 'orc', 'skeeto', 'supercar')
+    drives = False
+
+    def __init__(self, line, house):
+        self.server, self.line, self.house, self.ip = line.server, line, house, line.ip
+        self.server.guest_numbers += 1
+        self.number = -self.server.guest_numbers
+        self.server.guests[self.number] = self
+        self.name, self.room, self.ready, self.character, self.told = '', None, False, 'frantic', ''
+        self.born = time.monotonic()
+        self.sent, self.expected, self.early = 0, 0, {}
+        self.table = {}  # what the game knows
+        taken = [p.car for p in house.players if isinstance(p, Guest)] + [g.car for g in self.server.guests.values() if g is not self and g.house is house]
+        # Its own number, from the last down, and in the lobby whose number is which. The number is its place on the grid.
+        self.car, self.slots = next(n for n in range(11, 0, -1) if n not in taken), {}
+        self.stage, self.waits, self.phase = 0, None, 'lobby'
+        self.race, self.cars, self.count, self.start, self.finish = None, {}, 0, 0, None
+        self.last, self.extra, self.stamp, self.lap = None, {}, 0, (0, 0.0)
+        self.missing, self.places, self.typed, self.late = [], {}, '', None
+        self.times, self.known = {}, {}  # who has finished the race, and what the others were last seen doing
+
+    def clock(self):
+        return time.monotonic() - self.born
+
+    # ---- what goes to the game
+
+    def write(self, data):
+        self.line.tell(Original.SEND, struct.pack('<II', self.HOST, Guest.ID) + data)
+
+    def say(self, kind, data=b''):
+        """Something that must arrive, and in order. The game does this by numbers and answers."""
+        body = bytes((kind,)) + data
+        self.write(struct.pack('<BII', 1, len(body) + 8, self.sent) + body)
+        self.sent += 1
+
+    def store(self, section, key, kind, data):
+        if isinstance(data, str):
+            data = data.encode('latin-1', 'replace') + b'\0'
+        elif not isinstance(data, bytes):
+            data = struct.pack('<f' if kind == self.FLOAT else '<i', data)
+        if self.table.get((section, key)) != data:
+            self.table[section, key] = data
+            self.say(self.STORE, b'\0\0' + section.encode() + b'\0' + key.encode() + b'\0' + struct.pack('<BI', kind, len(data)) + data)
+
+    def welcome(self):
+        self.say(1, b'\4\2')
+        self.say(self.WHO_IS_MASTER, struct.pack('<I', self.HOST))
+        self.store('car %d info' % self.car, 'state', self.INT, 1)
+        self.store('car connections', 'car %d' % self.car, self.BYTES, struct.pack('<I', self.ID))
+        number = lambda n: (self.INT, struct.pack('<i', n))
+        tracks, cars = (b'\0'.join(x.encode() for x in names) + b'\0' for names in (TRACKS, self.CAR_TYPES))
+        table = {'options': {'speedup': number(0)},
+                 'availability': {'tracks': (self.LIST, tracks), 'car types': (self.LIST, cars), 'car 0 tracks': (self.LIST, tracks), 'car 0 car types': (self.LIST, cars)},
+                 'track info': {'track': (self.STRING, self.house.track.encode() + b'\0'), 'laps': number(self.house.laps)}}
+        table['options'].update({'game structure': number(1), 'game difficulty': number(0), 'cheats': number(0), 'noof foxes': number(1),
+                                 'foxhounds time': (self.FLOAT, struct.pack('<f', 240)), 'simulated latency': (self.FLOAT, struct.pack('<f', 0))})
+        data = b''
+        for section, values in table.items():
+            data += section.encode() + b'\0'
+            for key, (kind, value) in values.items():
+                data += key.encode() + b'\0' + struct.pack('<BI', kind, len(value)) + value
+                self.table[section, key] = value
+            data += b'\0'
+        self.say(self.BUNDLE, struct.pack('<I', len(data) + 1) + data + b'\0')
+        self.row(0, self.house.name, 'frantic', 1, self.HOST)
+        self.say(self.ASSOCIATE, struct.pack('<BIB', self.car, self.ID, 0))
+
+    def row(self, car, name, character, state, connection):
+        """One car: a line in the lobby, a car in the race."""
+        info = 'car %d info' % car
+        self.store('car connections', 'car %d' % car, self.BYTES, struct.pack('<I', connection))
+        self.store(info, 'name', self.STRING, name)
+        self.store(info, 'character key', self.STRING, character if character in CARS else 'frantic')
+        self.store(info, 'car type', self.STRING, CARS.get(character, CARS['frantic']))
+        self.store(info, 'has CD', self.INT, 1)
+        self.store(info, 'state', self.INT, state)
+
+    def clear(self, car):
+        if self.table.get(('car connections', 'car %d' % car), b'\xff' * 4) != b'\xff' * 4:
+            self.store('car connections', 'car %d' % car, self.BYTES, b'\xff' * 4)
+            self.store('car %d info' % car, 'name', self.STRING, '')
+            self.store('car %d info' % car, 'state', self.INT, 0)
+
+    def sync(self):
+        """The room as it is now, into the table. Only what is new goes out."""
+        self.store('track info', 'track', self.STRING, self.house.track)
+        self.store('track info', 'laps', self.INT, self.house.laps)
+        self.row(0, self.house.name, 'frantic', 1, self.HOST)
+        others = [p for p in self.house.players if p is not self]
+        for player in [p for p in self.slots if p not in others]:
+            self.clear(self.slots.pop(player))
+        for player in others:
+            if player not in self.slots:
+                free = [n for n in range(1, 12) if n != self.car and n not in self.slots.values()]
+                if not free:
+                    continue
+                self.slots[player] = free[0]
+            self.row(self.slots[player], player.name, player.character, 2 if player.ready else 1, 0x10007 + (self.slots[player] << 12))
+
+    def chat(self, car, words):
+        self.say(self.CHAT, struct.pack('<BB', car, 1) + words.encode('latin-1', 'replace')[:60] + b'\0')
+
+    # ---- what the game says
+
+    def heard(self, data):
+        if len(data) > 4096:
+            raise ValueError('too long a message')
+        kind = data[0]
+        if kind == 1 and len(data) >= 10:
+            size, number = struct.unpack('<II', data[1:9])
+            self.write(struct.pack('<BI', 3, number))
+            if self.expected <= number < self.expected + 256:
+                self.early[number] = data[9:]
+            while self.expected in self.early:
+                body = self.early.pop(self.expected)
+                self.expected += 1
+                self.signal(body[0], body[1:])
+        elif kind == 0 and len(data) >= 2:
+            if data[1] == 0x0b and len(data) >= 6:
+                self.write(b'\0\x0c' + data[2:6] + struct.pack('<f', self.clock()))
+            elif data[1] == self.FRAME:
+                self.frame(data[2:])
+
+    def signal(self, kind, data):
+        if kind == self.STORE and len(data) > 8:
+            section, key = data[2:].split(b'\0')[:2]
+            at = 2 + len(section) + 1 + len(key) + 1
+            what, size = struct.unpack('<BI', data[at:at + 5])
+            self.stored(section.decode('latin-1'), key.decode('latin-1'), what, data[at + 5:at + 5 + size])
+        elif kind == self.SPOINT and len(data) >= 9:
+            _, stage, phase = struct.unpack('<IIB', data[:9])
+            if stage == self.stage and phase == 2 and self.waits:
+                waits, self.waits = self.waits, None
+                waits()
+        elif kind == self.DONE and self.phase == 'racing' and self.finish is None:
+            self.finish = time.monotonic()
+        elif kind == self.DISASSOCIATE and data[:1] == bytes((self.car,)) and self.phase in ('loading', 'waiting', 'racing'):
+            # Escape. It goes back to the lobby without being told to.
+            self.phase, self.over, self.waits, self.ready = 'podium', time.monotonic() - 7, None, False
+            if self.room and self.room.session:
+                self.room.session.quit(self.name)
+        elif kind == self.CHAT and len(data) > 2:
+            # It sends the line anew with every letter, and an empty one after Return.
+            words = clean(data[2:].split(b'\0')[0].decode('latin-1'), 60)
+            if not words and len(self.typed) > 1 and self.room:
+                self.speak(self.typed)
+            self.typed = words
+
+    def stored(self, section, key, kind, data):
+        """The game changes its own line only, and holds for true what the host makes of it."""
+        mine = section == 'car %d info' % self.car
+        words = data.split(b'\0')[0].decode('latin-1')
+        if mine and key in ('finish time', 'best lap', 'race position') and len(data) == 4:
+            self.table[section, key] = data
+            return
+        if not (mine and key in ('name', 'character key', 'car type', 'state', 'has CD')) and not section == 'availability':
+            return
+        self.table.pop((section, key), None)
+        if section == 'availability':
+            if key in ('car %d tracks' % self.car, 'car %d car types' % self.car) and len(data) < 900:
+                self.store(section, key, kind, data)
+        elif key == 'name':
+            wanted = clean(words, 20) or 'Player'
+            if not self.room:
+                taken = [p.name for p in self.house.players] + [self.house.host]
+                self.name = next(n for n in [wanted] + ['%s %d' % (wanted, i) for i in range(2, 20)] if n not in taken)
+            self.store(section, key, kind, self.name)
+        elif key == 'state':
+            state = struct.unpack('<i', data[:4])[0]
+            self.ready = state == 2
+            self.store(section, key, kind, 2 if self.ready else 1)
+        else:
+            if key == 'character key':
+                self.character = words if words in CARS else 'frantic'
+            self.store(section, key, kind, data)
+        if not self.room and self.name and (section, 'character key') in self.table and self.phase == 'lobby':
+            self.house.join(self, self.name)
+        if self.room and mine and key in ('state', 'character key'):
+            self.speak()
+
+    def speak(self, words=''):
+        """To the others in the room."""
+        data = text({'type': REGULAR, 'isReady': self.ready, 'characterName': self.character, 'playerMessage': words, 'trackName': '',
+                     'aiCount': 0, 'aiStrength': 0, 'lapsCount': 0})
+        self.room.handle(self, pack('Message', data=data, toSelf=False))
+
+    # ---- what the lobby says
+
+    def send(self, message, gap=GAP):
+        """Where other clients are written to."""
+        if not isinstance(message, dict):
+            if message in ('FULL', 'NAME', 'SUCK'):
+                self.line.writer.close()
+            return
+        kind = str(message.get('jsonClass', '')).rpartition('$')[2]
+        if kind == 'SessionStarted':
+            if self.phase == 'lobby' and self.table.get(('car %d info' % self.car, 'state')) == b'\2\0\0\0':
+                self.load(json.loads(message['data']))
+            else:
+                # It may be looking at the last race's podium, and would not hear of it.
+                asyncio.get_event_loop().call_soon(self.room.session.quit, self.name)
+        elif kind == 'Message':
+            data = json.loads(message['data'])
+            words = data.get('playerMessage')
+            if data.get('type') in (RACE_TIME, RACE_TIME_AI):
+                who = message['sender'] if data['type'] == RACE_TIME else str(data.get('characterName'))
+                self.times[who] = float(data.get('totalTime', 0)), float(data.get('bestTime', 0))
+                return
+            if words:
+                who = next((p for p in self.slots if p.name == message['sender']), None)
+                if self.phase == 'lobby':
+                    self.chat(self.slots[who] if who else 0, words)
+                elif not who:
+                    self.late = words
+        elif kind == 'Ejected':
+            self.line.tell(Original.LOST)
+
+    # ---- the race
+
+    def load(self, race):
+        self.race, self.phase = race, 'loading'
+        field = [('', c['cartype']) for c in race.get('aidata', [])] + [(p['name'], p['cartype']) for p in race['humandata']]
+        place = next(i for i, (name, _) in enumerate(field) if name == self.name)
+        # The game puts the cars on the grid by their numbers. Those behind this one get higher numbers.
+        behind = len(field) - 1 - place
+        numbers = list(range(place)) + [self.car] + list(range(self.car + 1, self.car + 1 + behind))
+        self.cars, self.slots, self.times, self.known, self.missing = {}, {}, {}, {}, []
+        for spot, number in enumerate(numbers):
+            name, character = field[spot]
+            if number != self.car:
+                title = name or character.title()
+                self.row(number, title, character, 2, self.HOST)
+                self.cars[name or spot] = number
+                self.known[name or spot] = name or character, number, 0
+        for number in range(12):
+            if number not in numbers:
+                self.clear(number)
+            self.store('car %d info' % number, 'must have CD', self.INT, 1 if number in numbers else 0)
+        self.store('track info', 'track', self.STRING, race['hostinfo']['trackName'])
+        self.store('track info', 'laps', self.INT, race['hostinfo']['lapsCount'])
+        self.count, self.finish, self.last, self.extra, self.stamp, self.lap, self.places = 0, None, None, {}, 0, (0, 0.0), {}
+        self.say(self.LOCK)
+        self.meet(1, self.go_load)
+
+    def meet(self, stage, then):
+        """The game waits at such a point until the host has heard from everybody."""
+        self.stage, self.waits = self.stage + 1, then
+        self.say(self.SPOINT, struct.pack('<IIB', self.HOST, self.stage, 0))
+
+    def go_load(self):
+        self.say(self.LOAD)
+        self.meet(2, self.loaded)
+
+    def loaded(self):
+        self.phase = 'waiting'
+        if self.room and self.room.session:
+            self.room.session.handle(pack('Ready', playerName=self.name, push=True), (self.ip, self.number))
+        else:
+            self.end()
+
+    def raced(self, message):
+        """From the race: the others."""
+        kind = str(message.get('jsonClass', '')).rpartition('$')[2]
+        if kind == 'Start' and self.phase == 'waiting':
+            self.phase = 'racing'
+            self.start = self.clock() + 0.15
+            self.say(self.PLAY, struct.pack('<f', self.start))
+            for number in self.missing:
+                self.say(self.DISASSOCIATE, struct.pack('<B', number))
+        elif kind == 'Car':
+            self.placed(message['name'], json.loads(message['data']))
+        elif kind == 'SessionState' and message.get('sharedData'):
+            for place, car in enumerate(json.loads(message['sharedData'])):
+                if car:
+                    self.placed(place, car)
+        elif kind == 'Quit':
+            if message.get('playerName') == self.name:
+                self.end()
+            elif message.get('playerName') in self.cars:
+                number = self.cars.pop(message['playerName'])
+                self.places.pop(message['playerName'], None)
+                if self.phase == 'racing':
+                    self.say(self.DISASSOCIATE, struct.pack('<B', number))
+                else:
+                    self.missing.append(number)  # it listens to that only in the race
+
+    def placed(self, who, data):
+        if who in self.cars and 'x' in data:
+            self.places[who] = data
+            self.known[who] = self.known[who][:2] + (float(data.get('lap', 0)) + float(data.get('lappos', 0)),)
+
+    def frame(self, data):
+        """Our player's car. Frames count from the start, 60 to the second."""
+        if self.phase != 'racing' or len(data) < 12:
+            return
+        body = data[5:]
+        frame, count = int.from_bytes(body[:3], 'little'), body[3] & 15
+        at = 7
+        for _ in range(count):
+            flags = body[at]
+            at += 1
+            place = steer = None
+            if flags & 0x80:
+                if flags & 0x20:
+                    place = [unpacked(body[at + i:at + i + 3]) for i in (0, 3, 6)] + [struct.unpack('b', body[at + i:at + i + 1])[0] / 127 for i in (9, 10, 11, 12)]
+                    at += 13
+                else:
+                    place = list(struct.unpack('<7f', body[at:at + 28]))
+                    at += 28
+            if flags & 0x40:
+                steer = struct.unpack('b', body[at:at + 1])[0] / 127 * 0.95, body[at + 1] / 255
+                at += 2
+            extra = None
+            if flags & 0x10:
+                extra = struct.unpack('<ifi', body[at:at + 12])
+                at += 12
+            if flags & 15 == self.car:
+                self.moved(frame, place, steer, extra)
+
+    def moved(self, frame, place, steer, extra):
+        if steer:
+            self.steer = steer
+        if extra:
+            self.lap = max(0, extra[0] + 1), extra[1]
+        if not place or not all(-1e5 < v < 1e5 for v in place):
+            return
+        before, now = self.last, time.monotonic()
+        if before and (frame <= before[0] or now - before[2] < 0.045):
+            return
+        speed = [0, 0, 0]
+        if before:
+            speed = [(a - b) * 60 / (frame - before[0]) for a, b in zip(place[:3], before[1][:3])]
+        self.last = frame, place, now
+        self.stamp += 1
+        steering, throttle = getattr(self, 'steer', (0, 0))
+        # Its z points the other way, and w comes first in its rotations.
+        x, y, z, w, i, j, k = (round(v, 4) for v in place)
+        data = dict(x=x, y=y, z=-z, rotx=i, roty=j, rotz=-k, rotw=-w, timestamp=int(frame * 1000 / 60),
+                    velx=round(speed[0], 3), vely=round(speed[1], 3), velz=round(speed[2], 3), velangx=0, velangy=0, velangz=0,
+                    isAcc=throttle > 0.1, isBrake=False, steering=round(steering, 3), lap=self.lap[0], lappos=round(self.lap[1], 4))
+        if self.room and self.room.session:
+            self.room.session.handle(pack('Update', playerName=self.name, timestamp=self.stamp, data=text(data)), (self.ip, self.number))
+
+    def show(self):
+        """The other cars, as one frame."""
+        frame = int((self.clock() - self.start) * 60)
+        if frame < 0 or not self.places:
+            return
+        body, number, now = b'', 0, time.monotonic()
+        for who, data in self.places.items():
+            car, flags = self.cars[who], 0xC0
+            x, y, z, i, j, k, w = (float(data[k]) for k in ('x', 'y', 'z', 'rotx', 'roty', 'rotz', 'rotw'))
+            place = struct.pack('<7f', x, y, -z, -w, i, j, -k)
+            place += struct.pack('bB', max(-127, min(127, int(float(data.get('steering', 0)) * 1.0526 * 127))), 255 if data.get('isAcc') else 0)
+            if now - self.extra.get(who, 0) > 1:
+                self.extra[who] = now
+                flags |= 0x10
+                place += struct.pack('<ifi', int(data.get('lap', 0)) - 1, float(data.get('lappos', 0)), 0)
+            body += bytes((flags | car,)) + place
+            number += 1
+        self.count = self.count + 1 & 255
+        self.places = {}
+        self.write(b'\0\x20' + struct.pack('<BI', number, frame) + frame.to_bytes(3, 'little') + bytes((number, self.count, 0, 0x10)) + body)
+
+    def end(self):
+        """Back to the lobby with it."""
+        if self.phase in ('racing', 'waiting', 'loading'):
+            self.phase, self.waits = 'ending', None
+            self.say(self.END_PREP)
+            self.meet(3, self.ended)
+
+    def ended(self):
+        info = 'car %d info' % self.car
+        total, best = (struct.unpack('<f', self.table.pop((info, k), b'\0\0\x80\xbf'))[0] for k in ('finish time', 'best lap'))
+        if self.finish is not None and self.room:
+            self.room.handle(self, pack('Message', toSelf=False, data=text({
+                'type': RACE_TIME, 'totalTime': round(total, 3), 'bestTime': round(best, 3), 'characterName': self.character})))
+        # The podium: by time, then those still under way by how far they are.
+        field = [(self.times.get(name, (0, 0)), number, way) for name, number, way in self.known.values()]
+        field.append(((total, best) if self.finish is not None and total > 0 else (0, 0), self.car, self.lap[0] + self.lap[1]))
+        field.sort(key=lambda c: (not c[0][0] > 0, c[0][0], -c[2]))
+        for place, ((time_, lap), number, _) in enumerate(field):
+            for key, kind, value in (('finish time', self.FLOAT, time_ or -1), ('best lap', self.FLOAT, lap or -1), ('placing', self.INT, place), ('points', self.INT, 0)):
+                self.table.pop(('race results', 'car %d %s' % (number, key)), None)
+                self.store('race results', 'car %d %s' % (number, key), kind, value)
+        self.say(self.END)
+        self.phase, self.over = 'podium', time.monotonic()
+        self.ready = False
+        self.store(info, 'state', self.INT, 1)
+        if self.room and self.room.session:
+            self.room.session.quit(self.name)
+
+    def tick(self):
+        now = time.monotonic()
+        if self.phase == 'podium' and now - self.over > 8:
+            # Till then it needs the names of the last race.
+            for number in range(12):
+                if number != self.car:
+                    self.clear(number)
+            self.phase, self.slots = 'lobby', {}
+            if self.late:
+                self.chat(0, self.late)
+                self.late = None
+        if self.phase == 'lobby':
+            if self.line.id:
+                self.sync()
+        elif self.phase == 'racing':
+            if not self.room or not self.room.session:
+                self.end()
+            elif self.finish and now - self.finish > 5:
+                self.end()
+            else:
+                self.show()
+
+    def gone(self):
+        self.server.guests.pop(self.number, None)
+        if self.room:
+            self.room.leave(self)
+
+
+def unpacked(data):
+    """The game's own number of three bytes: a sign, 6 bits of exponent, 17 of fraction."""
+    bits = int.from_bytes(data, 'little')
+    if not bits:
+        return 0.0
+    return struct.unpack('<f', struct.pack('<I', (((bits & 0xff800000) << 2 | bits & 0x1ffff) << 6 | ((bits & 0x7e0000) + 0xc00000) << 6) & 0xffffffff))[0]
 
 
 class OriginalRoom:
@@ -522,7 +1004,11 @@ class Session:
         self.done, self.first = set(), None  # who has finished, and when the first of them did
 
     def send(self, racer, message):
-        if racer:
+        if racer and racer.address[1] < 0:
+            guest = self.server.guests.get(racer.address[1])
+            if guest:
+                guest.raced(message if isinstance(message, dict) else json.loads(message) if message[0] == '{' else {})
+        elif racer:
             self.server.races.sendto((message if isinstance(message, str) else text(message)).encode(), racer.address)
 
     def tell(self, message, but=None):
@@ -720,7 +1206,7 @@ class Server:
         self.max_players, self.max_rooms = int(s['max_players']), int(s['max_rooms'])
         self.finish_within = max(20, int(s['finish_within']))
         self.rooms, self.sessions, self.clients = {}, {}, set()
-        self.originals, self.original_rooms = set(), {}
+        self.originals, self.original_rooms, self.guests, self.guest_numbers = set(), {}, {}, 0
         self.numbers, self.since = 0, time.time()
         self.results = deque(maxlen=20)
         self.state_file = os.path.join(s['state_dir'] or os.environ.get('STATE_DIRECTORY', '.'), 'best_laps.json')
@@ -839,6 +1325,16 @@ class Server:
         finally:
             writer.close()
 
+    async def drive_guests(self):
+        while True:
+            await asyncio.sleep(0.05)
+            for guest in list(self.guests.values()):
+                try:
+                    guest.tick()
+                except Exception:
+                    LOG.exception('trouble with %s', guest.name)
+                    guest.line.writer.close()
+
     async def run(self):
         loop = asyncio.get_event_loop()
         await asyncio.start_server(self.lobby, self.address, self.lobby_port)
@@ -847,6 +1343,7 @@ class Server:
         if self.page_port:
             await asyncio.start_server(self.web, self.address, self.page_port)
         LOG.info('%s, version %s: lobby on %d, races on %d, page on %d', self.name, VERSION, self.lobby_port, self.race_port, self.page_port)
+        asyncio.ensure_future(self.drive_guests())
         while True:
             await asyncio.sleep(0.25)
             now = time.monotonic()
