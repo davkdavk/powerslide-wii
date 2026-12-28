@@ -25,6 +25,12 @@
 #include "../multiplayer/MultiplayerControllerMaster.h"
 #include "../multiplayer/MultiplayerControllerSlave.h"
 #endif
+// Shown under the title, so that there is no doubt which one is running. Goes up with every one handed out.
+#if defined(X360)
+#define VERSION "TEST 6"
+#else
+#define VERSION "BUILD 7"
+#endif
 #if defined(X360)
 #include <xsdk/xam.h>
 #include "../../x360/xenos_video.h"
@@ -914,6 +920,7 @@ namespace WiiFrontEnd
                 beginScreen();
                 background();
                 text(Big, 320, 38, 40, "POWERSLIDE", kWhite, Center);
+                text(Small, 320, 84, 14, VERSION, kDim, Center);
                 for(int i = 0; i < MainCount; ++i)
                 {
                     const float y = 108 + i * step;
