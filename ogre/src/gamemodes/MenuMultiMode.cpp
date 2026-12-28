@@ -91,6 +91,10 @@ void MenuMultiMode::frameStarted(const Ogre::FrameEvent &evt)
     if(mMultiplayerController.get())
     {
         mMultiplayerController->receiveData();
+
+        //out of the room for whatever reason, back to the list of them
+        if(mIsLobbyEntered && !mMultiplayerController->isInRoom())
+            mModeContext.getGameModeSwitcher()->switchMode(ModeMenu);
     }
 
     mUIMainMenuMulti->frameStarted(evt);

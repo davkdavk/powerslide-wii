@@ -114,7 +114,7 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
 #ifndef NO_OPENAL
     const STRPowerslide& strPowerslide = mModeContext.getGameState().getSTRPowerslide();
     size_t cdTrack = strPowerslide.getCDTrack(mModeContext.getGameState().getTrackName());
-    mModeContext.mMusicProcessor.initTrack("track_" + Conversions::DMToString(cdTrack) + ".ogg", mModeContext.getGameState().isStuntTrack());
+    mModeContext.mMusicProcessor.initTrack(cdTrack, mModeContext.getGameState().isStuntTrack());
     mModeContext.mMusicProcessor.play();
 #endif
 
@@ -442,7 +442,7 @@ void BaseRaceMode::clearScene()
     mModeContext.mRoot->destroySceneManager(mSceneMgrCarUI);
 
 #ifndef NO_OPENAL
-    mModeContext.mMusicProcessor.initTrack("track_0.ogg", true);
+    mModeContext.mMusicProcessor.initTrack(0, true);
     mModeContext.mMusicProcessor.play();
 #endif
 }

@@ -148,6 +148,9 @@ namespace multislider
         
         void say(const std::string & message);
 
+        /** Not once it is over, for this player */
+        bool isStarted() const { return mStarted; }
+
         /**
          *  Receive and handle incoming messages
          */

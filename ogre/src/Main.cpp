@@ -1,5 +1,6 @@
 
 #include "BaseApp.h"
+#include "GameFolder.h"
 
 
 //http://www.ogre3d.org/tikiwiki/tiki-index.php?page=Basic+Ogre+Application
@@ -169,6 +170,13 @@
     }
 #endif
 
+    if(!GameFolder::enter())
+    {
+        GameFolder::say("Powerslide was not found.\n\nThis needs the original game, from GOG or Steam. "
+                        "Put this program into the folder of the game, where data.pf is, and start it there.");
+        return 1;
+    }
+
     BaseApp base;
 
     try
@@ -176,11 +184,7 @@
         base.go(isSafeRun);
     }catch( Ogre::Exception& e )
     {
-#if OGRE_PLATFORM == OGRE_PLATFORM_WIN32
-        MessageBox( NULL, e.getFullDescription().c_str(), "An exception has occured!", MB_OK | MB_ICONERROR | MB_TASKMODAL);
-#else
-        std::cerr << "An exception has occured: " << e.getFullDescription().c_str() << std::endl;
-#endif
+        GameFolder::say(e.getFullDescription());
     }
 
     return 0;

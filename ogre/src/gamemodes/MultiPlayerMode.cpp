@@ -3,6 +3,8 @@
 
 #include "../InputHandler.h"
 
+#include "../gamelogic/GameModeSwitcher.h"
+
 #include "../customs/CustomTrayManager.h"
 
 #include "../tools/OgreTools.h"
@@ -277,6 +279,13 @@ void MultiPlayerMode::customFrameStartedDoProcessFrameAfterPhysics()
 
         mMultiplayerController->receiveData();
 
+        //the server has called it a day for this player, or has gone
+        if(mIsSessionStarted && !mModeContext.mGameState.getRaceFinished() && (mMultiplayerController->isSessionOver() || !mMultiplayerController->isInRoom()))
+        {
+            mIsSessionStarted = false;
+            mModeContext.getGameModeSwitcher()->switchMode(ModeMenuMulti);
+        }
+
         if(mIsSessionStarted)
         {
             Ogre::Vector3 playerPos = mModeContext.mGameState.getPlayerCar().getPhysicsVehicle()->getVehicleSetup().mCarGlobalPos;
@@ -539,6 +548,10 @@ void MultiPlayerMode::prepareDataForSession(const MultiplayerSessionStartInfo& s
                 {
                     humanCharacter = (*foundPlayerSkin).second;
                 }
+                if(mModeContext.mGameState.getSTRPowerslide().getValue(humanCharacter + " parameters", "car", "").empty())
+                {
+                    humanCharacter = "frantic";//nobody this game knows
+                }
 
                 mModeContext.mGameState.addMultiplayerCarHuman(sessionStartInfo.mPlayers[q]);
 
@@ -582,6 +595,10 @@ void MultiPlayerMode::prepareDataForSession(const MultiplayerSessionStartInfo& s
                 if(foundPlayerSkin != sessionStartInfo.mPlayersSkins.end())
                 {
                     humanCharacter = (*foundPlayerSkin).second;
+                }
+                if(mModeContext.mGameState.getSTRPowerslide().getValue(humanCharacter + " parameters", "car", "").empty())
+                {
+                    humanCharacter = "frantic";//nobody this game knows
                 }
 
                 mModeContext.mGameState.addMultiplayerCarHuman(sessionStartInfo.mPlayers[q]);
@@ -666,206 +683,46 @@ void MultiPlayerMode::reloadTextures()
 
 void MultiPlayerMode::onSessionUpdate(const playerToData& otherPlayersSessionData, const std::vector<MultiplayerSessionData>& aiPlayersSessionData, bool isHost)
 {
-    const float posDiffMax = 100.0f;
+    GameState& gameState = mModeContext.mGameState;
 
-    if(!isHost)
+    if(!isHost && gameState.getMultiplayerCountAI() == aiPlayersSessionData.size())
     {
-        //AI
-        if(mModeContext.mGameState.getMultiplayerCountAI() == aiPlayersSessionData.size())
-        {
-            for(size_t q = 0; q < aiPlayersSessionData.size(); ++q)
-            {
-                PSMultiplayerCar& aiCar = mModeContext.mGameState.getMultiplayerCarAI(q);
-
-                if(aiCar.getLastTimeOfUpdate() < aiPlayersSessionData[q].dataUpdateTimestamp)
-                {
-                    const Ogre::Real carMass = aiCar.getPhysicsVehicle()->getVehicleSetup().mChassisMass;
-
-                    aiCar.setLastTimeOfUpdate(aiPlayersSessionData[q].dataUpdateTimestamp);
-
-                    Ogre::Vector3 aiPos = aiCar.getPhysicsVehicle()->getVehicleSetup().mCarGlobalPos;
-
-                    if(aiPos.distance(aiPlayersSessionData[q].pos) > posDiffMax)
-                    {
-                        aiCar.repositionVehicle(aiPlayersSessionData[q].pos, aiPlayersSessionData[q].rot);
-                        aiCar.setModelImpulse(aiPlayersSessionData[q].vel, aiPlayersSessionData[q].velang);
-                    }
-                    else
-                    {
-                        Ogre::Vector3 posDiff = aiPlayersSessionData[q].pos - aiPos;
-                        posDiff.z = -posDiff.z;//original data is left hand
-                        Ogre::Vector3 velocityAddition = posDiff / (mModeContext.mGameState.getMultiplayerBroadcastInterval() / 1000.0f);
-
-                        Ogre::Vector3 angleDiff = GetAngleBetweenQuaternions(aiCar.getPhysicsVehicle()->getVehicleSetup().mCarRot, aiPlayersSessionData[q].rot);
-                        angleDiff.z = -angleDiff.z;//original data is left hand
-                        Ogre::Vector3 angularVelocityAddition = angleDiff / (mModeContext.mGameState.getMultiplayerBroadcastInterval() / 1000.0f);
-
-                        //aiCar.setModelImpulse(aiPlayersSessionData[q].vel + velocityAddition * carMass, aiPlayersSessionData[q].velang + angularVelocityAddition * carMass);
-                        //aiCar.setModelImpulse(aiPlayersSessionData[q].vel + velocityAddition * carMass, aiPlayersSessionData[q].velang);
-                        aiCar.setModelImpulse(aiPlayersSessionData[q].vel + velocityAddition, aiPlayersSessionData[q].velang + angularVelocityAddition * carMass);
-                        //aiCar.setModelImpulse(aiPlayersSessionData[q].vel, aiPlayersSessionData[q].velang);
-                        //aiCar.setModelImpulse(aiPlayersSessionData[q].vel + aiPlayersSessionData[q].linImpInc, aiPlayersSessionData[q].velang + aiPlayersSessionData[q].angImpInc);
-                    }
-
-                    aiCar.setAcceleration(aiPlayersSessionData[q].isAcc);
-                    aiCar.setBrake(aiPlayersSessionData[q].isBrake);
-                    aiCar.getPhysicsVehicle()->setSteering(aiPlayersSessionData[q].steering);
-                    aiCar.setCurrentLap(aiPlayersSessionData[q].currentLap);
-                    aiCar.setLapPosition(aiPlayersSessionData[q].lapPosition);
-                }
-            }
-        }
-
-
-        //human
-        for(playerToData::const_iterator i = otherPlayersSessionData.begin(), j = otherPlayersSessionData.end(); 
-            i != j; ++i)
-        {
-            PSMultiplayerCar& humanCar = mModeContext.mGameState.getMultiplayerCarHuman((*i).first);
-
-            if(humanCar.getLastTimeOfUpdate() < (*i).second.dataUpdateTimestamp)
-            {
-                bool isBurn = false;
-                bool isBomb = false;
-                bool isNitro = false;
-                if(mIsOtherBurn.find((*i).first) != mIsOtherBurn.end())
-                {
-                    mIsOtherBurn.erase((*i).first);
-                    isBurn = true;
-                }
-
-                if(mIsOtherBomb.find((*i).first) != mIsOtherBomb.end())
-                {
-                    mIsOtherBomb.erase((*i).first);
-                    isBomb = true;
-                }
-
-                if(mIsOtherNitro.find((*i).first) != mIsOtherNitro.end())
-                {
-                    mIsOtherNitro.erase((*i).first);
-                    isNitro = true;
-                }
-
-                const Ogre::Real carMass = humanCar.getPhysicsVehicle()->getVehicleSetup().mChassisMass;
-
-                humanCar.setLastTimeOfUpdate((*i).second.dataUpdateTimestamp);
-
-                Ogre::Vector3 humanPos = humanCar.getPhysicsVehicle()->getVehicleSetup().mCarGlobalPos;
-
-                if(humanPos.distance((*i).second.pos) > posDiffMax || isBurn || isBomb || isNitro)
-                {
-                    humanCar.repositionVehicle((*i).second.pos, (*i).second.rot);
-                    humanCar.setModelImpulse((*i).second.vel, (*i).second.velang);
-
-                    if(isBurn)
-                        mCheats->createBurnByPlayer(humanCar.getPhysicsVehicle());
-
-                    if(isBomb)
-                        mCheats->createBombByPlayer(humanCar.getPhysicsVehicle());
-
-                    if(isNitro)
-                        humanCar.getPhysicsVehicle()->enableNitro();
-                }
-                else
-                {
-                    Ogre::Vector3 posDiff = (*i).second.pos - humanPos;
-                    posDiff.z = -posDiff.z;//original data is left hand
-                    Ogre::Vector3 velocityAddition = posDiff / (mModeContext.mGameState.getMultiplayerBroadcastInterval() / 1000.0f);
-
-                    Ogre::Vector3 angleDiff = GetAngleBetweenQuaternions(humanCar.getPhysicsVehicle()->getVehicleSetup().mCarRot, (*i).second.rot);
-                    angleDiff.z = -angleDiff.z;//original data is left hand
-                    Ogre::Vector3 angularVelocityAddition = angleDiff / (mModeContext.mGameState.getMultiplayerBroadcastInterval() / 1000.0f);
-
-                    //humanCar.setModelImpulse((*i).second.vel + velocityAddition * carMass, (*i).second.velang + angularVelocityAddition * carMass);
-                    humanCar.setModelImpulse((*i).second.vel + velocityAddition, (*i).second.velang + angularVelocityAddition * carMass);
-                    //humanCar.setModelImpulse((*i).second.vel, (*i).second.velang);
-                    //humanCar.setModelImpulse((*i).second.vel + (*i).second.linImpInc, (*i).second.velang + (*i).second.angImpInc);
-                }
-
-                humanCar.setAcceleration((*i).second.isAcc);
-                humanCar.setBrake((*i).second.isBrake);
-                humanCar.getPhysicsVehicle()->setSteering((*i).second.steering);
-                humanCar.setCurrentLap((*i).second.currentLap);
-                humanCar.setLapPosition((*i).second.lapPosition);
-            }
-        }
+        for(size_t q = 0; q < aiPlayersSessionData.size(); ++q)
+            follow(gameState.getMultiplayerCarAI(q), aiPlayersSessionData[q]);
     }
-    else
+
+    const std::vector<std::string> names = gameState.getMultiplayerCarHumanNames();
+    for(size_t q = 0; q < names.size(); ++q)
     {
-        //human only
-        for(playerToData::const_iterator i = otherPlayersSessionData.begin(), j = otherPlayersSessionData.end(); 
-            i != j; ++i)
-        {
-            PSMultiplayerCar& humanCar = mModeContext.mGameState.getMultiplayerCarHuman((*i).first);
+        const playerToData::const_iterator found = otherPlayersSessionData.find(names[q]);
+        if(found == otherPlayersSessionData.end())
+            continue;
 
-            if(humanCar.getLastTimeOfUpdate() < (*i).second.dataUpdateTimestamp)
-            {
-                bool isBurn = false;
-                bool isBomb = false;
-                bool isNitro = false;
+        PSMultiplayerCar& humanCar = gameState.getMultiplayerCarHuman(names[q]);
+        follow(humanCar, (*found).second);
+        if(!humanCar.getPhysicsVehicle())
+            continue;
 
-                if(mIsOtherBurn.find((*i).first) != mIsOtherBurn.end())
-                {
-                    mIsOtherBurn.erase((*i).first);
-                    isBurn = true;
-                }
-
-                if(mIsOtherBomb.find((*i).first) != mIsOtherBomb.end())
-                {
-                    mIsOtherBomb.erase((*i).first);
-                    isBomb = true;
-                }
-
-                if(mIsOtherNitro.find((*i).first) != mIsOtherNitro.end())
-                {
-                    mIsOtherNitro.erase((*i).first);
-                    isNitro = true;
-                }
-
-                const Ogre::Real carMass = humanCar.getPhysicsVehicle()->getVehicleSetup().mChassisMass;
-
-                humanCar.setLastTimeOfUpdate((*i).second.dataUpdateTimestamp);
-
-                Ogre::Vector3 humanPos = humanCar.getPhysicsVehicle()->getVehicleSetup().mCarGlobalPos;
-
-                if(humanPos.distance((*i).second.pos) > posDiffMax || isBurn || isBomb || isNitro)
-                {
-                    humanCar.repositionVehicle((*i).second.pos, (*i).second.rot);
-                    humanCar.setModelImpulse((*i).second.vel, (*i).second.velang);
-
-                    if(isBurn)
-                        mCheats->createBurnByPlayer(humanCar.getPhysicsVehicle());
-
-                    if(isBomb)
-                        mCheats->createBombByPlayer(humanCar.getPhysicsVehicle());
-
-                    if(isNitro)
-                        humanCar.getPhysicsVehicle()->enableNitro();
-                }
-                else
-                {
-                    Ogre::Vector3 posDiff = (*i).second.pos - humanPos;
-                    posDiff.z = -posDiff.z;//original data is left hand
-                    Ogre::Vector3 velocityAddition = posDiff / (mModeContext.mGameState.getMultiplayerBroadcastInterval() / 1000.0f);
-
-                    Ogre::Vector3 angleDiff = GetAngleBetweenQuaternions(humanCar.getPhysicsVehicle()->getVehicleSetup().mCarRot, (*i).second.rot);
-                    angleDiff.z = -angleDiff.z;//original data is left hand
-                    Ogre::Vector3 angularVelocityAddition = angleDiff / (mModeContext.mGameState.getMultiplayerBroadcastInterval() / 1000.0f);
-
-                    //humanCar.setModelImpulse((*i).second.vel + velocityAddition * carMass, (*i).second.velang + angularVelocityAddition * carMass);
-                    humanCar.setModelImpulse((*i).second.vel + velocityAddition, (*i).second.velang + angularVelocityAddition * carMass);
-                    //humanCar.setModelImpulse((*i).second.vel, (*i).second.velang);
-                    //humanCar.setModelImpulse((*i).second.vel + (*i).second.linImpInc, (*i).second.velang + (*i).second.angImpInc);
-                }
-
-                humanCar.setAcceleration((*i).second.isAcc);
-                humanCar.setBrake((*i).second.isBrake);
-                humanCar.getPhysicsVehicle()->setSteering((*i).second.steering);
-                humanCar.setCurrentLap((*i).second.currentLap);
-                humanCar.setLapPosition((*i).second.lapPosition);
-            }
-        }
+        if(mIsOtherBurn.erase(names[q]))
+            mCheats->createBurnByPlayer(humanCar.getPhysicsVehicle());
+        if(mIsOtherBomb.erase(names[q]))
+            mCheats->createBombByPlayer(humanCar.getPhysicsVehicle());
+        if(mIsOtherNitro.erase(names[q]))
+            humanCar.getPhysicsVehicle()->enableNitro();
     }
+}
+
+void MultiPlayerMode::follow(PSMultiplayerCar& car, const MultiplayerSessionData& data)
+{
+    if(car.getLastTimeOfUpdate() >= data.dataUpdateTimestamp || !car.getPhysicsVehicle())
+        return;
+
+    car.follow(data.pos, data.rot, data.vel, data.velang, data.dataUpdateTimestamp);
+    car.setAcceleration(data.isAcc);
+    car.setBrake(data.isBrake);
+    car.getPhysicsVehicle()->setSteering(Ogre::Math::Clamp(data.steering, -1.0f, 1.0f));
+    car.setCurrentLap(data.currentLap);
+    car.setLapPosition(data.lapPosition);
 }
 
 void MultiPlayerMode::onError(const std::string& message)

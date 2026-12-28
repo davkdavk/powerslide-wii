@@ -61,7 +61,7 @@ enum Format {
 };
 
 // Types
-typedef long double Number;
+typedef double Number;
 typedef bool Boolean;
 typedef std::string String;
 struct Null {};

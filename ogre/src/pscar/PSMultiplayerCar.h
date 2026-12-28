@@ -33,6 +33,11 @@ public:
      */
     void setModelImpulse(const Ogre::Vector3& linear, const Ogre::Vector3& angular);
 
+    /**
+     * Follows what the car's own machine says about it, part of the way each time
+     */
+    void follow(const Ogre::Vector3& pos, const Ogre::Quaternion& rot, const Ogre::Vector3& linear, const Ogre::Vector3& angular, Ogre::uint64 timestamp);
+
     void removeFromScene(Ogre::SceneManager* sceneMgr);
 
     void setCurrentLap(size_t currentLap){mCurrentLap = currentLap;}

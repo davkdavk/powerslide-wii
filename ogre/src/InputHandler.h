@@ -20,9 +20,6 @@ private:
 
     BaseApp * baseApp;
 
-#if !defined(__ANDROID__)
-    OIS::InputManager* mInputManager;
-#endif
     OgreBites::InputContext mInputContext;
 
 

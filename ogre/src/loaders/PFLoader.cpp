@@ -8,6 +8,7 @@
 
 const std::string PFLoader::mAndroidStorageDir = "powerslide";
 
+#include "../GameFolder.h"
 
 PFLoader::PFLoader()
     : mFileName("data.pf")
@@ -17,7 +18,7 @@ bool PFLoader::init(const std::string& file, const std::string& dataDir)
 {
     bool res = false;
 
-    mFileName = file;
+    mFileName = dataDir.empty() ? GameFolder::real(file) : file;
     mDataDir = dataDir;
 
     Ogre::DataStreamPtr stream;

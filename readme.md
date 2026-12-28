@@ -1,3 +1,19 @@
+# Powerslide Online (PC) #
+
+This branch is [dm999's Powerslide Remake](https://github.com/dm999/powerslideremake) (MIT) made into **one file for Windows or Linux that is put into the folder of the GOG or Steam game**, to race against Xbox 360 players through the server in the `x360` branch.
+
+What is different from the original project:
+- everything of its own is inside the program; the game is found next to it, or where Steam and GOG install it
+- its own keyboard and mouse code (`ogre/src/NativeInput.cpp`): the pointer is where the desktop says it is, and an address can be typed
+- the server on the home network is found by itself, a name works as well as a number, the last one is remembered
+- the RACE flag says ready, and a player the server takes out of a race is back in the room
+- other cars are reported 20 times a second and followed smoothly, as on the consoles
+- plays the music out of the game's `MUSIC` folder
+
+Build: `online/build.sh` (on Linux, for both). For players: `online/README.txt`. The CMake build described below is that of the original project and does not know the files in `online/`.
+
+---
+
 # Readme #
 
 ### Goal ###

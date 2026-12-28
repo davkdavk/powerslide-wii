@@ -4,6 +4,8 @@
 
 #include "PowerslideRemakeConfig.h"
 
+#include "GameFolder.h"
+
 #include "tools/Conversions.h"
 
 #ifdef _MSC_VER
@@ -13,7 +15,7 @@
 GameState::GameState() :
     mVersion(GAMEVERSION),
     mBuildDate(GAMEBUILDDATE),
-    mPlayerName("Rasputin"),
+    mPlayerName(GameFolder::userName()),
     mTrackName("desert track"),
     mIsSafeRun(false),
     mIsSandblasterTrack(true),
@@ -66,7 +68,7 @@ GameState::GameState() :
     mMultiplayerServerIP(""),
     mMultiplayerServerPort(8800),
     mMultiplayerAmountAI(0),
-    mMultiplayerBroadcastInterval(350),
+    mMultiplayerBroadcastInterval(50),
     mDataDir("")
 {
     setDefaultKeyCodeMappers();

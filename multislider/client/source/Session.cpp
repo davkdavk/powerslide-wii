@@ -160,6 +160,8 @@ namespace multislider
         Object readyJson;
         readyJson << MESSAGE_KEY_CLASS << backend::READY;
         readyJson << MESSAGE_KEY_PLAYER_NAME << mPlayerName;
+        // The Powerslide server then passes on every car at once, others take no notice.
+        readyJson << "push" << true;
         const std::string readyMessage = makeEnvelop(readyJson).write(JSON);
         mUdpInterface->sendUpdDatagram(readyMessage);
 
@@ -327,6 +329,18 @@ namespace multislider
                 sharedData.timestamp = static_cast<uint64_t>(messageJson.get<jsonxx::Number>(MESSAGE_KEY_SHARED_TIMESTAMP, 0));
                 sharedData.alive = true;
                 mCallback->onUpdate(this, sessionData, sharedData);
+            }
+            else if (isMessageClass(messageClass, "BackendMessage$Car")) {
+                SessionData sessionData;
+                PlayerData & data = sessionData[messageJson.get<std::string>(MESSAGE_KEY_NAME)];
+                data.data = messageJson.get<jsonxx::String>(MESSAGE_KEY_DATA, "");
+                data.timestamp = static_cast<uint64_t>(messageJson.get<jsonxx::Number>(MESSAGE_KEY_TIMESTAMP, 0));
+                data.alive = true;
+                data.weak = false;
+                PlayerData none;
+                none.timestamp = 0;
+                none.alive = true;
+                mCallback->onUpdate(this, sessionData, none);
             }
             else if (isMessageClass(messageClass, backend::SYNC)) {
                 const uint32_t seqIdx = narrow_cast<uint32_t>(messageJson.get<jsonxx::Number>(MESSAGE_KEY_SEQ_INDEX, 0));

@@ -3,6 +3,7 @@
 
 #include "InputHandler.h"
 #include "BaseApp.h"
+#include "NativeInput.h"
 
 #include "lua/DMLuaManager.h"
 
@@ -10,30 +11,18 @@
 
 InputHandler::InputHandler(Ogre::RenderWindow* mWindow, BaseApp * app) :
     baseApp(app),
-#if !defined(__ANDROID__)
-    mInputManager(0),
-#endif
     mCameraMan(0)
 {
 #if !defined(__ANDROID__)
-    OIS::ParamList pl;
     size_t windowHnd = 0;
-    std::ostringstream windowHndStr;
 
     memset(mKeyCodes, 0, sizeof(bool) * mKeycodesSize);
 
     mWindow->getCustomAttribute("WINDOW", &windowHnd);
-    windowHndStr << windowHnd;
-    pl.insert(std::make_pair(std::string("WINDOW"), windowHndStr.str()));
-
-    mInputManager = OIS::InputManager::createInputSystem( pl );
-
-    mInputContext.mKeyboard = static_cast<OIS::Keyboard*>(mInputManager->createInputObject( OIS::OISKeyboard, true ));
+    NativeInput::open(windowHnd, mInputContext.mKeyboard, mInputContext.mMouse);
     mInputContext.mKeyboard->setEventCallback(this);
-
-    mInputContext.mMouse = static_cast<OIS::Mouse*>(mInputManager->createInputObject( OIS::OISMouse, true ));
     mInputContext.mMouse->setEventCallback(this);
-    
+
     //centered mouse
     //http://www.ogre3d.org/tikiwiki/tiki-index.php?page=Initial+Mouse+Position+With+OIS+and+CEGUI
     OIS::MouseState &mutableMouseState = const_cast<OIS::MouseState &>(mInputContext.mMouse->getMouseState());
@@ -45,26 +34,11 @@ InputHandler::InputHandler(Ogre::RenderWindow* mWindow, BaseApp * app) :
 void InputHandler::detach()
 {
 #if !defined(__ANDROID__)
-    //Only close for window that created OIS (the main window in these demos)
-    //if( rw == mWindow )
+    if(mInputContext.mKeyboard)
     {
-        if( mInputManager )
-        {
-            if(mInputContext.mKeyboard)
-            {
-                mInputContext.mKeyboard->setEventCallback(NULL);
-                mInputManager->destroyInputObject( mInputContext.mKeyboard );
-            }
-
-            if(mInputContext.mMouse)
-            {
-                mInputContext.mMouse->setEventCallback(NULL); 
-                mInputManager->destroyInputObject( mInputContext.mMouse );
-            }
-
-            OIS::InputManager::destroyInputSystem(mInputManager);
-            mInputManager = NULL;
-        }
+        mInputContext.mKeyboard = NULL;
+        mInputContext.mMouse = NULL;
+        NativeInput::close();
     }
 
 #endif

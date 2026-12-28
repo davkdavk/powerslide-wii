@@ -176,7 +176,7 @@ private:
 class STRHiscores : public STRSettings, public WritableSettings
 {
 public:
-    STRHiscores() : WritableSettings("hiscores.str"){}
+    STRHiscores() : WritableSettings("online_hiscores.str"){}
 
     void parse(const PFLoader& pfLoaderStore, const std::string& dataDir);
 
@@ -238,7 +238,7 @@ public:
         std::vector<bool> fruit;
     };
 
-    STRPlayerSettings() : WritableSettings("player.str"){}
+    STRPlayerSettings() : WritableSettings("online_player.str"){}
 
     void parse(const std::string& dataDir);
     void save(const std::string& dataDir, const GlobalData& globalData, const PlayerData& playerData);

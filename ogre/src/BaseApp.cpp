@@ -1,7 +1,15 @@
 
 #include "BaseApp.h"
 
+#include "EmbeddedArchive.h"
+#if !defined(__ANDROID__)
+    // The pictures are read by stb_image, see online/shim.
+    void registerPictures();
+#endif
+
+
 #include "InputHandler.h"
+#include "NativeInput.h"
 #include "tools/OgreTools.h"
 #include "tools/Conversions.h"
 
@@ -207,6 +215,23 @@ bool BaseApp::configure()
     if(configOptions.find("RTT Preferred Mode") != configOptions.end())
         selectedRenderSystem->setConfigOption("RTT Preferred Mode", "FBO");
 
+#if !defined(__ANDROID__)
+    if(mGameState.isFirstTime())
+    {
+        //the first time: a window of the shape the game was made for, as big as the desktop has room for
+        const int desktop = NativeInput::desktopHeight();
+        const Ogre::StringVector& modes = configOptions["Video Mode"].possibleValues;
+        const int sizes[][3] = {{1024, 768, 860}, {1280, 960, 1060}, {1600, 1200, 1300}};
+        for(size_t q = 0; q < 3; ++q)
+            for(size_t w = 0; w < modes.size(); ++w)
+            {
+                int width = 0, height = 0;
+                if(desktop >= sizes[q][2] && sscanf(modes[w].c_str(), "%d x %d", &width, &height) == 2 && width == sizes[q][0] && height == sizes[q][1])
+                    mGameState.setResolution(modes[w]);
+            }
+    }
+#endif
+
     if(configOptions.find("Video Mode") != configOptions.end())
         selectedRenderSystem->setConfigOption("Video Mode", mGameState.getResolution());
 
@@ -230,8 +255,8 @@ bool BaseApp::configure()
 #if OGRE_PLATFORM == OGRE_PLATFORM_WIN32
       HWND hwnd;
       mWindow->getCustomAttribute("WINDOW", (void*)&hwnd);
-      LONG iconID   = (LONG)LoadIcon( GetModuleHandle(0), MAKEINTRESOURCE(IDI_MAIN_ICON) );
-      SetClassLong( hwnd, GCL_HICON, iconID );
+      HICON icon    = LoadIcon( GetModuleHandle(0), MAKEINTRESOURCE(IDI_MAIN_ICON) );
+      SendMessage( hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon) );
 #endif
 
         mInputHandler = std::make_shared<InputHandler>(mWindow, this);
@@ -264,14 +289,25 @@ void BaseApp::createFrameListener()
 
 void BaseApp::setupResources()
 {
+#if !defined(__ANDROID__)
+    // What the program needs of its own is inside it, the rest is the original game.
+    registerEmbeddedArchive();
+    static const char* const locations[][2] = {
+        {"assets/SdkTrays", "General"},
+        {"assets/materials", "Popular"}, {"assets/materials/multilight", "Popular"},
+        {"assets/materials/fog", "Popular"}, {"assets/particles", "Popular"},
+        {"assets/materialsUI", "UI"},
+        {"assets/scripts", "Lua"}, {"assets/scripts/models", "Lua"}, {"assets/scripts/scene", "Lua"},
+        {"assets/luts", "LUTs"}
+    };
+    for(size_t q = 0; q < sizeof(locations) / sizeof(locations[0]); ++q)
+        Ogre::ResourceGroupManager::getSingleton().addResourceLocation(locations[q][0], "Embedded", locations[q][1]);
+    // The settings are saved there, so it can be written to.
+    Ogre::ResourceGroupManager::getSingleton().addResourceLocation(".", "FileSystem", "PF", false, false);
+#else
     // Load resource paths from config file
     Ogre::ConfigFile cf;
-#if defined(__ANDROID__)
     cf.load(openAPKFile("resources.cfg"));
-#else
-    std::string resourcePath = "./";
-    cf.load(resourcePath + "resources.cfg");
-#endif
 
     // Go through all sections & settings in the file
     Ogre::ConfigFile::SectionIterator seci = cf.getSectionIterator();
@@ -298,6 +334,7 @@ void BaseApp::setupResources()
             }
         }
     }
+#endif
 
     doLuaMainFile();
 }
@@ -314,7 +351,12 @@ void BaseApp::go(bool isSafeRun)
 
 bool BaseApp::setup()
 {
+#if defined(__ANDROID__)
     mRoot = std::make_shared<Ogre::Root>();
+#else
+    mRoot = std::make_shared<Ogre::Root>("", "", "PowerslideOnline.log");
+    registerPictures();
+#endif
     mOverlaySystem = std::make_shared<CustomOverlaySystem>();
 
     //read config, parse main lua
@@ -360,7 +402,7 @@ bool BaseApp::setup()
     createFrameListener();
 
 #ifndef NO_OPENAL
-    mMusicProcessor.initTrack("track_0.ogg", true);
+    mMusicProcessor.initTrack(0, true);
     mMusicProcessor.play();
 #endif
 
@@ -921,8 +963,8 @@ void BaseApp::keyUp(const OIS::KeyEvent &arg )
 
     if(mGameModeSwitcher->isLoadPassed())
     {
-#if OGRE_PLATFORM == OGRE_PLATFORM_LINUX
-        mGameModeSwitcher->keyUp(MyGUI::KeyCode::Enum(arg.key), mInputHandler->getInputContext().mKeyboard->getAsString(arg.key)[0]);
+#if !defined(__ANDROID__)
+        mGameModeSwitcher->keyUp(MyGUI::KeyCode::Enum(arg.key), static_cast<wchar_t>(arg.text));
 #else
         mGameModeSwitcher->keyUp(MyGUI::KeyCode::Enum(arg.key), OISToWCharT(arg));
 #endif
@@ -1376,7 +1418,7 @@ void BaseApp::androidCreate(JNIEnv * env, jobject obj, jobject assetManager, con
     registerLuaFunctions();
 
 #ifndef NO_OPENAL
-    mMusicProcessor.initTrack("track_0.ogg", true);
+    mMusicProcessor.initTrack(0, true);
     mMusicProcessor.play();
 #endif
 

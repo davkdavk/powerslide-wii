@@ -27,6 +27,11 @@ public:
     bool getStartHappen()const{return mStartHappened;}
 
     size_t getLobbyPing();
+
+    /** False once the server has gone or shown this player the door */
+    bool isInRoom()const;
+    /** The race goes on without this player, or is over */
+    bool isSessionOver()const;
     size_t getSessionPing()const;
 
     void setBroadcastInterval(size_t interval){mBroadcastInterval = interval;}
@@ -73,6 +78,7 @@ private:
 
     size_t mBroadcastInterval; // ms
 
+    bool mIsLost;
 };
 
 #endif

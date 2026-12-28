@@ -12,7 +12,7 @@ namespace{
 }
 
 MultiplayerController::MultiplayerController(MultiplayerControllerEvents* events, size_t broadcastInterval)
-    : mEvents(events), mSessionStarted(false), mStartHappened(false),
+    : mEvents(events), mSessionStarted(false), mStartHappened(false), mIsLost(false),
     mBroadcastInterval(broadcastInterval)
 {
 }
@@ -153,6 +153,16 @@ void MultiplayerController::onQuit(multislider::Session* session, const std::str
     }
 }
 
+bool MultiplayerController::isInRoom()const
+{
+    return !mIsLost && mLobby.get() && mLobby->isJoined();
+}
+
+bool MultiplayerController::isSessionOver()const
+{
+    return mSessionStarted && mSession && !mSession->isStarted();
+}
+
 void MultiplayerController::receiveData()
 {
     //Ogre::LogManager::getSingleton().logMessage(Ogre::LML_NORMAL, "[MultiplayerController::receiveData]");
@@ -170,7 +180,14 @@ void MultiplayerController::receiveData()
             mSession->receive();
             //mSession->keepAlive();
 
-            mLobby->receive();
+            try{
+                if(isInRoom())
+                    mLobby->receive();
+            }catch(...)
+            {
+                mIsLost = true;
+                throw;
+            }
         }catch(multislider::RuntimeError& e)
         {
             Ogre::LogManager::getSingleton().logMessage(Ogre::LML_CRITICAL, "[MultiplayerController::receiveData]: " + Ogre::String(e.what()));
@@ -181,14 +198,21 @@ void MultiplayerController::receiveData()
     }
     else
     {
-        mLobby->receive();
+        try{
+            if(isInRoom())
+                mLobby->receive();
+        }catch(const std::runtime_error& err)
+        {
+            mIsLost = true;
+            Ogre::LogManager::getSingleton().logMessage(Ogre::LML_CRITICAL, "[MultiplayerController::receiveData]: " + Ogre::String(err.what()));
+        }
         Tools::Sleep(10);
     }
 }
 
 void MultiplayerController::updateSessionData(const MultiplayerSessionData& dataHuman, const std::vector<MultiplayerSessionData>& dataAI)
 {
-    if(mSessionStarted && mSession)
+    if(mSessionStarted && mSession && mSession->isStarted())
     {
 
         if(mBroadcastTimer.getMilliseconds() > mBroadcastInterval)
@@ -226,7 +250,7 @@ void MultiplayerController::updateSessionData(const MultiplayerSessionData& data
 size_t MultiplayerController::getLobbyPing()
 {
     size_t res = 0;
-    if(mLobby.get())
+    if(isInRoom())
     {
         mLobby->pollPing();
         res = mLobby->getLastPing();

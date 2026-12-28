@@ -259,6 +259,20 @@ void UIMainMenuMulti::load(CustomTrayManager* trayMgr, const GameState& gameStat
         mMainBackground->addChild(mChatroom);
     }
 
+    //What to do
+    {
+        Ogre::Vector4 pos = screenAdaptionRelative * Ogre::Vector4(30.0f, 372.0f, 0.0f, 0.0f);
+        mHint = createTextArea("MainWindowHint", 0.0f, 0.0f, pos.x, pos.y);
+        mHint->setCaption("");
+        mHint->setCharHeight(30.0f * viewportHeight / 1024.0f);
+        mHint->setSpaceWidth(9.0f);
+        mHint->setHeight(30.0f * viewportHeight / 1024.0f);
+        mHint->setAlignment(Ogre::TextAreaOverlayElement::Left);
+        mHint->setFontName("SdkTrays/Caption");
+        mHint->setColour(Ogre::ColourValue::White);
+        mMainBackground->addChild(mHint);
+    }
+
     //Track
     {
         Ogre::Vector4 pos = screenAdaptionRelative * Ogre::Vector4(321.0f, 13.0f, 0.0f, 0.0f);
@@ -507,6 +521,9 @@ void UIMainMenuMulti::load(CustomTrayManager* trayMgr, const GameState& gameStat
 
     hostTrackUpdate(mModeContext.getGameState().getAICountInRace());
 
+    if(!mModeContext.mGameState.isMultiplayerMaster())
+        setControlActive(4, true);
+    updateHint();
 }
 
 #if defined(__ANDROID__)
@@ -780,6 +797,18 @@ void UIMainMenuMulti::readySwitcher()
             mMainChatButtons[0]->setMaterialName("Test/OriginalChatBut0");
         }
     }
+    updateHint();
+}
+
+void UIMainMenuMulti::updateHint()
+{
+    const bool isReady = mMainChatButtons[0]->getMaterialName() == "Test/OriginalChatBut1";
+    const bool isMaster = mModeContext.mGameState.isMultiplayerMaster();
+    if(!isReady)
+        mHint->setCaption(isMaster ? "Click the button by your name when you are ready" : "Click RACE when you are ready");
+    else
+        mHint->setCaption(isMaster ? "You are ready. Click RACE when the others are too" : "You are ready. Waiting for the others");
+    mHint->setColour(isReady ? Ogre::ColourValue::Green : Ogre::ColourValue::White);
 }
 
 bool UIMainMenuMulti::aiCountSwitcher(size_t index)
@@ -1082,7 +1111,11 @@ void UIMainMenuMulti::setMiscText(const std::string& text, const Ogre::ColourVal
 
 void UIMainMenuMulti::panelHit(Ogre::PanelOverlayElement* panel)
 {
-    if(panel != NULL && panel->getName() == "Race")
+    if(panel != NULL && panel->getName() == "Race" && !mModeContext.mGameState.isMultiplayerMaster())
+    {
+        readySwitcher();
+    }
+    else if(panel != NULL && panel->getName() == "Race")
     {
         if(mModeContext.mGameState.isMultiplayerMaster())
         {

@@ -87,6 +87,8 @@ public:
     void setCastShadows(bool isCastShadows){mIsCastShadows = isCastShadows;}
 
     std::string getResolution() const {return mResolution;}
+    void setResolution(const std::string& resolution) {mResolution = resolution;}
+    bool isFirstTime() const {return !mPlayerSettings.getIsLoaded();}
     bool isVsync() const {return mIsVsync;}
     bool isFullscreen() const {return mIsFullscreen;}
 

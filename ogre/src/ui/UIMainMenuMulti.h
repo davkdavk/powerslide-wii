@@ -69,6 +69,7 @@ private:
 
     void panelHit(Ogre::PanelOverlayElement* panel) override;
     void readySwitcher();
+    void updateHint();
     bool aiCountSwitcher(size_t index);
 
     void addCurrentPlayer(const std::string& player);
@@ -124,6 +125,7 @@ private:
     Ogre::TextAreaOverlayElement * mCharacterVal;
 
     Ogre::TextAreaOverlayElement * mChatroom;
+    Ogre::TextAreaOverlayElement * mHint;
     
     UIButtonTick mWeaponsVal;
 

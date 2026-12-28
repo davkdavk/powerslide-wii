@@ -3,12 +3,22 @@
 #include <SFML/Audio.hpp>
 
 #include "../tools/OgreTools.h"
+#include "../tools/Conversions.h"
 
-void MusicProcessor::initTrack(const std::string& track, bool isLooped)
+#include "../GameFolder.h"
+
+void MusicProcessor::initTrack(size_t cdTrack, bool isLooped)
 {
     stop();
 
-    Ogre::DataStreamPtr file = getReadableFile(mDataDir, track);
+    Ogre::DataStreamPtr file;
+#if defined(__ANDROID__)
+    file = getReadableFile(mDataDir, "track_" + Conversions::DMToString(cdTrack) + ".ogg");
+#else
+    const std::string track = GameFolder::music(cdTrack);
+    if(!track.empty())
+        file = getReadableFile(mDataDir, track);
+#endif
 
     float vol = getVolume();
 

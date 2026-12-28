@@ -65,6 +65,7 @@ private:
 
     void loadMisc(const PFLoader& pfLoaderData, const PFLoader& pfLoaderGameshell, LoaderListener* loaderListener);
 
+    void findServer();
     void createRoom();
     void joinRoom();
 

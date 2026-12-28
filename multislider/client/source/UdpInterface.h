@@ -23,6 +23,7 @@ namespace multislider
     private:
 
         sf::UdpSocket mSocket;
+        sf::IpAddress mServer;
         std::string mIP;
         uint16_t mPort;
 
@@ -37,6 +38,8 @@ namespace multislider
             mIP = ip;
             mPort = port;
             sf::IpAddress serverAddress(mIP);
+
+            mServer = serverAddress;
 
             if(serverAddress == sf::IpAddress::None)
             {
@@ -58,7 +61,7 @@ namespace multislider
             bool ret = true;
 
             sf::Socket::Status status;
-            sf::IpAddress serverAddress(mIP);
+            const sf::IpAddress& serverAddress = mServer;
 
             std::vector<char> buf(message.begin(), message.end());
             if(buf.size() > sf::UdpSocket::MaxDatagramSize)

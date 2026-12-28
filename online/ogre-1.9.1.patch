@@ -1,0 +1,80 @@
+diff --git a/RenderSystems/GL/src/GLX/OgreGLXGLSupport.cpp b/RenderSystems/GL/src/GLX/OgreGLXGLSupport.cpp
+index 8a1e807..7730361 100644
+--- a/RenderSystems/GL/src/GLX/OgreGLXGLSupport.cpp
++++ b/RenderSystems/GL/src/GLX/OgreGLXGLSupport.cpp
+@@ -118,6 +118,23 @@ namespace Ogre
+ 			
+ 			mVideoModes.push_back(mCurrentMode);
+ 		}
++
++		// Sizes for a window, which the list of a flat panel often leaves out.
++		static const int sizes[][2] = {{800, 600}, {1024, 768}, {1280, 960}, {1600, 1200}};
++		for (int q = 0; q < 4; ++q)
++		{
++			bool isListed = false;
++			for (size_t w = 0; w < mVideoModes.size(); ++w)
++				isListed = isListed || (mVideoModes[w].first.first == sizes[q][0] && mVideoModes[w].first.second == sizes[q][1]);
++			if (!isListed && sizes[q][0] <= mCurrentMode.first.first && sizes[q][1] <= mCurrentMode.first.second)
++			{
++				VideoMode mode = mCurrentMode;
++				mode.first.first = sizes[q][0];
++				mode.first.second = sizes[q][1];
++				mVideoModes.push_back(mode);
++			}
++		}
++
+ 		
+ 		GLXFBConfig *fbConfigs;
+ 		int config, nConfigs = 0;
+diff --git a/RenderSystems/GL/src/OgreGLHardwarePixelBuffer.cpp b/RenderSystems/GL/src/OgreGLHardwarePixelBuffer.cpp
+index 96a36a1..877a568 100644
+--- a/RenderSystems/GL/src/OgreGLHardwarePixelBuffer.cpp
++++ b/RenderSystems/GL/src/OgreGLHardwarePixelBuffer.cpp
+@@ -26,6 +26,7 @@ THE SOFTWARE.
+ -----------------------------------------------------------------------------
+ */
+ #include "OgreGLHardwarePixelBuffer.h"
++#include <GL/glu.h>
+ #include "OgreGLTexture.h"
+ #include "OgreGLSupport.h"
+ #include "OgreGLPixelFormat.h"
+diff --git a/RenderSystems/GL/src/Win32/OgreWin32GLSupport.cpp b/RenderSystems/GL/src/Win32/OgreWin32GLSupport.cpp
+index 6815572..b5f53ca 100644
+--- a/RenderSystems/GL/src/Win32/OgreWin32GLSupport.cpp
++++ b/RenderSystems/GL/src/Win32/OgreWin32GLSupport.cpp
+@@ -106,6 +106,24 @@ namespace Ogre {
+ 			str << DevMode.dmPelsWidth << " x " << DevMode.dmPelsHeight;
+ 			optVideoMode.possibleValues.push_back(str.str());
+ 		}
++		// Sizes for a window, which the list of a flat panel often leaves out.
++		static const DWORD sizes[][2] = {{800, 600}, {1024, 768}, {1280, 960}, {1600, 1200}};
++		for (int q = 0; q < 4; ++q)
++		{
++			StringUtil::StrStreamType str;
++			str << sizes[q][0] << " x " << sizes[q][1];
++			if (std::find(optVideoMode.possibleValues.begin(), optVideoMode.possibleValues.end(), str.str()) != optVideoMode.possibleValues.end() ||
++				sizes[q][0] > (DWORD)GetSystemMetrics(SM_CXSCREEN) || sizes[q][1] > (DWORD)GetSystemMetrics(SM_CYSCREEN))
++				continue;
++			ZeroMemory(&DevMode, sizeof(DevMode));
++			DevMode.dmSize = sizeof(DEVMODE);
++			DevMode.dmPelsWidth = sizes[q][0];
++			DevMode.dmPelsHeight = sizes[q][1];
++			DevMode.dmBitsPerPel = 32;
++			DevMode.dmDisplayFrequency = 60;
++			mDevModes.push_back(DevMode);
++			optVideoMode.possibleValues.push_back(str.str());
++		}
+ 		remove_duplicates(optVideoMode.possibleValues);
+ 		optVideoMode.currentValue = optVideoMode.possibleValues.front();
+ 
+@@ -205,6 +223,10 @@ namespace Ogre {
+ 			optColourDepth->possibleValues.push_back(StringConverter::toString((unsigned int)i->dmBitsPerPel));
+ 			optDisplayFrequency->possibleValues.push_back(StringConverter::toString((unsigned int)i->dmDisplayFrequency));
+ 		}
++		if (optColourDepth->possibleValues.empty())
++			optColourDepth->possibleValues.push_back("32");
++		if (optDisplayFrequency->possibleValues.empty())
++			optDisplayFrequency->possibleValues.push_back("60");
+ 		remove_duplicates(optColourDepth->possibleValues);
+ 		remove_duplicates(optDisplayFrequency->possibleValues);
+ 		optColourDepth->currentValue = optColourDepth->possibleValues.back();

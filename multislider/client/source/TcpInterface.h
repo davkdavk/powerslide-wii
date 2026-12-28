@@ -92,13 +92,14 @@ namespace multislider
             uint64_t time = 0;
             while (time <= timeoutMilliseconds) {
 
-                std::vector<char> buf(MAX_BUFFER_SIZE, 0);
+                // Kept, this is called for every picture.
+                static std::vector<char> buf(MAX_BUFFER_SIZE, 0);
                 size_t recievedTotal = 0;
                 size_t recieved;
                 size_t offset = 0;
                 do
                 {
-                    status = mSocket.receive(&buf[offset], MAX_BUFFER_SIZE, recieved);
+                    status = mSocket.receive(&buf[offset], MAX_BUFFER_SIZE - offset, recieved);
                     offset += recieved;
                     recievedTotal += recieved;
                 }while(status == sf::Socket::Partial);
@@ -107,6 +108,11 @@ namespace multislider
                 {
                     message = std::string(buf.begin(), buf.begin() + recievedTotal);
                     break;
+                }
+
+                if (status == sf::Socket::Disconnected || status == sf::Socket::Error)
+                {
+                    throw RuntimeError("TcpInterface[tryReceive]: the server has gone");
                 }
 
                 if (timeoutMilliseconds > 0)

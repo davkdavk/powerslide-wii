@@ -111,5 +111,8 @@ private:
     std::set<std::string> mIsOtherBurn; // other
     std::set<std::string> mIsOtherBomb; // other
     std::set<std::string> mIsOtherNitro;// other
+    // Part of the way each time to where the car's own machine says it is.
+    void follow(PSMultiplayerCar& car, const MultiplayerSessionData& data);
+
 };
 #endif

@@ -17,6 +17,7 @@
 #include "../BaseApp.h"
 
 #include "../multiplayer/MultiplayerRoomInfo.h"
+#include "../multiplayer/ServerFinder.h"
 
 #if defined(__ANDROID__)
     #include <android/keycodes.h>
@@ -121,8 +122,8 @@ void UIMainMenu::load(CustomTrayManager* trayMgr, const GameState& gameState, Lo
     //mEditBoxMultiIP.setBackgroundMaterial(mEditBoxUserName.getMaterialName());
     mEditBoxMultiIP.loadBackground("OriginalEditBox");
     mEditBoxMultiIP.init(screenAdaptionRelative, getMainBackground(), Ogre::Vector4(20.0f, 215.0f, 170.0f, 18.0f), 36.0f);
-    mEditBoxMultiIP.setCharType(UIEditBox::IP);
-    mEditBoxMultiIP.setText("78.47.85.155");//d.polubotko: FIXME
+    //a number or a name, found by itself when the rooms are opened
+    mEditBoxMultiIP.setText(ServerFinder::getSaved());
 
     mEditBoxMultiUserName.setBackgroundMaterial(mEditBoxMultiIP.getMaterialName());
     mEditBoxMultiUserName.init(screenAdaptionRelative, getMainBackground(), Ogre::Vector4(20.0f, 270.0f, 170.0f, 18.0f), 36.0f);
@@ -676,6 +677,7 @@ void UIMainMenu::switchState(const SinglePlayerMenuStates& state)
         mEditBoxMultiIP.show();
         mEditBoxMultiUserName.show();
         mEditBoxMultiRoomName.show();
+        findServer();
         break;
 
     case State_MultiCreateRoom:
@@ -1066,6 +1068,16 @@ void UIMainMenu::redrawTable()
     }
 }
 
+void UIMainMenu::findServer()
+{
+    const std::string found = ServerFinder::find(static_cast<unsigned short>(mModeContext.mGameState.getMultiplayerServerPort()));
+    if(!found.empty())
+    {
+        mEditBoxMultiIP.setText(found);
+        connectToServer();
+    }
+}
+
 void UIMainMenu::connectToServer()
 {
     mTableOffset = 0;
@@ -1103,6 +1115,8 @@ void UIMainMenu::connectToServer()
         {
             bool isConnected = false;
             
+            //the list itself waits ten seconds for a server that is not there
+            if(ServerFinder::isThere(ip, static_cast<unsigned short>(mModeContext.mGameState.getMultiplayerServerPort()), 2500))
             try{
                 isConnected = MultiplayerRoomInfo().getRoomsList(ip, mModeContext.mGameState.getMultiplayerServerPort(), mRoomNames, mRoomsDescriptions, mRoomsHosts, mPlayersInServerRooms, mPlayersNamesInRooms);
             }catch(...){
@@ -1111,8 +1125,13 @@ void UIMainMenu::connectToServer()
             if(isConnected)
             {
                 mEditBoxMultiIP.setColor(Ogre::ColourValue::Green);
+                ServerFinder::save(ip);
 
                 redrawTable();
+
+                //one room is no choice
+                if(mRoomNames.size() == 1)
+                    onTableReleased(&mMultiRoomsList, 0);
             }
             else
             {
