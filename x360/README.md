@@ -2,7 +2,13 @@
 
 For consoles that run unsigned programs (RGH or JTAG). The game is the same code as the Wii version, in `orig_src` and `wii_stubs`. This folder holds what is different: the Wii's graphics, sound and pad calls, done with [xsdk](https://github.com/xenosworks/xsdk). No Microsoft SDK is used.
 
-No game files are included. It needs `data.pf`, `store.pf` and `gameshell.pf` from the PC game Powerslide, in the same folder as `default.xex`.
+## Playing
+
+Download it from the [releases](https://github.com/davkdavk/powerslide-wii/releases). **You need the PC game**, from [GOG](https://www.gog.com/game/powerslide) or [Steam](https://store.steampowered.com/app/675970/Powerslide). No game files are included.
+
+1. Install the PC game and open its folder (GOG: usually `C:\GOG Games\Powerslide`; Steam: right click, Manage, Browse local files).
+2. Copy `data.pf`, `gameshell.pf` and `store.pf` from there into the unzipped `Powerslide` folder, beside `default.xex`. Nothing else is needed.
+3. Copy the `Powerslide` folder to the console's hard disk or a USB drive and start `default.xex` (720p) or `powerslide-1080.xex` (1080p).
 
 ## Building
 
