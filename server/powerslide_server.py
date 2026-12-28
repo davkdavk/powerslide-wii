@@ -28,7 +28,7 @@ import time
 from collections import deque
 
 LOG = logging.getLogger('powerslide')
-VERSION = '1.0'
+VERSION = '1.1'
 EJECTED, JOINED, LEFT, NEW_HOST, CLOSED_BY_HOST = 1, 2, 4, 8, 16
 REGULAR, RACE_TIME, RACE_TIME_AI, CHEATS = range(4)  # MultiplayerLobbyDataType
 MAX_MESSAGE = 64 * 1024
@@ -319,18 +319,18 @@ class HouseRoom(Room):
             self.announce(self.next())
 
     def tick(self, now):
-        """Four times a second: all ready starts it in 5 seconds, most of them in 30."""
+        """Four times a second: all ready starts it in 5 seconds, half of them in 20, as some may not find the button."""
         ready = sum(p.ready for p in self.players)
-        if self.session or len(self.players) < self.needed or ready < self.needed or ready * 2 < len(self.players):
+        if self.session or len(self.players) < self.needed or not ready or ready * 2 < len(self.players):
             if self.starts and self.players and not self.session:
                 self.announce('Waiting for players to be ready')
             self.starts = None
             return
-        wait = 5 if ready == len(self.players) else 30
+        wait = 5 if ready == len(self.players) else 20
         if self.starts is None or self.starts > now + wait:
             self.starts, self.told = now + wait, None
         left = int(self.starts - now + 0.99)
-        if left != self.told and (left in (30, 20, 10) or left <= 5):
+        if left != self.told and (left in (20, 10) or left <= 5):
             self.told = left
             if left > 0:
                 self.announce('Starting in %d' % left)
