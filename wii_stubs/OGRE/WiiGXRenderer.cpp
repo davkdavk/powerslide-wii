@@ -1515,6 +1515,10 @@ namespace WiiGX
     void Renderer::drawTerrainLists(bool seeThrough)
     {
         setStaticVertexFormat();
+#if defined(X360)
+        if(!seeThrough)
+            XenosVideo::shade();
+#endif
         applyFog();
         loadPerspective(mGameFovy);
         GX_LoadPosMtxImm(mGameView, GX_PNMTX0);
@@ -1842,6 +1846,89 @@ namespace WiiGX
         GX_End();
     }
 
+#if defined(X360)
+    static void concat(float out[3][4], const float a[3][4], const Mtx b)
+    {
+        for(int row = 0; row < 3; ++row)
+            for(int col = 0; col < 4; ++col)
+            {
+                out[row][col] = col == 3 ? a[row][3] : 0.0f;
+                for(int k = 0; k < 3; ++k)
+                    out[row][col] += a[row][k] * b[k][col];
+            }
+    }
+
+    bool Renderer::startCarShadows(const std::string& player, const float position[3])
+    {
+        const float kAcross = 160.0f, kDeep = 200.0f;// units; shade_*.frag has them too
+        const Light* sun = NULL;
+        for(size_t i = 0; i < mLights.size() && !sun; ++i)
+            if(mLights[i].rangeOut >= 20000.0f)
+                sun = &mLights[i];
+        if(!sun || !mGameCameraValid || !isFinite(position[0] + position[1] + position[2]))
+            return false;
+        const Ogre::Vector3 at(position[0], position[1], position[2]);
+        Ogre::Vector3 rays = at - Ogre::Vector3(sun->position[0], sun->position[1], sun->position[2]);
+        rays.normalise();
+        Ogre::Vector3 across = rays.crossProduct(fabsf(rays.x) < 0.9f ? Ogre::Vector3::UNIT_X : Ogre::Vector3::UNIT_Z);
+        across.normalise();
+        const Ogre::Vector3 axis[3] = {across, rays.crossProduct(across), rays};
+
+        // From the camera's space back to the world.
+        Mtx back;
+        for(int row = 0; row < 3; ++row)
+        {
+            back[row][3] = 0.0f;
+            for(int k = 0; k < 3; ++k)
+            {
+                back[row][k] = mGameView[k][row];
+                back[row][3] -= mGameView[k][row] * mGameView[k][3];
+            }
+        }
+        // The wide picture lies ahead of the camera: shadows end 140 units from it.
+        const Ogre::Vector3 centre(back[0][3] - back[0][2] * 62.0f, back[1][3] - back[1][2] * 62.0f, back[2][3] - back[2][2] * 62.0f);
+        for(int row = 0; row < 3; ++row)
+        {
+            const float size = row == 2 ? kDeep : kAcross;
+            for(int k = 0; k < 3; ++k)
+                mSunView[row][k] = axis[row][k] / size;
+            mSunView[row][3] = 0.5f - axis[row].dotProduct(centre) / size;
+        }
+        // The fine one takes in the player's car however it is turned.
+        float reach = 1.0f;
+        const std::vector<float>& corners = mCars[player].shadow;
+        for(size_t i = 0; i + 2u < corners.size(); i += 3u)
+            reach = std::max(reach, Ogre::Vector3(corners[i], corners[i + 1u], corners[i + 2u]).length());
+        reach *= 1.25f;
+        float fine[3];
+        fine[0] = kAcross / (reach * 2.0f);
+        for(int row = 0; row < 2; ++row)
+            fine[row + 1] = 0.5f - (axis[row].dotProduct(at - centre) / kAcross + 0.5f) * fine[0];
+        float fromCamera[3][4];
+        concat(fromCamera, mSunView, back);
+        XenosVideo::startShadows(fromCamera, fine);
+        static bool told = false;
+        if(!told)
+        {
+            told = true;
+            WiiDebugLog("[SHADOW] sun along %.2f %.2f %.2f, player's car reaches %.1f\n", rays.x, rays.y, rays.z, reach / 1.25f);
+        }
+        return true;
+    }
+
+    void Renderer::castCarShadow(const std::string& car, int part, const float position[3], const float q[4])
+    {
+        std::map<std::string, CarModel>::const_iterator found = mCars.find(car);
+        if(part < 0 || part >= 5 || found == mCars.end() || !found->second.parts[part].data || !isFinite(position[0] + position[1] + position[2]))
+            return;
+        Mtx model;
+        makeTransform(model, Ogre::Quaternion(q[0], q[1], q[2], q[3]), Ogre::Vector3(position[0], position[1], position[2]));
+        float light[3][4];
+        concat(light, mSunView, model);
+        XenosVideo::castShadow(found->second.parts[part].data, light);
+    }
+#endif
+
     void Renderer::renderCarPart(const std::string& car, int part, const float position[3], const float q[4])
     {
         if(part < 0 || part >= 5 || !mGameCameraValid)
@@ -1858,6 +1945,9 @@ namespace WiiGX
         guMtxConcat(mGameView, model, modelView);
 
         setCarVertexFormat(mCarLightMask);
+#if defined(X360)
+        XenosVideo::shade();
+#endif
         loadPerspective(mGameFovy);
         GX_LoadPosMtxImm(modelView, GX_PNMTX0);
         GX_LoadNrmMtxImm(modelView, GX_PNMTX0);

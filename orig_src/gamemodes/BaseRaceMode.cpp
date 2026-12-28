@@ -40,6 +40,9 @@
 #include "../cheats/Cheats.h"
 
 #include "../ui/UIRace.h"
+#if defined(X360)
+#include "xenos_video.h"
+#endif
 
 #if defined(__ANDROID__)
     #include <android/log.h>
@@ -1493,12 +1496,39 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         gx.setFramePresentEnabled(true);
         {
         WiiProfile::Scope profile(WiiProfile::Render);
+        bool flatShadows = true;
+#if defined(X360)
+        if(haveCar && mCamera && XenosVideo::realShadows())
+        {
+            const Ogre::Vector3 pp = carPos;
+            const float playerAt[3] = {pp.x, pp.y, pp.z};
+            flatShadows = !gx.startCarShadows(mModeContext.mGameState.getPlayerCar().getCharacterName(), playerAt);
+            const size_t others = mModeContext.mGameState.getAICountInRace();
+            for(size_t q = 0; q <= others && !flatShadows; ++q)
+            {
+                PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
+                if(q < others)
+                    car = &mModeContext.mGameState.getAICar(q);
+                if(!car->getModelNode() || car->getModelNode()->getPosition().squaredDistance(mCamera->getPosition()) > 160.0f * 160.0f)
+                    continue;
+                for(int part = 0; part < 5; ++part)
+                    if(const Ogre::SceneNode* node = part == 0 ? car->getModelNode() : car->getWheelNode(part - 1))
+                    {
+                        const Ogre::Vector3 np = node->_getDerivedPosition();
+                        const Ogre::Quaternion nq = node->_getDerivedOrientation();
+                        const float partPos[3] = {np.x, np.y, np.z};
+                        const float partRot[4] = {nq.w, nq.x, nq.y, nq.z};
+                        gx.castCarShadow(car->getCharacterName(), part, partPos, partRot);
+                    }
+            }
+        }
+#endif
         gx.beginFrame();
         gx.renderTerrainBuffer();
         if(haveCar)
         {
             const size_t opponents = mModeContext.mGameState.getAICountInRace();
-            for(size_t q = 0; q <= opponents; ++q)
+            for(size_t q = 0; flatShadows && q <= opponents; ++q)
             {
                 PSBaseCar* car = &mModeContext.mGameState.getPlayerCar();
                 if(q < opponents)

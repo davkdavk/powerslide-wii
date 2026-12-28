@@ -12,5 +12,15 @@ namespace XenosVideo
     u64 waited();// microseconds spent waiting for the TV and the GPU since the last call
     int antialiasing();// 0 none, 1 two samples, 2 four
     void setAntialiasing(int level);
+    // Cars' shadows: what the sun sees is drawn before the frame, and the road and the cars look there (shaders/sun.vert,
+    // shade_*.frag). Off, the game draws the Wii's flat ones.
+    bool realShadows();
+    void setRealShadows(bool on);
+    // Before anything of the frame is drawn. light takes the camera's space to 0..1 across, down and deep in the wide
+    // picture; fine is the scale and offset from there to the picture round the player's car.
+    void startShadows(const f32 light[3][4], const f32 fine[3]);
+    // A display list, and what takes it to 0..1 in the wide picture.
+    void castShadow(const void* list, const f32 light[3][4]);
+    void shade();// what is drawn next, till the next GX_ClearVtxDesc(), lies in the cars' shadows
     void stop(const char* message);// says so in the console's own box, then quits
 }

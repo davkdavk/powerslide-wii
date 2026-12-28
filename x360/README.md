@@ -34,3 +34,10 @@ In menus A picks and B goes back.
 ## Testing
 
 `menu_test.txt` beside the program presses buttons, one letter each half second: `u d l r a b p`, and `.` for nothing. An empty `autodrive.txt` makes the car drive itself. The log is `default.log`, or the program's own name with `.log`. In Xenia, set `allow_game_relative_writes = true`, or nothing can be saved.
+
+## Car shadows
+
+CAR SHADOWS in the race menu is REAL or SIMPLE. Simple is the Wii's: one flat outline on the ground. Real draws the
+cars once from the sun into a 1280x768 picture before the frame, 160 units across for all of them and finer round the
+player's car (`shaders/sun.*`), and the road and the cars look there (`shaders/shade_*`): the shadow has the car's own
+shape, follows bumps and falls on other cars. A track without a sun keeps the simple ones.

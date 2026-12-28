@@ -245,7 +245,7 @@ namespace WiiFrontEnd
             fprintf(f, "%s\n%s\n%d %d %d %d %d\n", kTracks[c.track].name, drivers[c.driver].c_str(), c.level, c.opponents, c.laps, c.gears, c.units);
             fprintf(f, "%d %s\n", c.champLevel, drivers[c.champDriver].c_str());
 #if defined(X360)
-            fprintf(f, "antialiasing %d\n", XenosVideo::antialiasing());
+            fprintf(f, "antialiasing %d\nshadows %d\n", XenosVideo::antialiasing(), XenosVideo::realShadows() ? 1 : 0);
 #endif
             fclose(f);
         }
@@ -282,6 +282,8 @@ namespace WiiFrontEnd
 #if defined(X360)
                 if(fscanf(f, " antialiasing %d", &v[0]) == 1)
                     XenosVideo::setAntialiasing(v[0]);
+                if(fscanf(f, " shadows %d", &v[0]) == 1)
+                    XenosVideo::setRealShadows(v[0] != 0);
 #endif
             }
             fclose(f);
@@ -938,7 +940,7 @@ namespace WiiFrontEnd
 
     namespace
     {
-        enum Row { RowContinue, RowTrack, RowLevel, RowDriver, RowOpponents, RowLaps, RowGears, RowUnits, RowSmooth, RowStart, RowExit };
+        enum Row { RowContinue, RowTrack, RowLevel, RowDriver, RowOpponents, RowLaps, RowGears, RowUnits, RowSmooth, RowShadows, RowStart, RowExit };
 
         // The race setup. The three modes share it, each with its own rows. False to go back.
         bool setup(GameState& gs, GameMode mode, const std::vector<std::string>& drivers)
@@ -964,12 +966,13 @@ namespace WiiFrontEnd
             rows.push_back(RowUnits);
 #if defined(X360)
             rows.push_back(RowSmooth);
+            rows.push_back(RowShadows);
 #endif
             const int startRow = static_cast<int>(rows.size());
             rows.push_back(RowStart);
             rows.push_back(RowExit);
             const int last = startRow + 1;
-            const char* const labels[] = {"", "TRACK", "LEVEL", "DRIVER", "OPPONENTS", "LAPS", "GEARS", "SPEED IN", "ANTIALIASING", "", "EXIT"};
+            const char* const labels[] = {"", "TRACK", "LEVEL", "DRIVER", "OPPONENTS", "LAPS", "GEARS", "SPEED IN", "ANTIALIASING", "CAR SHADOWS", "", "EXIT"};
             const char* const name = champion ? "CHAMPIONSHIP" : trial ? "TIME TRIAL" : "SINGLE RACE";
             const char* const start = champion ? sRunning.on ? "START A NEW ONE" : "START" : trial ? "START TRIAL" : "START RACE";
 
@@ -1018,6 +1021,7 @@ namespace WiiFrontEnd
                     case RowUnits: c.units = !c.units; break;
 #if defined(X360)
                     case RowSmooth: XenosVideo::setAntialiasing(cycle(XenosVideo::antialiasing(), by, 0, 2)); break;
+                    case RowShadows: XenosVideo::setRealShadows(!XenosVideo::realShadows()); break;
 #endif
                     default: break;
                     }
@@ -1103,10 +1107,10 @@ namespace WiiFrontEnd
 
                 for(int i = 0; i <= last; ++i)
                 {
-                    const float y = 80 + i * (last > 8 ? 29.0f : 32.0f) + (i >= startRow ? 5.0f : 0.0f);
+                    const float y = 80 + i * (last > 10 ? 24.5f : last > 9 ? 26.5f : last > 8 ? 29.0f : 32.0f) + (i >= startRow ? 5.0f : 0.0f);
                     const bool lit = i == row, button = rows[i] >= RowStart || rows[i] == RowContinue;
                     if(lit)
-                        rect(318, y - 8, 290, 31, button ? kButton : kRowBack);
+                        rect(318, y - 8, 290, last > 9 ? 27 : 31, button ? kButton : kRowBack);
                     if(button)
                     {
                         const std::string value = rows[i] == RowExit ? labels[RowExit] : rows[i] == RowStart ? start :
@@ -1129,6 +1133,7 @@ namespace WiiFrontEnd
                     case RowUnits: value = c.units ? "KM/H" : "MPH"; break;
 #if defined(X360)
                     case RowSmooth: value = XenosVideo::antialiasing() == 0 ? "OFF" : XenosVideo::antialiasing() == 1 ? "2X" : "4X"; break;
+                    case RowShadows: value = XenosVideo::realShadows() ? "REAL" : "SIMPLE"; break;
 #endif
                     default: break;
                     }
@@ -1151,7 +1156,7 @@ namespace WiiFrontEnd
                 }
                 hint("UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    " PICK "    " GO_BACK);
                 iconBar(champion ? "champ" : trial ? "time" : "single",
-                    here == RowTrack ? IconTrack : here == RowDriver ? IconDriver : here == RowGears || here == RowUnits || here == RowSmooth ? IconOptions :
+                    here == RowTrack ? IconTrack : here == RowDriver ? IconDriver : here == RowGears || here == RowUnits || here == RowSmooth || here == RowShadows ? IconOptions :
                     here == RowStart || here == RowContinue ? IconRace : here == RowExit ? IconExit : IconMode,
                     champion ? 1u << IconTrack : 0u);
                 endScreen();

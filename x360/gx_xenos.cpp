@@ -68,9 +68,26 @@ namespace
     struct Dead { bool isTexture; XsdkTexture texture; volatile u32* memory; u32 frame; };
     std::vector<Dead> sDead;
 
-    enum Shader { Plain, Picture, Twice, Mask, ShaderCount };
-    XsdkShader sGame, sCar, sPixel[ShaderCount];
-    const XsdkBuiltShader* const kPixel[ShaderCount] = {&plain_frag, &picture_frag, &twice_frag, &mask_frag};
+    enum Shader { Plain, Picture, Twice, Mask, ShadePicture, ShadeTwice, Sun, ShaderCount };
+    XsdkShader sPixel[ShaderCount];
+    const XsdkBuiltShader* const kPixel[ShaderCount] = {&plain_frag, &picture_frag, &twice_frag, &mask_frag, &shade_picture_frag, &shade_twice_frag, &sun_frag};
+    enum VertexShader { Game, Car, ShadeGame, ShadeCar, FromSun, VertexShaderCount };
+    XsdkShader sVertexShader[VertexShaderCount];
+    const XsdkBuiltShader* const kVertex[VertexShaderCount] = {&game_vert, &car_vert, &shade_game_vert, &shade_car_vert, &sun_vert};
+
+    // What the sun sees of the cars: 768x768 for all of them, and 512x512 round the player's at its right.
+    const u32 kSunWidth = 1280, kSunHeight = 768, kWide = 768, kFine = 512;
+    struct Caster { const void* list; f32 light[3][4]; };
+    struct
+    {
+        XsdkTexture texture;
+        XsdkSamplerState state;
+        XsdkCommandBuffer commands[kFrames];
+        std::vector<Caster> casters;
+        f32 light[3][4], fine[4];
+        bool on, there, drawn;// wanted by the player; there is memory for it; this frame has it
+        bool pending;
+    } sSun;
 
     // The state that the game has set, and what has changed since the last draw.
     struct
@@ -86,7 +103,7 @@ namespace
         GXColor fogColour;
         u8 colourFrom;// GX_CC_*
         bool usesTexture, twice;
-        bool lit;
+        bool lit, shaded;
         u8 lights;
         GXColor ambient;
         GXLightObj lamps[8];
@@ -117,6 +134,8 @@ namespace
         sDead.resize(kept);
     }
 
+    void drawSun();
+
     void startFrame()
     {
         if(!sOpen || sDrawing)
@@ -136,6 +155,7 @@ namespace
         sFrame->used = 0;
         xsdk_gpu_invalidate(xsdk_gpu_address(sFrame->memory), kFrameBytes);
         bury();
+        drawSun();
         sSamples = 1u << sAntialiasing;
         XsdkTiling tiling = {};
         tiling.width = sWidth;
@@ -189,13 +209,11 @@ namespace
         layout[2].usage = XSDK_USAGE_TEXCOORD; layout[2].format = XSDK_VERTEX_FLOAT2; layout[2].offset_bytes = offsetof(Vertex, u);
         layout[3].usage = XSDK_USAGE_TEXCOORD; layout[3].usage_index = 1; layout[3].format = XSDK_VERTEX_BYTE4N; layout[3].offset_bytes = offsetof(Vertex, normal);
         const uint32_t stride = sizeof(Vertex);
-        XsdkShader* const vertex[2] = {&sGame, &sCar};
-        const XsdkBuiltShader* const built[2] = {&game_vert, &car_vert};
-        for(int i = 0; i < 2; ++i)
+        for(int i = 0; i < VertexShaderCount; ++i)
         {
-            NTSTATUS status = xsdk_shader_load(vertex[i], built[i]->container, built[i]->container_bytes);
+            NTSTATUS status = xsdk_shader_load(&sVertexShader[i], kVertex[i]->container, kVertex[i]->container_bytes);
             if(NT_SUCCESS(status))
-                status = xsdk_shader_set_vertex_layout(vertex[i], layout, 4, &stride);
+                status = xsdk_shader_set_vertex_layout(&sVertexShader[i], layout, 4, &stride);
             if(!NT_SUCCESS(status))
             {
                 xsdk_log_write("video: vertex shader %d, 0x%08X", i, static_cast<unsigned int>(status));
@@ -239,9 +257,9 @@ namespace
     }
 
     // Everything that the vertex shaders take. The car's has more after what both have.
-    void sendConstants()
+    void sendConstants(bool shaded)
     {
-        f32 c[25][4];
+        f32 c[28][4];
         memset(c, 0, sizeof(c));
         Mtx44 all;
         for(int row = 0; row < 4; ++row)
@@ -295,8 +313,27 @@ namespace
                 c[10 + lamp][1] = 1.0e6f;// dark, but somewhere, so that its direction can be worked out
             count = 22;
         }
-        xsdk_gpu_set_vertex_constants(sState.lit ? CAR_VERT_PUSH : GAME_VERT_PUSH, &c[0][0], count);
+        if(shaded)
+        {
+            for(int row = 0; row < 3; ++row)
+                for(int col = 0; col < 4; ++col)
+                {
+                    c[count + row][col] = col == 3 ? sSun.light[row][3] : 0.0f;
+                    for(int k = 0; k < 3; ++k)
+                        c[count + row][col] += sSun.light[row][k] * sState.model[k][col];
+                }
+            memcpy(c[count + 3], sSun.fine, sizeof(sSun.fine));
+            count += 4;
+        }
+        xsdk_gpu_set_vertex_constants(GAME_VERT_PUSH, &c[0][0], count);// every vertex shader's start at the same place
         sMatrixChanged = false;
+    }
+
+    void setShaders(VertexShader vertex, Shader pixel)
+    {
+        xsdk_gpu_set_shaders(&sVertexShader[vertex], &sPixel[pixel]);
+        xsdk_built_shader_set_literals(kVertex[vertex]);
+        xsdk_built_shader_set_literals(kPixel[pixel]);
     }
 
     bool prepare()
@@ -309,19 +346,20 @@ namespace
         if(sViewportChanged)
             sendViewport();
         const Texture* texture = sState.usesTexture ? sState.texture : NULL;
-        const Shader pixel = !texture ? Plain : sState.colourFrom == GX_CC_ZERO ? Mask : sState.twice ? Twice : Picture;
-        const int shader = pixel * 2 + (sState.lit ? 1 : 0);
+        const bool shaded = sState.shaded && texture && sState.colourFrom != GX_CC_ZERO;
+        const Shader pixel = !texture ? Plain : sState.colourFrom == GX_CC_ZERO ? Mask : shaded ? sState.twice ? ShadeTwice : ShadePicture : sState.twice ? Twice : Picture;
+        const VertexShader vertex = shaded ? sState.lit ? ShadeCar : ShadeGame : sState.lit ? Car : Game;
+        const int shader = pixel * VertexShaderCount + vertex;
         if(shader != sShaderNow)
         {
-            const XsdkBuiltShader& vertex = sState.lit ? car_vert : game_vert;
-            xsdk_gpu_set_shaders(sState.lit ? &sCar : &sGame, &sPixel[pixel]);
-            xsdk_built_shader_set_literals(&vertex);
-            xsdk_built_shader_set_literals(kPixel[pixel]);
+            setShaders(vertex, pixel);
+            if(shaded)
+                xsdk_gpu_set_texture(SHADE_PICTURE_FRAG_SAMPLER_0_1, &sSun.texture, &sSun.state);
             sShaderNow = shader;
             sMatrixChanged = true;
         }
         if(sMatrixChanged)
-            sendConstants();
+            sendConstants(shaded);
         if(texture && sTextureChanged)
         {
             xsdk_gpu_set_texture(PICTURE_FRAG_SAMPLER_0_0, &texture->texture, &texture->state);
@@ -338,6 +376,80 @@ namespace
             xsdk_gpu_set_vertices(0, address + first * sizeof(Vertex), n * sizeof(Vertex));
             xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_LIST, n);
         }
+    }
+
+    // A caster into one part of the picture: its square's left edge and side, and the scale and offset onto it.
+    void drawCaster(const Caster& caster, u32 left, u32 side, f32 scale, f32 x, f32 y)
+    {
+        const List* const list = static_cast<const List*>(caster.list);
+        f32 c[4][4] = {};
+        for(int col = 0; col < 4; ++col)
+        {
+            const f32 one = col == 3 ? 1.0f : 0.0f;
+            const f32 across = (caster.light[0][col] * scale + one * x) * side + one * left;
+            const f32 down = (caster.light[1][col] * scale + one * y) * side;
+            // A pixel's centre is at its number.
+            c[0][col] = (across - one * 0.5f) * 2.0f / kSunWidth - one;
+            c[1][col] = one - (down - one * 0.5f) * 2.0f / kSunHeight;
+            c[2][col] = caster.light[2][col];
+        }
+        xsdk_gpu_set_vertex_constants(SUN_VERT_PUSH, &c[0][0], 4);
+        drawVertices(xsdk_gpu_address(list->vertices), list->count);
+    }
+
+    // Before the frame itself, as it draws in the same memory.
+    void drawSun()
+    {
+        sSun.drawn = false;
+        if(!sSun.pending)
+            return;
+        sSun.pending = false;
+        XsdkTiling tiling = {};
+        tiling.width = kSunWidth;
+        tiling.height = kSunHeight;
+        tiling.samples = 1;
+        tiling.targets[0].format = XSDK_TARGET_2_10_10_10;
+        tiling.count = 1;
+        tiling.depth = true;
+        NTSTATUS status = xsdk_gpu_begin_tiles(&tiling, &sSun.commands[sNumber % kFrames]);
+        if(NT_SUCCESS(status))
+        {
+            XsdkDepthStencil depth = {};
+            depth.depth_test = depth.depth_write = true;
+            depth.depth_compare = XSDK_COMPARE_LESS;
+            XsdkDepthStencilState d;
+            xsdk_gpu_depth_stencil_state(&d, &depth);
+            xsdk_gpu_set_depth_stencil(&d);
+            XsdkBlend blend = {};
+            blend.color_source = blend.alpha_source = XSDK_BLEND_ONE;
+            blend.write_mask = XSDK_WRITE_ALL;
+            XsdkBlendState b;
+            xsdk_gpu_blend_state(&b, &blend);
+            xsdk_gpu_set_blend(&b);
+            XsdkRaster raster = {};
+            XsdkRasterState r;
+            xsdk_gpu_raster_state(&r, &raster);
+            xsdk_gpu_set_raster(&r);
+            setShaders(FromSun, Sun);
+            // An empty edge, as what lies outside takes its colour from there.
+            xsdk_gpu_set_scissor(4, 4, kWide - 8, kWide - 8);
+            for(size_t i = 0; i < sSun.casters.size(); ++i)
+                drawCaster(sSun.casters[i], 0, kWide, 1.0f, 0.0f, 0.0f);
+            xsdk_gpu_set_scissor(kWide + 4, 4, kFine - 8, kFine - 8);
+            for(size_t i = 0; i < sSun.casters.size(); ++i)
+            {
+                const f32 x = sSun.casters[i].light[0][3] * sSun.fine[0] + sSun.fine[1], y = sSun.casters[i].light[1][3] * sSun.fine[0] + sSun.fine[2];
+                if(x > -1.0f && x < 2.0f && y > -1.0f && y < 2.0f)
+                    drawCaster(sSun.casters[i], kWide, kFine, sSun.fine[0], sSun.fine[1], sSun.fine[2]);
+            }
+            XsdkTileResolve copy = {};
+            copy.texture = &sSun.texture;
+            status = xsdk_gpu_end_tiles(&copy, 1);
+        }
+        if(NT_SUCCESS(status))
+            sSun.drawn = true;
+        else
+            xsdk_log_write("video: no shadows, 0x%08X", static_cast<unsigned int>(status));
     }
 
     // Quads, fans and strips become triangles.
@@ -378,6 +490,38 @@ namespace XenosVideo
     int antialiasing() { return sAntialiasing; }
     void setAntialiasing(int level) { sAntialiasing = level < 0 ? 0 : level > 2 ? 2 : level; }
 
+    bool realShadows() { return sSun.on && sSun.there; }
+    void setRealShadows(bool on) { sSun.on = on; }
+
+    void startShadows(const f32 light[3][4], const f32 fine[3])
+    {
+        sSun.casters.clear();
+        sSun.pending = sOpen && !sDrawing && sSun.there;
+        memcpy(sSun.light, light, sizeof(sSun.light));
+        memcpy(sSun.fine, fine, 3 * sizeof(f32));
+    }
+
+    void castShadow(const void* data, const f32 light[3][4])
+    {
+        const List* const list = static_cast<const List*>(data);
+        if(!sSun.pending || !list || list->magic != kListMagic)
+            return;
+        Caster caster;
+        caster.list = list;
+        memcpy(caster.light, light, sizeof(caster.light));
+        sSun.casters.push_back(caster);
+    }
+
+    void shade()
+    {
+        startFrame();
+        if(sSun.drawn && !sState.shaded)
+        {
+            sState.shaded = true;
+            sMatrixChanged = true;
+        }
+    }
+
     bool open()
     {
         if(sOpen)
@@ -411,6 +555,16 @@ namespace XenosVideo
             xsdk_log_write("video: the shaders did not load");
             return false;
         }
+        sSun.there = NT_SUCCESS(xsdk_texture_create(&sSun.texture, XSDK_FORMAT_A2B10G10R10, kSunWidth, kSunHeight, 1, true));
+        for(int i = 0; i < kFrames && sSun.there; ++i)
+            sSun.there = NT_SUCCESS(xsdk_gpu_command_buffer_create(&sSun.commands[i], 64u * 1024));
+        XsdkSampler sampler = {};
+        sampler.mag_filter = sampler.min_filter = XSDK_FILTER_LINEAR;
+        sampler.address_u = sampler.address_v = XSDK_ADDRESS_CLAMP;
+        xsdk_texture_sampler_state(&sSun.state, &sampler);
+        sSun.on = true;
+        if(!sSun.there)
+            xsdk_log_write("video: no memory for shadows");
         guMtxIdentity(sState.model);
         sState.compare = GX_LEQUAL;
         sState.depthTest = sState.depthWrite = true;
@@ -543,9 +697,9 @@ void GX_FreeDispList(void* data)
 void GX_ClearVtxDesc(void)
 {
     // Every kind of drawing starts with this, and only the cars set their own light after it.
-    if(sState.lit)
+    if(sState.lit || sState.shaded)
         sMatrixChanged = true;
-    sState.lit = false;
+    sState.lit = sState.shaded = false;
 }
 
 void GX_LoadProjectionMtx(const Mtx44 m, u8 type)

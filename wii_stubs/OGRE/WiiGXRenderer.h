@@ -144,6 +144,12 @@ namespace WiiGX
         // Call after the track and before the cars. The ground is the plane through a point with a normal, up.
         void drawCarShadow(const std::string& car, const float position[3], const float orientation[4],
             const float ground[3], const float normal[3]);
+#if defined(X360)
+        // Shadows in the cars' own shape, instead of drawCarShadow(). After setGameCamera() and before the frame's
+        // first drawing; false if the track has no sun. The player's car gets the finest.
+        bool startCarShadows(const std::string& player, const float position[3]);
+        void castCarShadow(const std::string& car, int part, const float position[3], const float orientation[4]);
+#endif
         // A corner of the body that moves with a wheel (back right, back left, front right, front left).
         // Call before uploadCarPart().
         void addCarArm(const std::string& car, int wheel, const float point[3]);
@@ -296,6 +302,9 @@ namespace WiiGX
             std::vector<ArmVertex> arms;//triangles of the body with a corner that moves
         };
         std::map<std::string, CarModel> mCars;
+#if defined(X360)
+        float mSunView[3][4];// from the world to what the sun sees, 0 to 1 across, down and deep
+#endif
     };
     
     class Timer
