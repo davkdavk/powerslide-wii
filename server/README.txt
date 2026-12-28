@@ -44,6 +44,9 @@ The Remake for Linux types a p in place of a dot in the address. Type the
 address as one number instead, without dots. The installer prints it. For
 192.168.A.B it is 3232235520 + A x 256 + B: 192.168.1.50 is 3232235826.
 
+Or let linux/set-server.py put it in:  python3 set-server.py 192.168.1.50
+in the folder with the game.
+
 If the Remake for Windows won't take the address, put the two files from the
 windows folder next to its .exe and run Set Server.bat.
 
