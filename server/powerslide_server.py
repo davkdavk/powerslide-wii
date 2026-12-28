@@ -24,12 +24,13 @@ import logging
 import random
 import os
 import socket
+import struct
 import sys
 import time
 from collections import deque
 
 LOG = logging.getLogger('powerslide')
-VERSION = '1.3'
+VERSION = '1.4'
 EJECTED, JOINED, LEFT, NEW_HOST, CLOSED_BY_HOST = 1, 2, 4, 8, 16
 REGULAR, RACE_TIME, RACE_TIME_AI, CHEATS = range(4)  # MultiplayerLobbyDataType
 MAX_MESSAGE = 64 * 1024
@@ -103,6 +104,10 @@ class Client:
             while True:
                 data = await self.reader.read(16384)
                 if not data:
+                    break
+                if data.startswith(Original.HELLO):
+                    sender.cancel()
+                    await Original(self.server, self.reader, self.writer, self.ip).run(data)
                     break
                 # Messages follow each other with nothing between, and one may come in parts.
                 waiting += data.decode('utf-8', 'replace')
@@ -397,6 +402,111 @@ class Racer:
         self.address, self.stamp, self.data, self.heard, self.push = address, 0, '', time.monotonic(), push
 
 
+class Original:
+    """A player with the program of 1998 and our DINPUT.dll beside it, which hands over what the game asks of DirectPlay.
+    Among themselves these games need no more than a list of rooms and somebody to pass their messages on.
+    Messages: u16 size of what follows, u8 kind, then little endian fields."""
+    HELLO = b'\x0a\x00\x01PSLIDE98'
+    LIST, CREATE, JOIN, PLAYER, SEND, DESCRIBE, LEAVE, CAME, WENT, LOST, ROOM, PLAYERS = range(2, 14)
+    ABOUT = 108  # a room: 16 bytes id, u32 flags, most, now, four of the game's own, 64 bytes name
+    CLOSED = 0x21  # nobody new, nobody may join: while a race is on
+
+    def __init__(self, server, reader, writer, ip):
+        self.server, self.reader, self.writer, self.ip = server, reader, writer, ip
+        self.room, self.id = None, 0
+
+    async def run(self, data):
+        self.writer.write(b'PSLIDE98')
+        self.server.originals.add(self)
+        try:
+            while True:
+                while len(data) >= 2 and len(data) >= 2 + int.from_bytes(data[:2], 'little'):
+                    size = int.from_bytes(data[:2], 'little')
+                    if size < 1:
+                        raise ValueError('an empty message')
+                    self.handle(data[2], data[3:2 + size])
+                    data = data[2 + size:]
+                more = await asyncio.wait_for(self.reader.read(16384), 300)
+                if not more:
+                    break
+                data += more
+                if self.writer.transport.get_write_buffer_size() > 1 << 20:
+                    break  # does not listen any more
+        except (ValueError, struct.error, asyncio.TimeoutError) as error:
+            LOG.info('an original at %s sent something wrong: %s', self.ip, error)
+        finally:
+            self.leave()
+            self.server.originals.discard(self)
+
+    def tell(self, kind, data=b''):
+        self.writer.write(struct.pack('<HB', len(data) + 1, kind) + data)
+
+    def handle(self, kind, data):
+        if kind == self.LIST:
+            self.tell(kind, b''.join(r.about() for r in list(self.server.original_rooms.values())[:32]))
+        elif kind == self.CREATE:
+            good = len(data) == self.ABOUT and not self.room and len(self.server.original_rooms) < self.server.max_rooms
+            if good:
+                self.room = OriginalRoom(self.server, data)
+                self.room.members.append(self)
+                self.tell(self.ROOM, self.room.about())
+            self.tell(kind, struct.pack('<I', good))
+        elif kind == self.JOIN:
+            room = self.server.original_rooms.get(data[:16])
+            good = bool(room and not self.room and not room.flags & self.CLOSED and len(room.members) < 12)
+            if good:
+                self.room = room
+                room.members.append(self)
+                self.tell(self.ROOM, room.about())
+            self.tell(kind, struct.pack('<I', good))
+        elif kind == self.PLAYER and self.room and not self.id:
+            self.room.count += 1
+            self.id = self.room.count << 12 | 7
+            others = [m for m in self.room.members if m.id and m is not self]
+            self.tell(self.PLAYERS, b''.join(struct.pack('<I', m.id) for m in others + [self]))
+            self.tell(kind, struct.pack('<I', self.id))
+            for other in others:
+                other.tell(self.CAME, struct.pack('<I', self.id))
+            LOG.info('an original joined "%s", %d there', self.room.name, len(self.room.members))
+        elif kind == self.SEND and self.room and self.id and len(data) >= 8:
+            to = int.from_bytes(data[:4], 'little')
+            for other in self.room.members:
+                if other is not self and other.id and to in (0, other.id):
+                    other.tell(kind, struct.pack('<II', self.id, to) + data[8:])
+        elif kind == self.DESCRIBE and self.room and len(data) == self.ABOUT:
+            self.room.describe(data)
+            for member in self.room.members:
+                member.tell(self.ROOM, self.room.about())
+        elif kind == self.LEAVE:
+            self.leave()
+
+    def leave(self):
+        room, self.room = self.room, None
+        if room:
+            room.members.remove(self)
+            for other in room.members:
+                other.tell(self.WENT, struct.pack('<I', self.id))
+            LOG.info('an original left "%s", %d there', room.name, len(room.members))
+            if not room.members:
+                self.server.original_rooms.pop(room.key, None)
+        self.id = 0
+
+
+class OriginalRoom:
+    def __init__(self, server, data):
+        self.key, self.members, self.count = os.urandom(16), [], 0
+        self.describe(data)
+        server.original_rooms[self.key] = self
+
+    def describe(self, data):
+        self.flags, self.most, _, *self.own = struct.unpack('<7I', data[16:44])
+        self.label = data[44:107].split(b'\0')[0]
+        self.name = self.label.decode('latin-1')
+
+    def about(self):
+        return self.key + struct.pack('<7I', self.flags, self.most, len(self.members), *self.own) + self.label.ljust(64, b'\0')
+
+
 class Session:
     """A race. Every player sends where their car is and gets back where all are."""
 
@@ -610,6 +720,7 @@ class Server:
         self.max_players, self.max_rooms = int(s['max_players']), int(s['max_rooms'])
         self.finish_within = max(20, int(s['finish_within']))
         self.rooms, self.sessions, self.clients = {}, {}, set()
+        self.originals, self.original_rooms = set(), {}
         self.numbers, self.since = 0, time.time()
         self.results = deque(maxlen=20)
         self.state_file = os.path.join(s['state_dir'] or os.environ.get('STATE_DIRECTORY', '.'), 'best_laps.json')
@@ -704,6 +815,8 @@ class Server:
         for room in self.rooms.values():
             now = 'racing' if room.session else 'next: ' + TRACKS.get(room.track, room.track) if room.house else 'in the lobby'
             out.append('<tr><td>%s<td>%s<td>%s' % (e(room.name), e(', '.join(p.name for p in room.players)) or '-', e(now)))
+        for room in self.original_rooms.values():
+            out.append('<tr><td>%s (1998 game)<td>%d<td>%s' % (e(room.name), len(room.members), 'racing' if room.flags & Original.CLOSED else 'in the lobby'))
         out.append('</table><h2>Best laps</h2><table>')
         for track, (lap, who) in sorted(self.best.items()):
             out.append('<tr><td>%s<td>%s<td>%s' % (e(TRACKS.get(track, track)), clock(lap), e(who)))

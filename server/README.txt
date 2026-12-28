@@ -51,6 +51,12 @@ prints it), or let linux/set-server.py put it in:
        python3 set-server.py 192.168.1.50
 For its Windows version there is windows/Set Server.bat.
 
+PLAY WITH THE ORIGINAL PROGRAM OF 1998
+
+With the bridge (DINPUT.dll) beside powerslide.exe it hosts and joins rooms
+on this server, and needs no DirectPlay. These rooms are for originals only
+so far: the other versions do not see them, nor the originals the others'.
+
 SETTINGS
 
 /opt/powerslide-server/server.ini has the server's name, tracks, laps and so
