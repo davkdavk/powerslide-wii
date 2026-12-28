@@ -333,6 +333,17 @@ namespace
         gs.setRaceParameters(kTracks[sRoom.track].name, static_cast<AIStrength>(sRoom.level), sRoom.laps);
         if(!race.mIsHost)
             gs.setAICountInRace(0);
+        else if(!sRoom.host)
+        {
+            // Nobody hosts the server's own room, and it has picked this console to drive the computer's cars.
+            gs.setAICountInRace(race.mAISkins.size());
+            gs.setAICharacters(race.mAISkins);
+            for(size_t q = 0; q < race.mAISkins.size(); ++q)
+            {
+                gs.getAICar(q).setCharacterName(race.mAISkins[q]);
+                gs.getAICar(q).setSlotIndex(RacingGridGeneration().getSlot(gs, race.mAISkins[q]));
+            }
+        }
         checkFiles(gs);
         saveChoice(sChoice, *sDrivers);
         sMode = ModeRaceMulti;

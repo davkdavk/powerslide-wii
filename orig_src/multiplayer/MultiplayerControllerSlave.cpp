@@ -189,6 +189,12 @@ void MultiplayerControllerSlave::onSessionStart(multislider::Lobby* lobby, const
                 trackName = jsonObjectHostInfo.get<jsonxx::String>("trackName");
             }
 
+            mDriver = "";
+            if(jsonObjectHostInfo.has<jsonxx::String>("driver"))
+            {
+                mDriver = jsonObjectHostInfo.get<jsonxx::String>("driver");
+            }
+
             if(jsonObjectHostInfo.has<jsonxx::Number>("aiStrength"))
             {
                 aiStrength = static_cast<size_t>(jsonObjectHostInfo.get<jsonxx::Number>("aiStrength"));
@@ -234,7 +240,7 @@ void MultiplayerControllerSlave::onSessionStart(multislider::Lobby* lobby, const
                 {
                     MultiplayerSessionStartInfo sessionStartInfo(
                         players, q, 
-                        mLobby->isHost(), 
+                        isDriver(), 
                         aiSkins, readyPlayers,
                         trackName,
                         aiStrength, lapsCount);

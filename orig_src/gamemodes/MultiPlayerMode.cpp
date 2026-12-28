@@ -595,7 +595,7 @@ void MultiPlayerMode::prepareDataForSession(const MultiplayerSessionStartInfo& s
 {
     mSessionStartInfo = sessionStartInfo;
 #if defined(X360)
-    mHostName = mMultiplayerController->getRoomInfo().getHostName();
+    mHostName = mMultiplayerController->getDriverName();
     if(mGone.count(mHostName))
         mSessionStartInfo.mAISkins.clear();//they left with it
 #endif

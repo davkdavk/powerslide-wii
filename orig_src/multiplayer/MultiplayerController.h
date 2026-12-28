@@ -38,6 +38,13 @@ public:
 #endif
 
     size_t getLobbyPing();
+
+    /**
+     * Whose machine drives the computer's cars: the host's, or that of the player the server has picked
+     * for a room that has no player for a host.
+     */
+    std::string getDriverName()const{return mDriver.empty() ? getRoomInfo().getHostName() : mDriver;}
+    bool isDriver()const{return mDriver.empty() ? mLobby->isHost() : mDriver == getPlayerName();}
     size_t getSessionPing()const;
 
     void setBroadcastInterval(size_t interval){mBroadcastInterval = interval;}
@@ -72,6 +79,8 @@ protected:
     playerToData mOtherPlayersSessionData;
 
     std::vector<MultiplayerSessionData> mAIPlayersSessionData;
+
+    std::string mDriver;
 
 private:
 

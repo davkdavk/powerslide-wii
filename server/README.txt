@@ -16,8 +16,15 @@ To update, do the same again with the new folder. Your settings stay.
 PLAY FROM AN XBOX 360 AT HOME
 
 Pick MULTIPLAYER. It finds the server by itself.
-Pick the room, then I AM READY. The race starts when everybody is ready.
-Or open a room of your own to choose the track and add computer cars.
+Pick the room, then I AM READY. You race against 8 computer cars, also when
+nobody else is there. The race starts 5 seconds after everybody is ready, or
+20 seconds after the first one is.
+Or open a room of your own to choose the track and the computer cars.
+
+The computer cars run on the machine of the player who has been in the room
+the longest. If that player leaves in the middle of a race, it is over and
+everybody is back in the room. More than 4 players: the computer cars make
+room, there are 12 places.
 
 PLAY FROM OUTSIDE YOUR HOME
 
@@ -29,30 +36,24 @@ Your friends type your internet address in SERVER on the same screen.
 On your own network, keep using the server's home address.
 Leave port 8080 closed: it is only the page that shows who is on.
 
-PLAY FROM A PC, ALSO WITH THE STEAM VERSION
+PLAY FROM A PC, WITH THE GOG OR STEAM GAME
 
-The Steam game itself is the 1998 original and can't use this server.
-Its files work with Powerslide Remake, which can:
-1. Get the newest Powerslide Remake (2026-08, or 1.21) for your system:
-       https://www.moddb.com/mods/powerslideremake/downloads
-2. Copy data.pf, gameshell.pf and store.pf from the Steam game's folder
-   into the folder with the Remake.
-3. Start it, choose the multiplayer game, and type the server's address,
-   your name and the room's name (Powerslide Server, unless you changed it).
+Put PowerslideOnline into the folder of the game and start it. It finds the
+server at home by itself. The computer cars need this version, or the
+Xbox 360's of the same time: older ones join in, but can't drive them.
 
-The Remake for Linux types a p in place of a dot in the address. Type the
-address as one number instead, without dots. The installer prints it. For
-192.168.A.B it is 3232235520 + A x 256 + B: 192.168.1.50 is 3232235826.
-
-Or let linux/set-server.py put it in:  python3 set-server.py 192.168.1.50
-in the folder with the game.
-
-If the Remake for Windows won't take the address, put the two files from the
-windows folder next to its .exe and run Set Server.bat.
+Powerslide Remake from ModDB works too. Its Linux version types a p in place
+of a dot in the address: type the address as one number (the installer
+prints it), or let linux/set-server.py put it in:
+       python3 set-server.py 192.168.1.50
+For its Windows version there is windows/Set Server.bat.
 
 SETTINGS
 
 /opt/powerslide-server/server.ini has the server's name, tracks, laps and so
-on. After a change:   sudo systemctl restart powerslide
+on. If you update from before 1.2, add these lines there to change them:
+       bots = 8
+       bot_level = novice        (or advanced, expert, insane)
+After a change:       sudo systemctl restart powerslide
 What it is doing:     sudo journalctl -u powerslide -f
 Remove it:            sudo sh install.sh remove

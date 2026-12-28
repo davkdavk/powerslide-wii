@@ -21,6 +21,7 @@ import configparser
 import html
 import json
 import logging
+import random
 import os
 import socket
 import sys
@@ -28,7 +29,7 @@ import time
 from collections import deque
 
 LOG = logging.getLogger('powerslide')
-VERSION = '1.1'
+VERSION = '1.2'
 EJECTED, JOINED, LEFT, NEW_HOST, CLOSED_BY_HOST = 1, 2, 4, 8, 16
 REGULAR, RACE_TIME, RACE_TIME_AI, CHEATS = range(4)  # MultiplayerLobbyDataType
 MAX_MESSAGE = 64 * 1024
@@ -39,10 +40,16 @@ GAP_LOADING = 10  # after the start of a race, while the PC client loads the tra
 TRACKS = {'desert track': 'Sandblaster', 'speedway track': 'Speedway', 'dam': 'The Dam', 'mountain forest track': "Devil's Elbow",
           'mineshaft': 'Mineshafted', 'alpine track': 'The Freezer', 'city track': 'Urban Brawl', 'nutopia track': 'Nutopia'}
 
+DRIVERS = ('frantic cyber radiation zig zag beryl stig dodgy pepper colonel furnace pablo dwayne massie jean hemp hardy bill upjohn '
+           'bendito marl yukio bimbeau miki rosie cinnamon crayz mad max driverx chuck punch').split()
+# Who races at which difficulty, as in the game itself.
+LEVELS = {'novice': (0, (8, 20, 10, 9, 14, 15, 2, 21, 22, 1, 0, 7)), 'advanced': (1, (16, 5, 3, 11, 24, 18, 4, 17, 23, 12, 8, 20)),
+          'expert': (2, (29, 26, 6, 13, 27, 25, 28, 19, 30, 31, 16, 5)), 'insane': (3, (29, 26, 6, 13, 27, 25, 28, 19, 30, 31, 16, 5))}
+
 DEFAULTS = {
     'name': 'Powerslide Server', 'address': '0.0.0.0', 'lobby_port': '8800', 'race_port': '8700', 'page_port': '8080',
     'max_players': '64', 'max_rooms': '32',
-    'finish_within': '120', 'house_room': 'yes', 'tracks': ', '.join(TRACKS), 'laps': '3', 'needed': '2', 'state_dir': ''}
+    'finish_within': '120', 'house_room': 'yes', 'tracks': ', '.join(TRACKS), 'laps': '3', 'needed': '2', 'bots': '8', 'bot_level': 'novice', 'state_dir': ''}
 
 
 def pack(kind, side='Frontend', **fields):
@@ -199,7 +206,7 @@ class Room:
         elif any(p.name == name for p in self.players) or name == self.host:
             client.send('NAME')
         else:
-            client.name, client.room, client.ready, client.told = name, self, False, ''
+            client.name, client.room, client.ready, client.told, client.drives = name, self, False, '', False
             self.players.append(client)
             LOG.info('%s joined "%s", %d there', name, self.name, len(self.players))
             client.send(self.info(), GAP_ANSWER)
@@ -223,6 +230,12 @@ class Room:
         else:
             self.server.rooms.pop(self.name, None)
 
+    def words(self, words):
+        """The server says something to everybody here."""
+        self.tell(pack('Message', sender='SERVER', data=text({
+            'type': REGULAR, 'isReady': False, 'characterName': 'frantic', 'playerMessage': words, 'trackName': '',
+            'aiCount': 0, 'aiStrength': 0, 'lapsCount': 0}), toSelf=False))
+
     def close(self):
         for player in self.players:
             player.send(pack('Ejected', flags=EJECTED | CLOSED_BY_HOST))
@@ -235,6 +248,7 @@ class Room:
         kind = data.get('type')
         if kind == REGULAR:
             client.ready = data.get('isReady') is True
+            client.drives = data.get('drives') is True  # can run the computer's cars for the others
             client.character = clean(data.get('characterName')) or 'frantic'
             client.told = text(dict(data, playerMessage=''))[:1000]
         elif kind == RACE_TIME and self.session:
@@ -271,10 +285,11 @@ class Room:
                 self.limit, self.reserved = limit, reserved
                 self.tell(pack('ReconfigureSucc', room=self.info()))
 
-    def start(self, data):
+    def start(self, data, driver=None):
         if self.session:
             self.session.end()
         self.session = self.server.new_session(self)
+        self.session.driver = driver or self.host
         for player in self.players:
             player.ready = False
             player.told = player.told.replace('"isReady":true', '"isReady":false')
@@ -288,8 +303,9 @@ class HouseRoom(Room):
     house = True
     host = 'SERVER'
 
-    def __init__(self, server, name, tracks, laps, needed):
-        super().__init__(server, name, 'Always open', 12, 0)
+    def __init__(self, server, name, tracks, laps, needed, bots, level):
+        self.bots, self.level = max(0, min(bots, 11)), level if level in LEVELS else 'novice'
+        super().__init__(server, name, 'Always open' + (', %d computer cars' % self.bots if self.bots else ''), 12, 0)
         self.tracks, self.laps, self.needed = tracks, laps, needed
         self.at, self.starts, self.told = 0, None, None
 
@@ -300,9 +316,17 @@ class HouseRoom(Room):
     def next(self):
         return 'Next: %s, %d lap%s' % (TRACKS.get(self.track, self.track), self.laps, 's' if self.laps > 1 else '')
 
+    def computers(self):
+        """How many of the twelve places go to the computer's cars. They make room for players."""
+        return min(self.bots, 12 - len(self.players)) if self.driver() else 0
+
+    def driver(self):
+        """The one whose machine drives them: who has been here longest and has a version that can."""
+        return next((p for p in self.players if p.drives), None)
+
     def announce(self, words=''):
         data = text({'type': REGULAR, 'isReady': True, 'characterName': 'frantic', 'playerMessage': words, 'trackName': self.track,
-                     'aiCount': 0, 'aiStrength': 0, 'lapsCount': self.laps})
+                     'aiCount': self.computers(), 'aiStrength': LEVELS[self.level][0] if self.bots else 0, 'lapsCount': self.laps})
         self.tell(pack('Message', sender=self.host, data=data, toSelf=False))
 
     def join(self, client, name):
@@ -319,9 +343,11 @@ class HouseRoom(Room):
             self.announce(self.next())
 
     def tick(self, now):
-        """Four times a second: all ready starts it in 5 seconds, half of them in 20, as some may not find the button."""
+        """Four times a second. Everybody ready starts it in 5 seconds. Otherwise with the computer's cars it takes one, without
+        them half of the players, and 20 seconds, as some may not find the button."""
         ready = sum(p.ready for p in self.players)
-        if self.session or len(self.players) < self.needed or not ready or ready * 2 < len(self.players):
+        enough = ready if self.computers() else len(self.players) >= self.needed and ready * 2 >= len(self.players)
+        if self.session or not ready or not enough:
             if self.starts and self.players and not self.session:
                 self.announce('Waiting for players to be ready')
             self.starts = None
@@ -336,9 +362,16 @@ class HouseRoom(Room):
                 self.announce('Starting in %d' % left)
         if now >= self.starts:
             self.starts = None
-            self.start(text({
-                'humandata': [{'name': p.name, 'cartype': p.character} for p in self.players], 'aidata': [],
-                'hostinfo': {'trackName': self.track, 'aiStrength': 0, 'lapsCount': self.laps}}))
+            driver, level, field = self.driver(), 0, []
+            if self.computers():
+                level, field = LEVELS[self.level]
+                field = [DRIVERS[i] for i in field if DRIVERS[i] not in [p.character for p in self.players]]
+                field = random.sample(field, min(len(field), self.computers()))
+            race = {'humandata': [{'name': p.name, 'cartype': p.character} for p in self.players], 'aidata': [{'cartype': c} for c in field],
+                    'hostinfo': {'trackName': self.track, 'aiStrength': level, 'lapsCount': self.laps}}
+            if field:
+                race['hostinfo']['driver'] = driver.name
+            self.start(text(race), driver.name if field else None)
             self.at += 1
 
 
@@ -358,7 +391,9 @@ class Session:
         self.ips = {p.name: p.ip for p in room.players}
         self.gone = set()
         self.shared, self.shared_stamp = '', 0
+        self.driver, self.cars = room.host, []  # who sends the computer's cars, and the last word on each of them
         self.running, self.made, self.beat = False, time.monotonic(), 0
+        self.over = False
         self.done, self.first = set(), None  # who has finished, and when the first of them did
 
     def send(self, racer, message):
@@ -379,6 +414,19 @@ class Session:
         players = [{'name': n, 'data': r.data, 'timestamp': r.stamp, 'weak': now - r.heard > 5, 'alive': True} if r else
                    {'name': n, 'data': '', 'timestamp': 0, 'weak': False, 'alive': False} for n, r in self.racers.items()]
         return pack('SessionState', 'Backend', data=text(players), sharedData=self.shared, sharedTimestamp=self.shared_stamp)
+
+    def merged(self, shared):
+        """They come a few at a time, the others empty. Those who ask seldom get all of them."""
+        try:
+            cars = json.loads(shared)
+            if not isinstance(cars, list) or len(cars) > 12 or all(cars):
+                return shared
+        except ValueError:
+            return shared
+        if len(cars) != len(self.cars):
+            self.cars = [{}] * len(cars)
+        self.cars = [new or old for new, old in zip(cars, self.cars)]
+        return text(self.cars)
 
     def handle(self, message, address):
         kind = str(message.get('jsonClass', '')).rpartition('$')[2]
@@ -414,17 +462,18 @@ class Session:
             if stamp <= racer.stamp:
                 return
             racer.stamp, racer.data = stamp, str(message.get('data', ''))
-            # The host's own cars, driven by its computer. Only the host may speak for them.
-            if message.get('sharedData') and name == self.room.host:
-                self.shared, self.shared_stamp = str(message['sharedData']), stamp
+            # The computer's cars. Only the one who drives them may speak for them.
+            shared = str(message.get('sharedData') or '') if name == self.driver else ''
+            if shared:
+                self.shared, self.shared_stamp = self.merged(shared), stamp
             # Consoles ask to be sent each car as it moves, in a small packet. The PC client gets everything as an answer.
             car = None
             for other in self.racers.values():
                 if other and other.push and other is not racer:
                     car = car or text(pack('Car', 'Backend', name=name, timestamp=stamp, data=racer.data))
                     self.send(other, car)
-                    if message.get('sharedData') and name == self.room.host:
-                        self.send(other, pack('SessionState', 'Backend', data='[]', sharedData=self.shared, sharedTimestamp=stamp))
+                    if shared:
+                        self.send(other, pack('SessionState', 'Backend', data='[]', sharedData=shared, sharedTimestamp=stamp))
             if not racer.push:
                 self.send(racer, self.state())
             if message.get('forceBroadcast'):
@@ -449,6 +498,12 @@ class Session:
         self.gone.add(name)
         self.racers[name] = None
         self.tell(pack('Quit', 'Backend', playerName=name))
+        if name == self.driver and self.shared and name not in self.done and len(self.gone) < len(self.racers) and not self.over:
+            # The computer's cars have gone with it, that is no race any more.
+            self.over = True
+            self.call_off()
+            asyncio.get_event_loop().call_later(1.5, self.room.words, 'The host has left the session')
+            return
         if len(self.gone) == len(self.racers):
             self.end()
         elif not self.running and all(r or n in self.gone for n, r in self.racers.items()):
@@ -460,6 +515,9 @@ class Session:
 
     def out_of_time(self):
         """In the house room nobody can hold up the next race: the server is its host, and calls it a day."""
+        self.call_off()
+
+    def call_off(self):
         LOG.info('race in "%s" called off for %s', self.room.name, ', '.join(n for n in self.racers if n not in self.gone))
         slow = [(n, r) for n, r in self.racers.items() if r]
         for name, racer in slow:
@@ -550,7 +608,8 @@ class Server:
             unknown = [t for t in tracks if t not in TRACKS]
             if unknown or not tracks:
                 sys.exit('server.ini: unknown track %s. The tracks are: %s' % (', '.join(unknown) or '(none)', ', '.join(TRACKS)))
-            self.house = HouseRoom(self, clean(self.name, 32), tracks, max(1, min(int(s['laps']), 10)), max(1, int(s['needed'])))
+            self.house = HouseRoom(self, clean(self.name, 32), tracks, max(1, min(int(s['laps']), 10)), max(1, int(s['needed'])),
+                                   int(s['bots']), s['bot_level'].strip().lower())
             self.rooms[self.house.name] = self.house
 
     def new_session(self, room):
