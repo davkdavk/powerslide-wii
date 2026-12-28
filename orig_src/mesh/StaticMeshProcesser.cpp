@@ -765,8 +765,9 @@ Ogre::Entity* StaticMeshProcesser::createMesh(  lua_State * pipeline,
             std::vector<float> terrainTextureScaleVBySlot(mshData.textureNames.size(), 1.0f);
             for(size_t texSlot = 0; texSlot < terrainTextureClampBySlot.size(); ++texSlot)
             {
-                bool clampTexture = (texSlot < mshData.isDecalTexture.size()) ? mshData.isDecalTexture[texSlot] : false;
-                const char* clampSource = (texSlot < mshData.isDecalTexture.size()) ? "de2" : "default";
+                // Unlit ones ("decal") repeat like the others: the walls of the tunnels in Mineshafted are.
+                bool clampTexture = false;
+                const char* clampSource = "default";
                 float textureScaleU = 1.0f;
                 float textureScaleV = 1.0f;
 
