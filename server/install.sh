@@ -63,6 +63,7 @@ if systemctl is-active --quiet powerslide; then
 	echo
 	echo "The Powerslide server is running, and will start with this machine."
 	echo "Its address:  $IP"
+	echo "As a number:  $(python3 -c "import ipaddress; print(int(ipaddress.ip_address('$IP')))")   (for Powerslide Remake on Linux, which can't type dots)"
 	echo "Who is on:    http://$IP:8080"
 	echo "Settings:     $PLACE/server.ini"
 else
