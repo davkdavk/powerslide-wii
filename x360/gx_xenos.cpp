@@ -408,7 +408,7 @@ namespace
         tiling.width = kSunWidth;
         tiling.height = kSunHeight;
         tiling.samples = 1;
-        tiling.targets[0].format = XSDK_TARGET_2_10_10_10;
+        tiling.targets[0].format = XSDK_TARGET_8_8_8_8;
         tiling.count = 1;
         tiling.depth = true;
         NTSTATUS status = xsdk_gpu_begin_tiles(&tiling, &sSun.commands[sNumber % kFrames]);
@@ -555,7 +555,8 @@ namespace XenosVideo
             xsdk_log_write("video: the shaders did not load");
             return false;
         }
-        sSun.there = NT_SUCCESS(xsdk_texture_create(&sSun.texture, XSDK_FORMAT_A2B10G10R10, kSunWidth, kSunHeight, 1, true));
+        // The console blends neighbouring texels wrongly in 10 bit formats (xsdk, docs/HARDWARE.md), which Xenia does not show.
+        sSun.there = NT_SUCCESS(xsdk_texture_create(&sSun.texture, XSDK_FORMAT_R8G8B8A8, kSunWidth, kSunHeight, 1, true));
         for(int i = 0; i < kFrames && sSun.there; ++i)
             sSun.there = NT_SUCCESS(xsdk_gpu_command_buffer_create(&sSun.commands[i], 64u * 1024));
         XsdkSampler sampler = {};
