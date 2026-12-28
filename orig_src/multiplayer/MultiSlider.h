@@ -1,7 +1,7 @@
 #ifndef MULTIPLAYER_MULTISLIDER_H
 #define MULTIPLAYER_MULTISLIDER_H
 
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
 #include "../../x360/net/multislider_small.h"
 #else
 #include <cstdint>

@@ -1,7 +1,7 @@
 #ifndef MULTIPLAYER_JSONXX_H
 #define MULTIPLAYER_JSONXX_H
 
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
 #include "../../x360/net/jsonxx_small.h"
 #else
 #include <string>

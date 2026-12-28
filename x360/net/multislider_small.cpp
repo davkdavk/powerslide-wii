@@ -1,5 +1,8 @@
 #include "multislider_small.h"
 
+#if defined(__wii__)
+#include "../../wii_stubs/net/wii_sockets.h"
+#else
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -11,6 +14,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 #include "jsonxx_small.h"
 
@@ -29,9 +33,13 @@ namespace multislider
 
         uint64_t now()
         {
+#if defined(__wii__)
+            return ticks_to_millisecs(gettime());
+#else
             struct timespec t;
             clock_gettime(CLOCK_MONOTONIC, &t);
             return static_cast<uint64_t>(t.tv_sec) * 1000u + t.tv_nsec / 1000000;
+#endif
         }
 
         bool resolve(const std::string& name, uint32_t& address)
@@ -42,6 +50,9 @@ namespace multislider
                 address = a.s_addr;
                 return true;
             }
+#if defined(__wii__)
+            return WiiSockets::lookUp(name.c_str(), address);
+#else
             struct addrinfo hints, *found = NULL;
             memset(&hints, 0, sizeof(hints));
             hints.ai_family = AF_INET;
@@ -50,6 +61,7 @@ namespace multislider
             address = reinterpret_cast<const struct sockaddr_in*>(found->ai_addr)->sin_addr.s_addr;
             freeaddrinfo(found);
             return true;
+#endif
         }
 
         struct sockaddr_in place(uint32_t address, uint16_t port)

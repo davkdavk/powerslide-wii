@@ -33,7 +33,7 @@ CFLAGS		:=	-g -O2 -Wall $(MACHDEP) \
 			-Igame \
 			-Igame/lua \
 			-I$(LIBOGC_INC) $(INCLUDE) \
-			-DNO_OPENAL -DWII -D__wii__ -DGEKKO -DNO_OGRE_PLUGINS -DOGRE_STATIC_LIB -DWII_FULL_BUILD -DWII_NATIVE_ASSET_PIPELINE -DNDEBUG
+			-DNO_OPENAL -DWII -D__wii__ -DGEKKO -DNO_OGRE_PLUGINS -DOGRE_STATIC_LIB -DWII_FULL_BUILD -DWII_NATIVE_ASSET_PIPELINE -DPOWERSLIDE_ONLINE -DNDEBUG
 # The game stores -1 in plain chars; PowerPC chars are unsigned by default.
 CFLAGS		+=	-fsigned-char
 # make VERBOSE=1 keeps the step by step log messages.
@@ -60,7 +60,8 @@ LIBPATHS	:=	-L$(LIBOGC_LIB) -L$(DEVKITPPC)/lib
 # Source files (relative paths: CURDIR may contain spaces)
 ORIG_SOURCES	:=	$(shell find orig_src -name '*.cpp')
 STUB_SOURCES	:=	$(shell find wii_stubs -name '*.cpp')
-SOURCES		:=	$(ORIG_SOURCES) $(STUB_SOURCES)
+# The network code is shared with the Xbox 360.
+SOURCES		:=	$(ORIG_SOURCES) $(STUB_SOURCES) x360/net/multislider_small.cpp
 
 # Object files - mirror source tree under build/obj
 OBJS		:=	$(patsubst %.cpp,$(OBJ_DIR)/%.o,$(SOURCES))

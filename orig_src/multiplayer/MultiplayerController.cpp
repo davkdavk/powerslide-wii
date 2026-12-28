@@ -21,6 +21,7 @@ MultiplayerController::MultiplayerController(MultiplayerControllerEvents* events
 
 MultiplayerController::~MultiplayerController()
 {
+    mEvents = NULL;//whoever listened may be gone already, and leaving the race would tell them
     clearSession();
     clearLobby();
 }
@@ -157,7 +158,7 @@ void MultiplayerController::receiveData()
 
     if(mSessionStarted)
     {
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
         if(!mStartHappened && mSession->started())//startup() has not waited for that
 #else
         if(!mStartHappened)
@@ -178,7 +179,7 @@ void MultiplayerController::receiveData()
     else
     {
         mLobby->receive();
-#if !defined(X360)//there it is called once per picture
+#if !defined(POWERSLIDE_ONLINE)//there it is called once per picture
         Tools::Sleep(10);
 #endif
     }

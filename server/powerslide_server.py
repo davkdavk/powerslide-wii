@@ -29,7 +29,7 @@ import time
 from collections import deque
 
 LOG = logging.getLogger('powerslide')
-VERSION = '1.2'
+VERSION = '1.3'
 EJECTED, JOINED, LEFT, NEW_HOST, CLOSED_BY_HOST = 1, 2, 4, 8, 16
 REGULAR, RACE_TIME, RACE_TIME_AI, CHEATS = range(4)  # MultiplayerLobbyDataType
 MAX_MESSAGE = 64 * 1024
@@ -49,7 +49,7 @@ LEVELS = {'novice': (0, (8, 20, 10, 9, 14, 15, 2, 21, 22, 1, 0, 7)), 'advanced':
 DEFAULTS = {
     'name': 'Powerslide Server', 'address': '0.0.0.0', 'lobby_port': '8800', 'race_port': '8700', 'page_port': '8080',
     'max_players': '64', 'max_rooms': '32',
-    'finish_within': '120', 'house_room': 'yes', 'tracks': ', '.join(TRACKS), 'laps': '3', 'needed': '2', 'bots': '8', 'bot_level': 'novice', 'state_dir': ''}
+    'finish_within': '120', 'house_room': 'yes', 'tracks': ', '.join(TRACKS), 'laps': '3', 'needed': '2', 'bots': '8', 'bot_level': 'novice', 'house_rooms': '6', 'state_dir': ''}
 
 
 def pack(kind, side='Frontend', **fields):
@@ -192,6 +192,10 @@ class Room:
             info['players'] = [p.name for p in self.players]
         return info
 
+    def listed(self):
+        """What the list of rooms shows."""
+        return self.info(False)
+
     def tell(self, message, but=None, gap=GAP):
         for player in self.players:
             if player is not but:
@@ -307,7 +311,16 @@ class HouseRoom(Room):
         self.bots, self.level = max(0, min(bots, 11)), level if level in LEVELS else 'novice'
         super().__init__(server, name, 'Always open' + (', %d computer cars' % self.bots if self.bots else ''), 12, 0)
         self.tracks, self.laps, self.needed = tracks, laps, needed
-        self.at, self.starts, self.told = 0, None, None
+        self.at, self.starts, self.told, self.idle = 0, None, None, None
+
+    @property
+    def open(self):
+        """Whoever comes in now is in the next race, and need not sit through another."""
+        return not self.session and len(self.players) < self.limit
+
+    def listed(self):
+        """New versions of the game show the first word in place of the host, which is always the server here."""
+        return dict(self.info(False), description='%s. %s' % ('Racing' if self.session else 'Waiting' if self.players else 'Open', self.description))
 
     @property
     def track(self):
@@ -332,6 +345,8 @@ class HouseRoom(Room):
     def join(self, client, name):
         super().join(client, name)
         if client.room is self:
+            if self.session:
+                self.announce('A race is on. You are in the next one.')
             self.announce(self.next())
 
     def said(self, client, data):
@@ -566,9 +581,9 @@ class LobbyDatagrams(asyncio.DatagramProtocol):
 
     def datagram_received(self, data, address):
         if len(data) < 256 and b'GetRooms' in data:
-            rooms = sorted(self.server.rooms.values(), key=lambda r: (not r.house, r.name))
+            rooms = sorted(self.server.rooms.values(), key=lambda r: (not r.house, r.house and not r.open, r.name))
             # Kept small: the PC client reads one datagram.
-            self.transport.sendto(text([r.info(False) for r in rooms[:32]]).encode(), address)
+            self.transport.sendto(text([r.listed() for r in rooms[:32]]).encode(), address)
 
 
 class RaceDatagrams(asyncio.DatagramProtocol):
@@ -608,9 +623,36 @@ class Server:
             unknown = [t for t in tracks if t not in TRACKS]
             if unknown or not tracks:
                 sys.exit('server.ini: unknown track %s. The tracks are: %s' % (', '.join(unknown) or '(none)', ', '.join(TRACKS)))
-            self.house = HouseRoom(self, clean(self.name, 32), tracks, max(1, min(int(s['laps']), 10)), max(1, int(s['needed'])),
-                                   int(s['bots']), s['bot_level'].strip().lower())
-            self.rooms[self.house.name] = self.house
+            self.house_rules = (tracks, max(1, min(int(s['laps']), 10)), max(1, int(s['needed'])), int(s['bots']), s['bot_level'].strip().lower())
+            self.house_limit = max(1, min(int(s['house_rooms']), 10))
+            self.open_house(clean(self.name, 32))
+
+    def open_house(self, name):
+        room = self.rooms[name] = HouseRoom(self, name, *self.house_rules)
+        return room
+
+    def keep_house(self, now):
+        """While the house rooms are all racing or full, a newcomer finds another one. It goes when it has been empty for a while."""
+        rooms = [r for r in self.rooms.values() if r.house]
+        if not rooms:
+            return
+        spare = [r for r in rooms if r.open]
+        if not spare and len(rooms) < self.house_limit and len(self.rooms) < self.max_rooms:
+            for number in range(2, self.house_limit + self.max_rooms + 2):
+                name = '%s %d' % (clean(self.name, 29), number)
+                if name not in self.rooms:
+                    self.open_house(name).at = number - 1
+                    LOG.info('opened "%s"', name)
+                    break
+        for room in reversed(rooms[1:]):
+            if room.players or room.session or len(spare) < 2:
+                room.idle = None
+            elif room.idle is None:
+                room.idle = now
+            elif now - room.idle > 30:
+                spare.remove(room)
+                del self.rooms[room.name]
+                LOG.info('closed "%s"', room.name)
 
     def new_session(self, room):
         self.numbers += 1
@@ -700,6 +742,7 @@ class Server:
             for room in list(self.rooms.values()):
                 if room.house:
                     room.tick(now)
+            self.keep_house(now)
 
 
 def main():

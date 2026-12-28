@@ -20,12 +20,14 @@
 #include "WiiInput.h"
 #include "WiiSound.h"
 #include "WiiUI.h"
-#if defined(X360)
-#include <xsdk/xam.h>
-#include "../../x360/xenos_video.h"
+#if defined(POWERSLIDE_ONLINE)
 #include "../gamelogic/RacingGridGeneration.h"
 #include "../multiplayer/MultiplayerControllerMaster.h"
 #include "../multiplayer/MultiplayerControllerSlave.h"
+#endif
+#if defined(X360)
+#include <xsdk/xam.h>
+#include "../../x360/xenos_video.h"
 #define PICK "A: PICK"
 #define GO_BACK "B: BACK"
 #define TO_QUIT "PRESS A TO QUIT"
@@ -643,7 +645,7 @@ namespace WiiFrontEnd
             return c.pause || c.back || (c.accept && sPauseRow == 0);
         }
 
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
         // Over the other players' cars.
         void drawNames(GameState& gs)
         {
@@ -855,7 +857,7 @@ namespace WiiFrontEnd
         enum MainRow
         {
             MainSingle, MainChampionship, MainTrial,
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
             MainOnline,
 #endif
             MainRecords, MainQuit, MainCount
@@ -886,12 +888,12 @@ namespace WiiFrontEnd
         {
             static int row = 0;
             const char* const names[MainCount] = {"SINGLE RACE", "CHAMPIONSHIP", "TIME TRIAL",
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
                 "MULTIPLAYER",
 #endif
                 "BEST LAPS", "QUIT"};
             const char* const symbols[MainCount] = {"single", "champ", "time",
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
                 "single",
 #endif
                 "single", "single"};
@@ -1261,7 +1263,7 @@ namespace WiiFrontEnd
         }
     }
 
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
 #include "WiiOnline.inl"
 #endif
 
@@ -1274,7 +1276,7 @@ namespace WiiFrontEnd
         if(drivers.empty())
             drivers.push_back("frantic");
 
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
         static std::vector<std::string> sAllDrivers;
 #endif
         // The first time, start from player.str. After that, from the last race.
@@ -1315,7 +1317,7 @@ namespace WiiFrontEnd
             case MainChampionship: sMode = ModeRaceChampionship; break;
             case MainTrial: sMode = ModeRaceTimetrial; break;
             case MainRecords: recordsScreen(gs); continue;
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
             case MainOnline:
                 sDrivers = &sAllDrivers;
                 sAllDrivers = drivers;
@@ -1332,7 +1334,7 @@ namespace WiiFrontEnd
 
     void loading(GameState& gs, float done)
     {
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
         if(sMode == ModeRaceMulti)
             keepInTouch();
 #endif
@@ -1342,7 +1344,7 @@ namespace WiiFrontEnd
         text(Small, 320, 262, 16, driverTitle(gs.getPlayerCar().getCharacterName()) + "  -  " + carTitle(gs, gs.getPlayerCar().getCharacterName()), kDim, Center);
         if(sMode == ModeRaceTimetrial)
             text(Small, 320, 290, 16, "TIME TRIAL", kDim, Center);
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
         else if(sMode == ModeRaceMulti)
             text(Small, 320, 290, 16, number(sRoom.race.mPlayers.size()) + " PLAYERS    " +
                 (sRoom.race.mAISkins.empty() ? "" : number(sRoom.race.mAISkins.size()) + " COMPUTER CARS    ") + number(gs.getLapsCount()) + " LAPS", kDim, Center);
@@ -1422,7 +1424,7 @@ namespace WiiFrontEnd
         const WiiInput::Controls in = readControls(false);
         const bool online = sMode == ModeRaceMulti;
         WiiUI::begin();
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
         if(online)
             drawNames(gs);
 #endif

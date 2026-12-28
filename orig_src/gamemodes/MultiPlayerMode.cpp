@@ -313,7 +313,7 @@ void MultiPlayerMode::exchangeData()
 
         mMultiplayerController->receiveData();
 
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
         // Whoever has been silent this long is gone, though word of it was lost.
         if(mMultiplayerController->getStartAge() > 15000)
         {
@@ -382,7 +382,7 @@ void MultiPlayerMode::customFrameRenderingQueuedDoBegining()
         {
             mModeContext.mGameState.resetBeforeStartTimer();
         }
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
         else if(!mIsCountdown)
         {
             // Whoever was still loading joins the countdown where the others are.
@@ -594,7 +594,7 @@ void MultiPlayerMode::onPlayerQuitSession(const std::string& player, bool isHost
 void MultiPlayerMode::prepareDataForSession(const MultiplayerSessionStartInfo& sessionStartInfo)
 {
     mSessionStartInfo = sessionStartInfo;
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
     mHostName = mMultiplayerController->getDriverName();
     if(mGone.count(mHostName))
         mSessionStartInfo.mAISkins.clear();//they left with it

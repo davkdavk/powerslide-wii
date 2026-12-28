@@ -18,7 +18,7 @@ SHADERS := $(wildcard shaders/*.vert shaders/*.frag)
 CXXFLAGS := -O2 -g -mcpu=cell -fno-pic -fsigned-char -fno-exceptions -fno-rtti -std=gnu++17 -Wall -Wno-unused \
            -Iinclude -I. -I$(OUT) -I$(ROOT)/wii_stubs/OGRE -I$(ROOT)/wii_stubs/OIS -I$(ROOT)/wii_stubs/AL -I$(ROOT)/wii_stubs/SFML \
            -I$(ROOT)/wii_stubs -I$(ROOT) -I$(ROOT)/orig_src -I$(ROOT)/orig_src/includes -I$(ROOT)/game -I$(ROOT)/game/lua -I$(XSDK)/include \
-           -DNO_OPENAL -DX360 -DWII -DNO_OGRE_PLUGINS -DOGRE_STATIC_LIB -DWII_FULL_BUILD -DWII_NATIVE_ASSET_PIPELINE -DNDEBUG $(EXTRA)
+           -DNO_OPENAL -DX360 -DWII -DNO_OGRE_PLUGINS -DOGRE_STATIC_LIB -DWII_FULL_BUILD -DWII_NATIVE_ASSET_PIPELINE -DPOWERSLIDE_ONLINE -DNDEBUG $(EXTRA)
 LDFLAGS := -static -nostdlib -T $(XSDK)/src/xsdk.ld -Wl,-Map,$(OUT)/powerslide.map,--wrap=fopen,--wrap=open,--wrap=stat,--wrap=remove
 
 OBJ     := $(addprefix $(OUT)/game/,$(GAME:.cpp=.o)) $(addprefix $(OUT)/own/,$(OWN:.cpp=.o))

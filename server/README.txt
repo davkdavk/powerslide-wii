@@ -1,6 +1,6 @@
 POWERSLIDE SERVER
 
-For an Orange Pi or any other Linux machine that stays on. Xbox 360s and
+For an Orange Pi or any other Linux machine that stays on. Xbox 360s, Wiis and
 PCs race in the same rooms.
 
 INSTALL
@@ -13,7 +13,7 @@ INSTALL
 
 To update, do the same again with the new folder. Your settings stay.
 
-PLAY FROM AN XBOX 360 AT HOME
+PLAY FROM AN XBOX 360 OR A WII AT HOME
 
 Pick MULTIPLAYER. It finds the server by itself.
 Pick the room, then I AM READY. You race against 8 computer cars, also when
@@ -25,6 +25,9 @@ The computer cars run on the machine of the player who has been in the room
 the longest. If that player leaves in the middle of a race, it is over and
 everybody is back in the room. More than 4 players: the computer cars make
 room, there are 12 places.
+
+While a race is on, whoever comes next finds a second room at the top of the
+list, just like the first, and so on. Spare ones go once they are empty.
 
 PLAY FROM OUTSIDE YOUR HOME
 

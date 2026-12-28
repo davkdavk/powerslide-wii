@@ -52,7 +52,7 @@ namespace WiiFrontEnd
     void onlineFinish(float time);// this player's, others may still be driving
     void onlineRaceOver(int position, int cars);
     void onlineLost();// the server or its race is gone
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
     std::shared_ptr<MultiplayerController> onlineController();
     const MultiplayerSessionStartInfo& onlineRace();
     // Back to the room, with a table if there are results. True when the next race starts.

@@ -117,7 +117,7 @@ void GameModeSwitcher::startWiiRace(GameMode mode)
     }
     gameState.clearMultiplayerCarsHuman();
     gameState.setMultiplayerCountAI(0);
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
     if(mode == ModeRaceMulti)
     {
         const CommonIncludes::shared_ptr<MultiPlayerMode> race = std::make_shared<MultiPlayerMode>(mContext, WiiFrontEnd::onlineController());
@@ -143,7 +143,7 @@ void GameModeSwitcher::wiiFrameEnded()
 
     GameState& gameState = mContext.getGameState();
     const GameMode mode = mGameMode;
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
     if(mode == ModeRaceMulti)
     {
         const MultiPlayerMode* const race = static_cast<MultiPlayerMode*>(mPlayerMode.get());

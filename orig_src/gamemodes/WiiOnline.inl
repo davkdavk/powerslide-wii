@@ -4,6 +4,11 @@ namespace
 {
     const char* const kOnlineFile = "sd:/powerslide/wii_online.txt";
     const size_t kNameLength = 15;
+#if defined(X360)
+    const char* const kConsole = "XBOX 360";
+#else
+    const char* const kConsole = "WII";
+#endif
     const size_t kBroadcast = 50;// ms between two reports of where this car is
 
     struct Server { std::string name, address; };// no address: look for one at home
@@ -118,10 +123,19 @@ namespace
         }
         if(sServer.name.empty())
         {
+#if defined(X360)
             uint32_t user = 0;
             char tag[XSDK_XAM_GAMERTAG_BYTES] = "";
             if(xsdk_xam_signed_in_user(&user, tag) == 0)
                 sServer.name = tag;
+#elif defined(__wii__)
+            // The name in the console's own settings, in UTF-16.
+            u16 nick[16] = {0};
+            if(CONF_Init() >= 0 && CONF_GetNickName(reinterpret_cast<u8*>(nick)) > 0)
+                for(size_t i = 0; i < 10 && nick[i]; ++i)
+                    if(nick[i] >= 32 && nick[i] < 127 && nick[i] != '"' && nick[i] != '\\')
+                        sServer.name += static_cast<char>(nick[i]);
+#endif
             if(sServer.name.empty())
                 sServer.name = "PLAYER " + number(100 + rand() % 900);
         }
@@ -257,7 +271,7 @@ namespace
             sRoom.name = sServer.name + "'S ROOM";
             sRoom.leader = sServer.name;
             sRoom.controller = std::make_shared<MultiplayerControllerMaster>(&sRoom, kBroadcast);
-            in = sRoom.controller->startLobbyMaster(ip, port, sServer.name, sRoom.name, GameState::mRaceGridCarsMax, 0, "XBOX 360");
+            in = sRoom.controller->startLobbyMaster(ip, port, sServer.name, sRoom.name, GameState::mRaceGridCarsMax, 0, kConsole);
         }
         WiiDebugLog("[NET] %s \"%s\" as %s: %s\n", info ? "joining" : "opening", sRoom.name.c_str(), sServer.name.c_str(), in ? "in" : "refused");
         if(!in)
@@ -686,7 +700,10 @@ namespace
                 if(i == row)
                     rect(kLeft - 2, y - 6, kRight - kLeft + 4, 26, kButton);
                 fitText(Small, kLeft + 6, y, 16, 280, plain(r.getName()), kWhite);
-                fitText(Small, 330, y, 16, 180, plain(r.getHostName()), kWhite);
+                // A server of ours says in the description what goes on in its own rooms.
+                const std::string& about = r.getDescription();
+                const bool racing = about.compare(0, 6, "Racing") == 0;
+                fitText(Small, 330, y, 16, 180, racing ? "RACING" : about.compare(0, 7, "Waiting") == 0 ? "WAITING" : plain(r.getHostName()), racing ? kDim : kWhite);
                 text(Small, kRight - 6, y, 16, number(r.getPlayersNumber()) + "/" + number(r.getPlayersLimit() - std::min(r.getReservedPlayersNumber(), r.getPlayersLimit())), kWhite, Right);
             }
             if(!shown)

@@ -27,7 +27,7 @@ public:
 
     bool getStartHappen()const{return mStartHappened;}
 
-#if defined(X360)
+#if defined(POWERSLIDE_ONLINE)
     // The console's MultiSlider does not throw or wait: it is asked how things are.
     bool isInRoom()const{return mLobby.get() && mLobby->isConnected() && mLobby->isJoined();}
     bool isHost()const{return mLobby.get() && mLobby->isHost();}
