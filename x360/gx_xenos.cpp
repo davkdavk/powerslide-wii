@@ -2,13 +2,18 @@
 //
 // Vertices all take one form. What is drawn once goes into memory of its frame; what the game puts in a display list
 // gets memory of its own. A frame is recorded, and the GPU runs the recording once for each band of the picture that
-// fits in the memory it draws in: 1920x1080 with depth is two bands, four with 2 samples a pixel.
+// fits in the memory it draws in: 1920x1080 with depth is two bands, four with 2 samples a pixel and seven with 4.
+// So a display list is kept in pieces of near triangles. Those off the screen are left out, the others run only in the
+// bands they touch, and only those that a car's shadow can fall on look for shadows.
 #include "xenos_video.h"
 
 #include <algorithm>
+#include <float.h>
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 #include <time.h>
+#include <unordered_map>
 #include <vector>
 
 #include <xsdk/gpu.h>
@@ -44,13 +49,30 @@ namespace
         XsdkSamplerState state;
     };
 
+    struct Box { f32 low[3], high[3]; };
+
+    // Triangles of a display list that lie together, as indices of one run of vertices.
+    struct Piece
+    {
+        Box box;
+        u32 vertices, vertexBytes;// address, size
+        u32 first, count;// indices
+    };
+
     // What a display list's memory holds.
     struct List
     {
         u32 magic;
         u32 count;
-        volatile u32* vertices;
+        Piece* pieces;
+        u32 pieceCount;
+        Box box;
+        volatile u32* memory;// vertices, then indices
+        u32 indices;// address
     };
+    // Smaller than this on its longest side, or of fewer triangles, a piece is not cut any further.
+    const f32 kPieceSide = 100.0f;
+    const u32 kPieceTriangles = 48;
     const u32 kListMagic = 0x474C5354;
 
     struct Frame { volatile u32* memory; u32 used, fence; } sFrames[kFrames];
@@ -62,6 +84,7 @@ namespace
     int sAntialiasing = 1;
     u64 sWaited = 0;
     bool sOpen = false, sDrawing = false;
+    u32 sBands = 1, sTop = 0, sBottom = 0;// of the picture; the rows that draws are now limited to
     float sClear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 
     // Freed a few frames later, as frames already queued may still read it.
@@ -77,7 +100,7 @@ namespace
 
     // What the sun sees of the cars: 768x768 for all of them, and 512x512 round the player's at its right.
     const u32 kSunWidth = 1280, kSunHeight = 768, kWide = 768, kFine = 512;
-    struct Caster { const void* list; f32 light[3][4]; };
+    struct Caster { const void* list; f32 light[3][4]; Box box; };// the box as the wide picture has it
     struct
     {
         XsdkTexture texture;
@@ -111,12 +134,23 @@ namespace
     } sState;
     bool sStateChanged = true, sMatrixChanged = true, sViewportChanged = true, sTextureChanged = true;
     int sShaderNow = -1;
+    f32 sClip[4][4], sView[4];// what the vertex shaders and the GPU have now, which the game may have moved on from
+    u32 sStream = 0, sStreamBytes = 0;// the vertices that draws now take
 
     std::vector<Vertex> sVertices;
     Vertex sNext;
     u8 sPrimitive = 0;
     void* sList = NULL;
     std::vector<Vertex> sListVertices;
+    bool sKeepOrder = false;
+
+    // Drawn straight from the game, and still open for more of the same kind.
+    struct { u32 at, count; Box box; } sPending;
+
+    // The GPU's own time for each frame, and what the frames held.
+    volatile u32* sClocks = NULL;
+    bool sClocked[kFrames];
+    XenosVideo::Load sLoad;
 
     void bury()
     {
@@ -135,6 +169,7 @@ namespace
     }
 
     void drawSun();
+    void flushPending();
 
     void startFrame()
     {
@@ -153,6 +188,15 @@ namespace
             xsdk_gpu_wait(sFrame->fence, 5000);
         sWaited += gettime() - before;
         sFrame->used = 0;
+        volatile u32* const clocks = sClocks + (sNumber % kFrames) * 2 * XSDK_GPU_CLOCK_WORDS;
+        if(sClocked[sNumber % kFrames])
+        {
+            const u32 took = static_cast<u32>((xsdk_gpu_clock_value(clocks + XSDK_GPU_CLOCK_WORDS) - xsdk_gpu_clock_value(clocks)) * 1000u / 498750u);
+            sLoad.gpu += took;
+            sLoad.gpuMost = std::max(sLoad.gpuMost, took);
+            ++sLoad.frames;
+        }
+        xsdk_gpu_write_clock(xsdk_gpu_address(clocks), true);
         xsdk_gpu_invalidate(xsdk_gpu_address(sFrame->memory), kFrameBytes);
         bury();
         drawSun();
@@ -164,6 +208,9 @@ namespace
         tiling.targets[0].format = XSDK_TARGET_8_8_8_8;
         tiling.count = 1;
         tiling.depth = true;
+        sBands = xsdk_gpu_tiling_bands(&tiling);
+        sTop = 0;
+        sBottom = sHeight;
         status = xsdk_gpu_begin_tiles(&tiling, &sCommands[sNumber % kFrames]);
         if(!NT_SUCCESS(status))
         {
@@ -172,6 +219,7 @@ namespace
         }
         sStateChanged = sMatrixChanged = sViewportChanged = sTextureChanged = true;
         sShaderNow = -1;
+        sStream = 0;
         sDrawing = true;
     }
 
@@ -179,6 +227,7 @@ namespace
     {
         if(!sDrawing)
             return;
+        flushPending();
         XsdkTexture screen;
         XsdkTileResolve copy = {};
         copy.texture = &screen;
@@ -188,6 +237,8 @@ namespace
         const NTSTATUS status = xsdk_gpu_end_tiles(&copy, 1);
         if(!NT_SUCCESS(status))
             xsdk_log_write("video: a frame was dropped, 0x%08X", static_cast<unsigned int>(status));
+        xsdk_gpu_write_clock(xsdk_gpu_address(sClocks + ((sNumber % kFrames) * 2 + 1) * XSDK_GPU_CLOCK_WORDS), true);
+        sClocked[sNumber % kFrames] = true;
         sFrame->fence = xsdk_gpu_fence();
         xsdk_present_end();
         sDrawing = false;
@@ -253,6 +304,7 @@ namespace
     void sendViewport()
     {
         xsdk_gpu_set_viewport(sState.view[0], sState.view[1], sState.view[2], sState.view[3], 0.0f, 1.0f);
+        memcpy(sView, sState.view, sizeof(sView));
         sViewportChanged = false;
     }
 
@@ -280,7 +332,7 @@ namespace
                 all[1][col] += all[3][col] / sHeight;
             }
             for(int row = 0; row < 4; ++row)
-                c[col][row] = all[row][col];
+                c[col][row] = sClip[row][col] = all[row][col];
         }
         if(sState.fog && sState.perspective && sState.fogStop > sState.fogStart)
         {
@@ -336,20 +388,21 @@ namespace
         xsdk_built_shader_set_literals(kPixel[pixel]);
     }
 
-    bool prepare()
+    int shaderFor(bool shaded, Shader& pixel, VertexShader& vertex)
     {
-        startFrame();
-        if(!sDrawing)
-            return false;
-        if(sStateChanged)
-            sendState();
-        if(sViewportChanged)
-            sendViewport();
-        const Texture* texture = sState.usesTexture ? sState.texture : NULL;
-        const bool shaded = sState.shaded && texture && sState.colourFrom != GX_CC_ZERO;
-        const Shader pixel = !texture ? Plain : sState.colourFrom == GX_CC_ZERO ? Mask : shaded ? sState.twice ? ShadeTwice : ShadePicture : sState.twice ? Twice : Picture;
-        const VertexShader vertex = shaded ? sState.lit ? ShadeCar : ShadeGame : sState.lit ? Car : Game;
-        const int shader = pixel * VertexShaderCount + vertex;
+        const bool texture = sState.usesTexture && sState.texture;
+        pixel = !texture ? Plain : sState.colourFrom == GX_CC_ZERO ? Mask : shaded ? sState.twice ? ShadeTwice : ShadePicture : sState.twice ? Twice : Picture;
+        vertex = shaded ? sState.lit ? ShadeCar : ShadeGame : sState.lit ? Car : Game;
+        return pixel * VertexShaderCount + vertex;
+    }
+
+    bool looksForShadows() { return sState.shaded && sState.usesTexture && sState.texture && sState.colourFrom != GX_CC_ZERO; }
+
+    void useShader(bool shaded)
+    {
+        Shader pixel;
+        VertexShader vertex;
+        const int shader = shaderFor(shaded, pixel, vertex);
         if(shader != sShaderNow)
         {
             setShaders(vertex, pixel);
@@ -360,12 +413,158 @@ namespace
         }
         if(sMatrixChanged)
             sendConstants(shaded);
-        if(texture && sTextureChanged)
+    }
+
+    // Whether what comes now is drawn unlike what came last.
+    bool changed()
+    {
+        Shader pixel;
+        VertexShader vertex;
+        return !sDrawing || sStateChanged || sViewportChanged || sMatrixChanged || (sState.usesTexture && sState.texture && sTextureChanged) ||
+            shaderFor(looksForShadows(), pixel, vertex) != sShaderNow;
+    }
+
+    bool prepare(bool shaded)
+    {
+        flushPending();
+        startFrame();
+        if(!sDrawing)
+            return false;
+        if(sStateChanged)
+            sendState();
+        if(sViewportChanged)
+            sendViewport();
+        useShader(shaded);
+        if(sState.usesTexture && sState.texture && sTextureChanged)
         {
-            xsdk_gpu_set_texture(PICTURE_FRAG_SAMPLER_0_0, &texture->texture, &texture->state);
+            xsdk_gpu_set_texture(PICTURE_FRAG_SAMPLER_0_0, &sState.texture->texture, &sState.texture->state);
             sTextureChanged = false;
         }
         return true;
+    }
+
+    void emptyBox(Box& box)
+    {
+        for(int i = 0; i < 3; ++i)
+        {
+            box.low[i] = FLT_MAX;
+            box.high[i] = -FLT_MAX;
+        }
+    }
+    void grow(Box& box, const f32* low, const f32* high)
+    {
+        for(int i = 0; i < 3; ++i)
+        {
+            box.low[i] = std::min(box.low[i], low[i]);
+            box.high[i] = std::max(box.high[i], high[i]);
+        }
+    }
+    void grow(Box& box, const Vertex& v) { grow(box, &v.x, &v.x); }
+
+    // The rows of the picture that a box can reach, and how near it comes to the camera; false if it is off the screen.
+    bool onScreen(const Box& box, u32& top, u32& bottom, f32& nearest)
+    {
+        const f32 kLeast = 0.01f;
+        f32 high = -FLT_MAX, low = FLT_MAX;
+        u32 out = 0x3F;
+        bool behind = false;
+        nearest = FLT_MAX;
+        for(int i = 0; i < 8; ++i)
+        {
+            const f32 x = i & 1 ? box.high[0] : box.low[0], y = i & 2 ? box.high[1] : box.low[1], z = i & 4 ? box.high[2] : box.low[2];
+            f32 p[4];
+            for(int row = 0; row < 4; ++row)
+                p[row] = sClip[row][0] * x + sClip[row][1] * y + sClip[row][2] * z + sClip[row][3];
+            // A little room at the edges, as samples lie beside a pixel's centre.
+            const f32 w = p[3], room = fabsf(w) * 0.01f;
+            out &= (p[0] < -w - room ? 1 : 0) | (p[0] > w + room ? 2 : 0) | (p[1] < -w - room ? 4 : 0) | (p[1] > w + room ? 8 : 0) |
+                (p[2] < -room ? 16 : 0) | (p[2] > w + room ? 32 : 0);
+            nearest = std::min(nearest, w);
+            if(w > kLeast)
+            {
+                high = std::max(high, p[1] / w);
+                low = std::min(low, p[1] / w);
+            }
+            else
+                behind = true;
+        }
+        if(out)
+            return false;
+        top = 0;
+        bottom = sHeight;
+        if(!behind)
+        {
+            const f32 first = sView[1] + sView[3] * (0.5f - 0.5f * high) - 3.0f, last = sView[1] + sView[3] * (0.5f - 0.5f * low) + 3.0f;
+            if(first >= sHeight || last <= 0.0f)
+                return false;
+            // Only what is certain; a number that is none leaves the whole picture.
+            if(first > 0.0f)
+                top = static_cast<u32>(first);
+            if(last < sHeight)
+                bottom = static_cast<u32>(last) + 1u;
+            if(bottom <= top)
+            {
+                top = 0;
+                bottom = sHeight;
+            }
+        }
+        return true;
+    }
+
+    // A run of vertices, if it is not the one that the last draw had.
+    void setStream(u32 address, u32 bytes)
+    {
+        if(address == sStream && bytes == sStreamBytes)
+            return;
+        xsdk_gpu_set_vertices(0, address, bytes);
+        sStream = address;
+        sStreamBytes = bytes;
+    }
+
+    void limitRows(u32 top, u32 bottom)
+    {
+        if(sBands < 2 || (top == sTop && bottom == sBottom))
+            return;
+        xsdk_gpu_set_draw_rows(top, bottom);
+        sTop = top;
+        sBottom = bottom;
+    }
+
+    // A box, given what takes it there.
+    void moveBox(const f32 m[3][4], const Box& from, Box& to)
+    {
+        for(int row = 0; row < 3; ++row)
+        {
+            f32 middle = m[row][3], reach = 0.0f;
+            for(int k = 0; k < 3; ++k)
+            {
+                middle += m[row][k] * (from.low[k] + from.high[k]) * 0.5f;
+                reach += fabsf(m[row][k]) * (from.high[k] - from.low[k]) * 0.5f;
+            }
+            to.low[row] = middle - reach;
+            to.high[row] = middle + reach;
+        }
+    }
+
+    // Whether any car's shadow can fall into this box. The numbers are those of shade_picture.frag, with some room.
+    bool inShadow(const Box& box, f32 nearest, const f32 toSun[3][4])
+    {
+        if(nearest > 141.0f)// a shadow has faded away 140 units from the camera
+            return false;
+        Box there;
+        moveBox(toSun, box, there);
+        f32 low = FLT_MAX, high = -FLT_MAX;
+        for(size_t i = 0; i < sSun.casters.size(); ++i)
+        {
+            const Box& car = sSun.casters[i].box;
+            const f32 kRoom = 0.01f;// the shadow's soft edge
+            if(there.low[0] > car.high[0] + kRoom || there.high[0] < car.low[0] - kRoom || there.low[1] > car.high[1] + kRoom || there.high[1] < car.low[1] - kRoom)
+                continue;
+            low = std::min(low, car.low[2]);
+            high = std::max(high, car.high[2]);
+        }
+        // It ends 50 of 200 units below the car, and does not fall on what is nearer to the sun.
+        return low <= high && there.high[2] > low - 0.02f && there.low[2] < high + 0.26f;
     }
 
     void drawVertices(u32 address, u32 count)
@@ -373,9 +572,235 @@ namespace
         for(u32 first = 0; first < count; first += kMaxVertices)
         {
             const u32 n = std::min(count - first, kMaxVertices);
-            xsdk_gpu_set_vertices(0, address + first * sizeof(Vertex), n * sizeof(Vertex));
+            setStream(address + first * sizeof(Vertex), n * sizeof(Vertex));
             xsdk_gpu_draw(XSDK_PRIMITIVE_TRIANGLE_LIST, n);
+            ++sLoad.draws;
         }
+        sLoad.triangles += count / 3u;
+    }
+
+    void flushPending()
+    {
+        const u32 count = sPending.count;
+        sPending.count = 0;
+        u32 top, bottom;
+        f32 nearest;
+        if(!count || !sDrawing || !onScreen(sPending.box, top, bottom, nearest))
+            return;
+        limitRows(top, bottom);
+        drawVertices(xsdk_gpu_address(sFrame->memory) + sPending.at, count);
+    }
+
+    // Pieces that follow each other in memory go in one draw, if they are for the same bands.
+    struct Run
+    {
+        const List* list;
+        u32 vertices, vertexBytes, first, count, top, bottom;
+
+        void draw()
+        {
+            if(!count)
+                return;
+            limitRows(top, bottom);
+            setStream(vertices, vertexBytes);
+            xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, list->indices + first * 2u, count, false);
+            ++sLoad.draws;
+            sLoad.triangles += count / 3u;
+            count = 0;
+        }
+        void add(const Piece& piece, u32 t, u32 b)
+        {
+            // Within a band is close enough: 32 rows are the least that one can have.
+            if(count && (piece.vertices != vertices || piece.first != first + count || count + piece.count > 65535u || t / 32u != top / 32u || b / 32u != bottom / 32u))
+                draw();
+            if(!count)
+            {
+                vertices = piece.vertices;
+                vertexBytes = piece.vertexBytes;
+                first = piece.first;
+                top = t;
+                bottom = b;
+            }
+            count += piece.count;
+            top = std::min(top, t);
+            bottom = std::max(bottom, b);
+        }
+    };
+
+    void drawList(const List& list)
+    {
+        const bool looks = looksForShadows();
+        if(!prepare(looks && sState.lit))
+            return;
+        f32 toSun[3][4];
+        if(looks)
+            for(int row = 0; row < 3; ++row)
+                for(int col = 0; col < 4; ++col)
+                {
+                    toSun[row][col] = col == 3 ? sSun.light[row][3] : 0.0f;
+                    for(int k = 0; k < 3; ++k)
+                        toSun[row][col] += sSun.light[row][k] * sState.model[k][col];
+                }
+        u32 top, bottom;
+        f32 nearest;
+        sLoad.all += list.count / 3u;
+        if(!onScreen(list.box, top, bottom, nearest))
+            return;
+        // First what no shadow falls on, then the rest.
+        const bool any = looks && inShadow(list.box, nearest, toSun);
+        for(int shaded = 0; shaded < (any ? 2 : 1); ++shaded)
+        {
+            Run run = {};
+            run.list = &list;
+            for(u32 i = 0; i < list.pieceCount; ++i)
+            {
+                const Piece& piece = list.pieces[i];
+                if(!onScreen(piece.box, top, bottom, nearest) || (any && inShadow(piece.box, nearest, toSun)) != (shaded != 0))
+                    continue;
+                useShader(shaded != 0);
+                if(shaded)
+                    sLoad.shaded += piece.count / 3u;
+                run.add(piece, top, bottom);
+            }
+            run.draw();
+        }
+    }
+
+    // Cuts the triangles into pieces that lie together. order holds the number of each triangle, and stays in order within a piece.
+    struct Cutter
+    {
+        const std::vector<Vertex>& in;
+        std::vector<u32>& order;
+        std::vector<u32>& ends;
+
+        void cut(u32 first, u32 last)
+        {
+            Box box;
+            emptyBox(box);
+            for(u32 i = first; i < last; ++i)
+                for(u32 k = 0; k < 3; ++k)
+                    grow(box, in[order[i] * 3u + k]);
+            int axis = 0;
+            for(int i = 1; i < 3; ++i)
+                if(box.high[i] - box.low[i] > box.high[axis] - box.low[axis])
+                    axis = i;
+            const u32 half = first + (last - first) / 2u;
+            if(last - first > kPieceTriangles && box.high[axis] - box.low[axis] > kPieceSide)
+            {
+                const std::vector<Vertex>& from = in;
+                const auto middle = [&from, axis](u32 t) { return (&from[t * 3u].x)[axis] + (&from[t * 3u + 1u].x)[axis] + (&from[t * 3u + 2u].x)[axis]; };
+                std::nth_element(order.begin() + first, order.begin() + half, order.begin() + last, [&middle](u32 a, u32 b)
+                {
+                    const f32 x = middle(a), y = middle(b);
+                    return x != y ? x < y : a < b;
+                });
+                cut(first, half);
+                cut(half, last);
+                return;
+            }
+            std::sort(order.begin() + first, order.begin() + last);
+            ends.push_back(last);
+        }
+    };
+
+    struct SameVertex { bool operator()(const Vertex& a, const Vertex& b) const { return !memcmp(&a, &b, sizeof(Vertex)); } };
+    struct HashVertex
+    {
+        size_t operator()(const Vertex& v) const
+        {
+            const u32* const w = reinterpret_cast<const u32*>(&v);
+            u32 h = 2166136261u;
+            for(u32 i = 0; i < sizeof(Vertex) / 4u; ++i)
+                h = (h ^ w[i]) * 16777619u ^ (h >> 15);
+            return h;
+        }
+    };
+
+    bool buildList(List& list, const std::vector<Vertex>& in, bool keepOrder)
+    {
+        const u32 triangles = static_cast<u32>(in.size() / 3u);
+        std::vector<u32> order(triangles), ends;
+        for(u32 i = 0; i < triangles; ++i)
+            order[i] = i;
+        if(keepOrder)
+            for(u32 i = 0; i < triangles; i += kPieceTriangles)
+                ends.push_back(std::min(i + kPieceTriangles, triangles));
+        else
+        {
+            Cutter cutter = {in, order, ends};
+            cutter.cut(0, triangles);
+        }
+        // Corners that are the same in all are kept once. A run of vertices ends where the next piece might not fit.
+        std::vector<Vertex> out;
+        std::vector<u16> indices;
+        std::vector<Piece> pieces;
+        std::vector<u32> starts;// the first vertex of each piece's run
+        std::unordered_map<Vertex, u16, HashVertex, SameVertex> known;
+        out.reserve(in.size() / 2u);
+        indices.reserve(in.size() + 1u);
+        u32 start = 0, first = 0;
+        emptyBox(list.box);
+        for(size_t p = 0; p < ends.size(); ++p)
+            for(u32 from = first; from < ends[p]; first = from)
+            {
+                // A piece that can't be cut, of many triangles in one place, is told apart by number.
+                const u32 to = std::min(ends[p], from + kMaxVertices / 3u);
+                if(out.size() - start + (to - from) * 3u > kMaxVertices)
+                {
+                    start = static_cast<u32>(out.size());
+                    known.clear();
+                }
+                Piece piece = {};
+                emptyBox(piece.box);
+                piece.first = static_cast<u32>(indices.size());
+                piece.count = (to - from) * 3u;
+                for(; from < to; ++from)
+                    for(u32 k = 0; k < 3; ++k)
+                    {
+                        const Vertex& v = in[order[from] * 3u + k];
+                        const std::pair<std::unordered_map<Vertex, u16, HashVertex, SameVertex>::iterator, bool> at =
+                            known.insert(std::make_pair(v, static_cast<u16>(out.size() - start)));
+                        if(at.second)
+                            out.push_back(v);
+                        indices.push_back(at.first->second);
+                        grow(piece.box, v);
+                    }
+                grow(list.box, piece.box.low, piece.box.high);
+                pieces.push_back(piece);
+                starts.push_back(start);
+            }
+        if(indices.size() & 1u)
+            indices.push_back(0);
+        const u32 vertexBytes = static_cast<u32>(out.size() * sizeof(Vertex)), indexAt = (vertexBytes + 127u) & ~127u, bytes = indexAt + static_cast<u32>(indices.size()) * 2u;
+        list.memory = xsdk_gpu_alloc(bytes);
+        list.pieces = static_cast<Piece*>(malloc(pieces.size() * sizeof(Piece)));
+        if(!list.memory || !list.pieces)
+        {
+            if(list.memory)
+                xsdk_gpu_free(list.memory);
+            free(list.pieces);
+            return false;
+        }
+        memcpy(const_cast<u32*>(list.memory), &out[0], vertexBytes);
+        for(size_t i = 0; i < indices.size(); i += 2u)
+            list.memory[(indexAt + i * 2u) / 4u] = static_cast<u32>(indices[i]) << 16 | indices[i + 1u];
+        const u32 address = xsdk_gpu_address(list.memory);
+        list.indices = address + indexAt;
+        list.count = static_cast<u32>(in.size());
+        list.pieceCount = static_cast<u32>(pieces.size());
+        for(size_t i = 0; i < pieces.size(); ++i)
+        {
+            size_t next = i;
+            while(next < pieces.size() && starts[next] == starts[i])
+                ++next;
+            const u32 end = next < pieces.size() ? starts[next] : static_cast<u32>(out.size());
+            pieces[i].vertices = address + starts[i] * sizeof(Vertex);
+            pieces[i].vertexBytes = (end - starts[i]) * sizeof(Vertex);
+            list.pieces[i] = pieces[i];
+        }
+        xsdk_gpu_invalidate(address, bytes);
+        sLoad.listVertices += out.size();
+        return true;
     }
 
     // A caster into one part of the picture: its square's left edge and side, and the scale and offset onto it.
@@ -394,7 +819,12 @@ namespace
             c[2][col] = caster.light[2][col];
         }
         xsdk_gpu_set_vertex_constants(SUN_VERT_PUSH, &c[0][0], 4);
-        drawVertices(xsdk_gpu_address(list->vertices), list->count);
+        for(u32 i = 0; i < list->pieceCount; ++i)
+        {
+            const Piece& piece = list->pieces[i];
+            setStream(piece.vertices, piece.vertexBytes);
+            xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, list->indices + piece.first * 2u, piece.count, false);
+        }
     }
 
     // Before the frame itself, as it draws in the same memory.
@@ -431,6 +861,7 @@ namespace
             xsdk_gpu_raster_state(&r, &raster);
             xsdk_gpu_set_raster(&r);
             setShaders(FromSun, Sun);
+            sStream = 0;
             // An empty edge, as what lies outside takes its colour from there.
             xsdk_gpu_set_scissor(4, 4, kWide - 8, kWide - 8);
             for(size_t i = 0; i < sSun.casters.size(); ++i)
@@ -493,6 +924,15 @@ namespace XenosVideo
     bool realShadows() { return sSun.on && sSun.there; }
     void setRealShadows(bool on) { sSun.on = on; }
 
+    void keepOrder(bool keep) { sKeepOrder = keep; }
+
+    Load load()
+    {
+        const Load all = sLoad;
+        sLoad = Load();
+        return all;
+    }
+
     void startShadows(const f32 light[3][4], const f32 fine[3])
     {
         sSun.casters.clear();
@@ -509,17 +949,15 @@ namespace XenosVideo
         Caster caster;
         caster.list = list;
         memcpy(caster.light, light, sizeof(caster.light));
+        moveBox(light, list->box, caster.box);
         sSun.casters.push_back(caster);
     }
 
     void shade()
     {
         startFrame();
-        if(sSun.drawn && !sState.shaded)
-        {
+        if(sSun.drawn)
             sState.shaded = true;
-            sMatrixChanged = true;
-        }
     }
 
     bool open()
@@ -550,6 +988,9 @@ namespace XenosVideo
                 return false;
             }
         }
+        sClocks = xsdk_gpu_alloc(kFrames * 2 * XSDK_GPU_CLOCK_WORDS * 4u);
+        if(!sClocks)
+            return false;
         if(!loadShaders())
         {
             xsdk_log_write("video: the shaders did not load");
@@ -638,14 +1079,25 @@ void GX_End(void)
     static std::vector<Vertex> out;
     out.clear();
     addTriangles(out);
-    if(out.empty() || !prepare())
+    if(out.empty())
         return;
-    const u32 at = (sFrame->used + 127u) & ~127u, bytes = static_cast<u32>(out.size() * sizeof(Vertex));
+    const u32 bytes = static_cast<u32>(out.size() * sizeof(Vertex));
+    const bool goesOn = sPending.count && !changed();
+    if(!goesOn && !prepare(looksForShadows()))
+        return;
+    const u32 at = goesOn ? sFrame->used : (sFrame->used + 127u) & ~127u;
     if(at + bytes > kFrameBytes)
         return;
     memcpy(const_cast<u32*>(sFrame->memory) + at / 4u, &out[0], bytes);
     sFrame->used = at + bytes;
-    drawVertices(xsdk_gpu_address(sFrame->memory) + at, static_cast<u32>(out.size()));
+    if(!goesOn)
+    {
+        sPending.at = at;
+        emptyBox(sPending.box);
+    }
+    for(size_t i = 0; i < out.size(); ++i)
+        grow(sPending.box, out[i]);
+    sPending.count += static_cast<u32>(out.size());
 }
 
 void GX_BeginDispList(void* list, u32)
@@ -659,14 +1111,9 @@ u32 GX_EndDispList(void)
     List* const list = static_cast<List*>(sList);
     sList = NULL;
     const u32 bytes = static_cast<u32>(sListVertices.size() * sizeof(Vertex));
-    volatile u32* const memory = bytes ? xsdk_gpu_alloc(bytes) : NULL;
-    if(!memory)
+    if(!bytes || !buildList(*list, sListVertices, sKeepOrder))
         return 0;
-    memcpy(const_cast<u32*>(memory), &sListVertices[0], bytes);
     list->magic = kListMagic;
-    list->count = static_cast<u32>(sListVertices.size());
-    list->vertices = memory;
-    xsdk_gpu_invalidate(xsdk_gpu_address(memory), bytes);
     std::vector<Vertex>().swap(sListVertices);
     return bytes;
 }
@@ -674,8 +1121,8 @@ u32 GX_EndDispList(void)
 void GX_CallDispList(const void* data, u32)
 {
     const List* const list = static_cast<const List*>(data);
-    if(list && list->magic == kListMagic && prepare())
-        drawVertices(xsdk_gpu_address(list->vertices), list->count);
+    if(list && list->magic == kListMagic)
+        drawList(*list);
 }
 
 void GX_FreeDispList(void* data)
@@ -684,7 +1131,8 @@ void GX_FreeDispList(void* data)
     if(list && list->magic == kListMagic)
     {
         Dead dead = {};
-        dead.memory = list->vertices;
+        dead.memory = list->memory;
+        free(list->pieces);
         dead.frame = sNumber;
         sDead.push_back(dead);
         list->magic = 0;
@@ -705,6 +1153,8 @@ void GX_ClearVtxDesc(void)
 
 void GX_LoadProjectionMtx(const Mtx44 m, u8 type)
 {
+    if(sState.perspective == (type == GX_PERSPECTIVE) && !memcmp(sState.projection, m, sizeof(Mtx44)))
+        return;
     memcpy(sState.projection, m, sizeof(Mtx44));
     sState.perspective = type == GX_PERSPECTIVE;
     sMatrixChanged = true;
@@ -712,6 +1162,8 @@ void GX_LoadProjectionMtx(const Mtx44 m, u8 type)
 
 void GX_LoadPosMtxImm(const Mtx m, u32)
 {
+    if(!memcmp(sState.model, m, sizeof(Mtx)))
+        return;
     memcpy(sState.model, m, sizeof(Mtx));
     sMatrixChanged = true;
 }
@@ -719,12 +1171,16 @@ void GX_LoadPosMtxImm(const Mtx m, u32)
 void GX_SetViewport(f32 x, f32 y, f32 w, f32 h, f32, f32)
 {
     const f32 view[4] = {x, y, w, h};
+    if(!memcmp(sState.view, view, sizeof(view)))
+        return;
     memcpy(sState.view, view, sizeof(view));
     sViewportChanged = true;
 }
 
 void GX_SetZMode(u8 on, u8 compare, u8 write)
 {
+    if(sState.depthTest == (on != 0) && sState.depthWrite == (write != 0) && sState.compare == compare)
+        return;
     sState.depthTest = on != 0;
     sState.depthWrite = write != 0;
     sState.compare = compare;
@@ -733,6 +1189,8 @@ void GX_SetZMode(u8 on, u8 compare, u8 write)
 
 void GX_SetBlendMode(u8 type, u8, u8, u8)
 {
+    if(sState.blend == (type == GX_BM_BLEND))
+        return;
     sState.blend = type == GX_BM_BLEND;// always by the source's alpha in this game
     sStateChanged = true;
 }

@@ -559,6 +559,11 @@ namespace WiiGX
             WiiDebugLog("[TIME] per frame, us of 16667: CPU %u, longest %u at %.0f,%.0f,%.0f; %u of 600 late\n",
                 static_cast<unsigned int>(sSum / sFrames), static_cast<unsigned int>(sMost), sWorstAt[0], sWorstAt[1], sWorstAt[2],
                 static_cast<unsigned int>(sLate));
+            const XenosVideo::Load load = XenosVideo::load();
+            const u32 n = load.frames ? load.frames : 1u;
+            WiiDebugLog("[TIME] GPU %u, longest %u; %u draws, %u triangles of %u, %u of them look for shadows\n", static_cast<unsigned int>(load.gpu / n),
+                static_cast<unsigned int>(load.gpuMost), static_cast<unsigned int>(load.draws / n), static_cast<unsigned int>(load.triangles / n),
+                static_cast<unsigned int>(load.all / n), static_cast<unsigned int>(load.shaded / n));
             sFrames = sLate = 0;
             sSum = sMost = 0;
         }
@@ -1493,6 +1498,9 @@ namespace WiiGX
             const GXColor* colours = static_cast<size_t>(batch.uvStart) + batch.indexCount <= mTerrainDirectColours.size() ?
                 &mTerrainDirectColours[batch.uvStart] : NULL;
             const float* uvs = hasUV ? &mTerrainDirectUVByIndex[batch.uvStart * 2u] : NULL;
+#if defined(X360)
+            XenosVideo::keepOrder(out.texture && out.texture->withAlpha);
+#endif
             out.list.data = recordTriangles(batch.indexCount, [&](u32 i)
             {
                 const u32 v = indices[i] < vertexCount ? indices[i] : 0u;
@@ -1512,6 +1520,9 @@ namespace WiiGX
             bytes += out.list.size;
             mTerrainLists.push_back(out);
         }
+#if defined(X360)
+        XenosVideo::keepOrder(false);
+#endif
         WiiDebugLog("[GXLIST] track: %u lists, %u vertices, %u bytes, %u without a texture, %u hidden\n",
             static_cast<unsigned int>(mTerrainLists.size()), static_cast<unsigned int>(indexCount),
             static_cast<unsigned int>(bytes), static_cast<unsigned int>(untextured), static_cast<unsigned int>(hidden));

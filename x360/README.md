@@ -48,6 +48,13 @@ cars once from the sun into a 1280x768 picture before the frame, 160 units acros
 player's car (`shaders/sun.*`), and the road and the cars look there (`shaders/shade_*`): the shadow has the car's own
 shape, follows bumps and falls on other cars. A track without a sun keeps the simple ones.
 
+## Speed
+
+A picture larger than the GPU's own 10 MB is drawn in bands, each from the whole frame's commands: 7 at 1920x1080 with 4X
+antialiasing. So what is drawn from memory is kept in pieces of near triangles (`buildList` in `gx_xenos.cpp`). Pieces off the
+screen are left out, the others run only in the bands they touch, and only those that a car's shadow can reach use the longer
+`shade_*` shaders. Every 600 frames the log has the CPU's and the GPU's time a frame, and how many draws and triangles.
+
 ## Multiplayer
 
 `net/` is the network library, `../orig_src/gamemodes/WiiOnline.inl` the screens, `../server` the server with its own README. Up
