@@ -57,7 +57,18 @@ With the bridge (DINPUT.dll) beside powerslide.exe it finds this server under
 Multi Player, TCP/IP, Join, and needs no DirectPlay. In the server's own rooms
 it races the Xbox 360, the Wii, Windows and Linux. To drive the computer's
 cars takes one player with a newer version; originals alone race without them.
-Rooms that an original opens itself are for originals only.
+An original can open rooms of its own only with  original_rooms = yes  in the
+settings. They are for originals only, and the server can't check what the
+players send each other there, so leave it off if strangers can come in.
+
+SEND A PLAYER AWAY
+
+       sudo powerslide                   who is on, and who is blocked
+       sudo powerslide kick NAME         out for ten minutes
+       sudo powerslide block NAME        out for good (an address works too)
+       sudo powerslide unblock NAME      may come in again
+It goes by internet address, so everybody in the same home is out as well.
+Some people get a new address now and then, and could come back with it.
 
 SETTINGS
 

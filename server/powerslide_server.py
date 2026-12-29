@@ -14,16 +14,20 @@ What differs from the original server:
  - It sends a sign of life every 2 seconds, not 20: clients drop out after 10 seconds without one, as while loading.
  - Consoles get each car's place as soon as it comes, rather than all of them when they send their own.
  - A race starts without a player who never got ready for it, and a lost connection leaves the race at once.
- - Names, sizes and rates are limited, as it may face the internet.
+ - Names, sizes and rates are limited, as it may face the internet. What a player sends to others is read, checked and
+   written anew, so nobody's game gets to see anything but proper messages.
+ - Players can be sent away or blocked:  sudo powerslide  on the machine that it runs on.
 """
 import asyncio
+import codecs
 import configparser
 import html
+import ipaddress
 import json
 import logging
 import math
-import random
 import os
+import random
 import socket
 import struct
 import sys
@@ -31,10 +35,11 @@ import time
 from collections import deque
 
 LOG = logging.getLogger('powerslide')
-VERSION = '1.7'
+VERSION = '1.8'
 EJECTED, JOINED, LEFT, NEW_HOST, CLOSED_BY_HOST = 1, 2, 4, 8, 16
 REGULAR, RACE_TIME, RACE_TIME_AI, CHEATS = range(4)  # MultiplayerLobbyDataType
-MAX_MESSAGE = 64 * 1024
+MAX_MESSAGE = 32 * 1024
+WRONG = (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RecursionError)  # what rubbish from outside may lead to
 GAP = 0.05  # seconds between messages to one client
 GAP_ANSWER = 0.35  # after an answer that the PC client waits for, as it looks only ten times a second
 GAP_LOADING = 10  # after the start of a race, while the PC client loads the track and does not look at all
@@ -61,7 +66,7 @@ CARS = {driver: car for car, drivers in {
 DEFAULTS = {
     'name': 'Powerslide Server', 'address': '0.0.0.0', 'lobby_port': '8800', 'race_port': '8700', 'page_port': '8080',
     'max_players': '64', 'max_rooms': '32',
-    'finish_within': '120', 'house_room': 'yes', 'tracks': ', '.join(TRACKS), 'laps': '3', 'needed': '2', 'bots': '8', 'bot_level': 'novice', 'house_rooms': '6', 'state_dir': ''}
+    'finish_within': '120', 'house_room': 'yes', 'tracks': ', '.join(TRACKS), 'laps': '3', 'needed': '2', 'bots': '8', 'bot_level': 'novice', 'house_rooms': '6', 'original_rooms': 'no', 'state_dir': ''}
 
 
 def pack(kind, side='Frontend', **fields):
@@ -81,6 +86,93 @@ def clean(value, limit=24):
 
 def clock(seconds):
     return '%d:%05.2f' % (seconds // 60, seconds % 60) if 0 < seconds < 9999 else '--'
+
+
+def number(value, low, high, other=0):
+    """A number within these bounds, or the other one."""
+    good = isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high  # false for NaN as well
+    return value if good else other
+
+
+def driver_name(value):
+    return value if isinstance(value, str) and value in CARS else 'frantic'
+
+
+def checked_words(data):
+    """What a player tells the room, with only what belongs there, or None."""
+    data = json.loads(data)
+    kind = data.get('type')
+    if kind not in range(4) or isinstance(kind, bool):
+        return None
+    if kind != REGULAR:
+        return {'type': int(kind), 'totalTime': number(data.get('totalTime'), 0, 99999, 9999.0), 'bestTime': number(data.get('bestTime'), 0, 99999, 9999.0),
+                'characterName': driver_name(data.get('characterName'))}
+    track = data.get('trackName')
+    out = {'type': REGULAR, 'isReady': data.get('isReady') is True, 'characterName': driver_name(data.get('characterName')),
+           'playerMessage': clean(data.get('playerMessage'), 200), 'trackName': track if isinstance(track, str) and track in TRACKS else '',
+           'aiCount': int(number(data.get('aiCount'), 0, 11)), 'aiStrength': int(number(data.get('aiStrength'), 0, 4)), 'lapsCount': int(number(data.get('lapsCount'), 0, 99))}
+    if data.get('drives') is True:
+        out['drives'] = True
+    return out
+
+
+def checked_race(data, names):
+    """The start of a race in a player's own room."""
+    data = json.loads(data)
+    people = [{'name': p['name'], 'cartype': driver_name(p.get('cartype'))} for p in data['humandata'][:12] if p.get('name') in names]
+    field = [{'cartype': driver_name(c.get('cartype'))} for c in data.get('aidata', [])[:max(0, 12 - len(names))]]
+    host = data['hostinfo']
+    return {'humandata': people, 'aidata': field, 'hostinfo': {
+        'trackName': host['trackName'] if host.get('trackName') in list(TRACKS) else 'dam',
+        'aiStrength': int(number(host.get('aiStrength'), 0, 4)), 'lapsCount': int(number(host.get('lapsCount'), 1, 99, 3))}}
+
+
+PLACE = dict({k: 1e5 for k in 'x y z velx vely velz lappos'.split()}, velangx=1e7, velangy=1e7, velangz=1e7, rotx=2, roty=2, rotz=2, rotw=2, steering=10)
+
+
+def checked_place(car):
+    """Where a car is, or None if that can't be."""
+    out = {'timestamp': int(car['timestamp'])}
+    if not 0 <= out['timestamp'] < 1 << 53:
+        return None
+    for key, most in PLACE.items():
+        value = car.get(key, 1 if key == 'rotw' else 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not -most <= value <= most:
+            return None
+        out[key] = value
+    out.update(lap=int(number(car.get('lap'), 0, 1000)), isAcc=car.get('isAcc') is True, isBrake=car.get('isBrake') is True)
+    return out
+
+
+class Purse:
+    """So much at once, and so much a second after that."""
+
+    def __init__(self, most, rate):
+        self.most, self.rate, self.left, self.at = most, rate, most, time.monotonic()
+
+    def pay(self):
+        now = time.monotonic()
+        self.left, self.at = min(self.most, self.left + (now - self.at) * self.rate), now
+        if self.left < 1:
+            return False
+        self.left -= 1
+        return True
+
+
+class Purses:
+    """One for each address, and forgotten when there are too many of them."""
+
+    def __init__(self, most, rate):
+        self.kind, self.all = (most, rate), {}
+
+    def pay(self, address):
+        if address not in self.all:
+            if len(self.all) > 5000:
+                self.all = {a: p for a, p in self.all.items() if time.monotonic() - p.at < p.most / p.rate}
+                if len(self.all) > 5000:
+                    return False
+            self.all[address] = Purse(*self.kind)
+        return self.all[address].pay()
 
 
 class Client:
@@ -110,10 +202,11 @@ class Client:
     async def run(self):
         sender = asyncio.ensure_future(self.write_all())
         self.send(pack('Greeting', serverName='MultiSlider', verMajor=0, verMinor=8, verRevision=0), GAP_ANSWER)
-        decoder, waiting = json.JSONDecoder(), ''
+        decoder, waiting, parts, letters = json.JSONDecoder(), '', 0, codecs.getincrementaldecoder('utf-8')('replace')
         try:
             while True:
-                data = await self.reader.read(16384)
+                # Whoever is in a room may be silent. All others have come to go into one.
+                data = await (self.reader.read(16384) if self.room else asyncio.wait_for(self.reader.read(16384), 120))
                 if not data:
                     break
                 if data.startswith(Original.HELLO):
@@ -121,7 +214,7 @@ class Client:
                     await Original(self.server, self.reader, self.writer, self.ip).run(data)
                     break
                 # Messages follow each other with nothing between, and one may come in parts.
-                waiting += data.decode('utf-8', 'replace')
+                waiting += letters.decode(data)
                 while waiting:
                     waiting = waiting.lstrip()
                     if not waiting:
@@ -131,15 +224,16 @@ class Client:
                     try:
                         message, end = decoder.raw_decode(waiting)
                     except ValueError:
-                        if len(waiting) > MAX_MESSAGE:
+                        parts += 1
+                        if len(waiting) > MAX_MESSAGE or parts > 100:
                             raise
                         break
-                    waiting = waiting[end:]
+                    waiting, parts = waiting[end:], 0
                     self.limit()
                     self.handle(message)
-        except (ValueError, KeyError, TypeError) as error:
-            LOG.info('%s (%s) sent something wrong: %s', self.name or 'someone', self.ip, error)
-        except (ConnectionError, OSError):
+        except WRONG as error:
+            LOG.info('%s (%s) sent something wrong: %s', self.name or 'someone', self.ip, clean(str(error), 80))
+        except (ConnectionError, OSError, asyncio.TimeoutError):
             pass
         finally:
             sender.cancel()
@@ -181,7 +275,7 @@ class Client:
             self.send('SUCK')
         else:
             made = Room(self.server, room, clean(message.get('description'), 64), int(message['playersLimit']),
-                        int(message['playersReserved']), str(message.get('userParam', ''))[:256])
+                        int(message['playersReserved']), clean(message.get('userParam'), 64))
             self.server.rooms[room] = made
             self.name, self.room = name, made
             made.players.append(self)
@@ -281,18 +375,18 @@ class Room:
         kind = str(message.get('jsonClass', '')).rpartition('$')[2]
         leads = self.players[0] is client and not self.house
         if kind == 'Message':
-            self.tell(pack('Message', sender=client.name, data=str(message['data']), toSelf=bool(message.get('toSelf'))),
-                      None if message.get('toSelf') else client)
             try:
-                self.said(client, json.loads(message['data']))
-            except (ValueError, TypeError, AttributeError):
-                pass  # the PC version's own business
+                data = checked_words(message['data'])
+            except WRONG:
+                data = None
+            if data:
+                self.tell(pack('Message', sender=client.name, data=text(data), toSelf=bool(message.get('toSelf'))),
+                          None if message.get('toSelf') else client)
+                self.said(client, data)
         elif kind == 'LeaveRoom':
             self.leave(client)
-        elif kind == 'Update':
-            self.update(client.name, int(message.get('flags', 0)) & 0x7F, None if message.get('toSelf') else client)
         elif kind == 'StartSession' and leads:
-            self.start(str(message['data']))
+            self.start(text(checked_race(message['data'], [p.name for p in self.players])))
         elif kind == 'EjectPlayer' and leads:
             for player in self.players[1:]:
                 if player.name == message.get('playerName'):
@@ -418,10 +512,11 @@ class HouseRoom(Room):
 
 
 class Racer:
-    __slots__ = ('address', 'stamp', 'data', 'heard', 'push')
+    __slots__ = ('address', 'stamp', 'data', 'heard', 'push', 'purse')
 
     def __init__(self, address, push):
         self.address, self.stamp, self.data, self.heard, self.push = address, 0, '', time.monotonic(), push
+        self.purse = Purse(200, 100)  # they send 20 a second
 
 
 class Original:
@@ -435,7 +530,7 @@ class Original:
 
     def __init__(self, server, reader, writer, ip):
         self.server, self.reader, self.writer, self.ip = server, reader, writer, ip
-        self.room, self.id, self.guest = None, 0, None
+        self.room, self.id, self.guest, self.purse = None, 0, None, Purse(2000, 400)  # they send 60 frames a second, and answers
 
     async def run(self, data):
         self.writer.write(b'PSLIDE98')
@@ -446,6 +541,8 @@ class Original:
                     size = int.from_bytes(data[:2], 'little')
                     if size < 1:
                         raise ValueError('an empty message')
+                    if not self.purse.pay():
+                        raise ValueError('too many messages')
                     self.handle(data[2], data[3:2 + size])
                     data = data[2 + size:]
                 more = await asyncio.wait_for(self.reader.read(16384), 300)
@@ -454,8 +551,8 @@ class Original:
                 data += more
                 if self.writer.transport.get_write_buffer_size() > 1 << 20:
                     break  # does not listen any more
-        except (LookupError, TypeError, ValueError, StopIteration, struct.error, asyncio.TimeoutError) as error:
-            LOG.info('an original at %s sent something wrong: %s', self.ip, error)
+        except WRONG + (LookupError, StopIteration, struct.error, asyncio.TimeoutError) as error:
+            LOG.info('an original at %s sent something wrong: %s', self.ip, clean(str(error), 80))
         finally:
             self.leave()
             self.server.originals.discard(self)
@@ -479,7 +576,7 @@ class Original:
             houses = sorted((r for r in self.server.rooms.values() if r.house), key=lambda r: (not r.open, r.name))
             self.tell(kind, b''.join(r.about() for r in (houses + list(self.server.original_rooms.values()))[:32]))
         elif kind == self.CREATE:
-            good = len(data) == self.ABOUT and not self.room and len(self.server.original_rooms) < self.server.max_rooms
+            good = self.server.own_rooms and len(data) == self.ABOUT and not self.room and len(self.server.original_rooms) < self.server.max_rooms
             if good:
                 self.room = OriginalRoom(self.server, data)
                 self.room.members.append(self)
@@ -1123,14 +1220,8 @@ class Session:
                    {'name': n, 'data': '', 'timestamp': 0, 'weak': False, 'alive': False} for n, r in self.racers.items()]
         return pack('SessionState', 'Backend', data=text(players), sharedData=self.shared, sharedTimestamp=self.shared_stamp)
 
-    def merged(self, shared):
+    def merged(self, cars):
         """They come a few at a time, the others empty. Those who ask seldom get all of them."""
-        try:
-            cars = json.loads(shared)
-            if not isinstance(cars, list) or len(cars) > 12 or all(cars):
-                return shared
-        except ValueError:
-            return shared
         if len(cars) != len(self.cars):
             self.cars = [{}] * len(cars)
         self.cars = [new or old for new, old in zip(cars, self.cars)]
@@ -1139,7 +1230,8 @@ class Session:
     def handle(self, message, address):
         kind = str(message.get('jsonClass', '')).rpartition('$')[2]
         if kind == 'ClockSync':
-            if self.known(address):
+            racer = self.known(address)
+            if racer and racer.purse.pay():
                 answer = text(pack('ClockSync', 'Backend', id=int(message['id']), requestTime=int(message['requestTime']),
                                    responseTime=int(time.time() * 1000))).encode()
                 # The PC client stops with an error if this takes less than a millisecond.
@@ -1160,7 +1252,7 @@ class Session:
             else:
                 self.send(racer, 'SUCC')
             return
-        if racer is None or racer.address != address:
+        if racer is None or racer.address != address or not racer.purse.pay():
             return
         racer.heard = time.monotonic()
         if not self.running:
@@ -1169,11 +1261,20 @@ class Session:
             stamp = int(message['timestamp'])
             if stamp <= racer.stamp:
                 return
-            racer.stamp, racer.data = stamp, str(message.get('data', ''))
+            if not 0 < stamp < 1 << 53:
+                return
+            car, cars = checked_place(json.loads(message['data'])) if message.get('data') else {}, None
+            if car is None:
+                return
             # The computer's cars. Only the one who drives them may speak for them.
-            shared = str(message.get('sharedData') or '') if name == self.driver else ''
+            if name == self.driver and message.get('sharedData'):
+                cars = [checked_place(c) if c else {} for c in json.loads(message['sharedData'])[:12]]
+                if None in cars:
+                    cars = None
+            racer.stamp, racer.data = stamp, text(car) if car else ''
+            shared = text(cars) if cars else ''
             if shared:
-                self.shared, self.shared_stamp = self.merged(shared), stamp
+                self.shared, self.shared_stamp = self.merged(cars), stamp
             # Consoles ask to be sent each car as it moves, in a small packet. The PC client gets everything as an answer.
             car = None
             for other in self.racers.values():
@@ -1184,21 +1285,11 @@ class Session:
                         self.send(other, pack('SessionState', 'Backend', data='[]', sharedData=shared, sharedTimestamp=stamp))
             if not racer.push:
                 self.send(racer, self.state())
-            if message.get('forceBroadcast'):
-                self.tell(self.state(), racer)
-        elif kind == 'Message':
-            self.tell(pack('Message', 'Backend', sender=name, data=str(message.get('data', ''))), racer)
-        elif kind == 'RequestSync':
-            number = int(message.get('seqIdx', 1025))
-            if number < 1024:
-                self.send(racer, pack('Ack', 'Backend', seqIdx=number))
-            asyncio.get_event_loop().call_later(min(max(int(message.get('delay', 0)), 0), 60000) / 1000, self.tell,
-                                                pack('Sync', 'Backend', syncId=int(message['syncId']), seqIdx=1025))
         elif kind == 'Quit':
             self.quit(name)
 
     def known(self, address):
-        return any(r and r.address == address for r in self.racers.values())
+        return next((r for r in self.racers.values() if r and r.address == address), None)
 
     def quit(self, name):
         if name not in self.racers or name in self.gone:
@@ -1268,12 +1359,14 @@ class LobbyDatagrams(asyncio.DatagramProtocol):
 
     def __init__(self, server):
         self.server = server
+        # The answer is far longer than the question, and the sender's address can be a lie. Nobody gets much of it unasked.
+        self.purses, self.all = Purses(6, 2), Purse(200, 100)
 
     def connection_made(self, transport):
         self.transport = transport
 
     def datagram_received(self, data, address):
-        if len(data) < 256 and b'GetRooms' in data:
+        if len(data) < 256 and b'GetRooms' in data and address[1] > 1023 and not self.server.shut_out(address[0]) and self.purses.pay(address[0]) and self.all.pay():
             rooms = sorted(self.server.rooms.values(), key=lambda r: (not r.house, r.house and not r.open, r.name))
             # Kept small: the PC client reads one datagram.
             self.transport.sendto(text([r.listed() for r in rooms[:32]]).encode(), address)
@@ -1291,7 +1384,7 @@ class RaceDatagrams(asyncio.DatagramProtocol):
             session = self.server.sessions.get(int(outer['sessionId']))
             if session:
                 session.handle(json.loads(outer['data']), address)
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except WRONG:
             pass
 
 
@@ -1304,14 +1397,12 @@ class Server:
         self.finish_within = max(20, int(s['finish_within']))
         self.rooms, self.sessions, self.clients = {}, {}, set()
         self.originals, self.original_rooms, self.guests, self.guest_numbers = set(), {}, {}, 0
-        self.numbers, self.since = 0, time.time()
+        self.since = time.time()
+        self.newcomers, self.pages = Purses(20, 0.5), 0
         self.results = deque(maxlen=20)
-        self.state_file = os.path.join(s['state_dir'] or os.environ.get('STATE_DIRECTORY', '.'), 'best_laps.json')
-        try:
-            with open(self.state_file) as f:
-                self.best = json.load(f)
-        except (OSError, ValueError):
-            self.best = {}
+        self.own_rooms = s['original_rooms'].lower() in ('yes', 'on', 'true', '1')
+        self.state_dir = s['state_dir'] or os.environ.get('STATE_DIRECTORY', '.')
+        self.best, self.blocked, self.away = self.kept('best_laps.json'), self.kept('blocked.json'), {}
         if s['house_room'].lower() in ('yes', 'on', 'true', '1'):
             tracks = [t.strip() for t in s['tracks'].split(',') if t.strip()]
             unknown = [t for t in tracks if t not in TRACKS]
@@ -1320,6 +1411,94 @@ class Server:
             self.house_rules = (tracks, max(1, min(int(s['laps']), 10)), max(1, int(s['needed'])), int(s['bots']), s['bot_level'].strip().lower())
             self.house_limit = max(1, min(int(s['house_rooms']), 10))
             self.open_house(clean(self.name, 32))
+
+    def kept(self, name):
+        try:
+            with open(os.path.join(self.state_dir, name)) as f:
+                kept = json.load(f)
+            return kept if isinstance(kept, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def keep(self, name, what):
+        path = os.path.join(self.state_dir, name)
+        try:
+            with open(path + '.new', 'w') as f:
+                json.dump(what, f)
+            os.replace(path + '.new', path)
+            return True
+        except OSError as error:
+            LOG.warning('%s not saved: %s', name, error)
+            return False
+
+    # ---- what the owner may do, see tell_server
+
+    def shut_out(self, ip):
+        return ip in self.blocked or self.away.get(ip, (0,))[0] > time.monotonic()
+
+    def people(self):
+        """Everybody's name, address, connection and room."""
+        guests = {g.line.writer: g for g in self.guests.values()}
+        return [(getattr(c, 'name', '') or getattr(guests.get(c.writer), 'name', '') or '-', c.ip, c.writer,
+                 c.room or getattr(guests.get(c.writer), 'room', None)) for c in self.clients]
+
+    def order(self, words):
+        what, who = words[0].lower() if words else 'list', ' '.join(words[1:]).strip()
+        if what == 'list':
+            lines = ['%-24s %-15s  %s' % (name, ip, room.name + (', racing' if room.session else '') if room else 'not in a room') for name, ip, _, room in self.people()]
+            lines = lines or ['Nobody is on.']
+            if self.blocked:
+                lines += ['', 'Blocked:'] + ['%-24s %-15s  since %s' % (name, ip, when) for ip, (name, when) in self.blocked.items()]
+            return '\n'.join(lines)
+        if what not in ('kick', 'block', 'unblock') or not who:
+            return ('powerslide                     who is on, and who is blocked\npowerslide kick NAME           send a player away for ten minutes\n'
+                    'powerslide block NAME          keep a player out for good. An address works too\npowerslide unblock NAME        let them in again')
+        if what == 'unblock':
+            found = [ip for ip, (name, _) in self.blocked.items() if who.lower() in (name.lower(), ip)]
+            for ip in found:
+                del self.blocked[ip]
+            sent = [ip for ip, (_, name) in self.away.items() if who.lower() in (name.lower(), ip)]
+            for ip in found + sent:
+                self.away.pop(ip, None)
+            return ('%s may come in again.' % who if self.keep('blocked.json', self.blocked) else 'That could not be saved.') if found or sent else 'Nobody by that name is blocked.'
+        found = {ip: name for name, ip, _, _ in self.people() if who.lower() in (name.lower(), ip)}
+        if not found and what == 'block':
+            try:
+                found = {str(ipaddress.IPv4Address(who)): '-'}
+            except ValueError:
+                pass
+        if not found:
+            return 'Nobody by that name is on. Try:  powerslide list'
+        answer = []
+        for ip, name in found.items():
+            if what == 'block':
+                self.blocked[ip] = name, time.strftime('%d %b %Y')
+                answer.append('%s (%s) is blocked.' % (name, ip))
+            else:
+                self.away[ip] = time.monotonic() + 600, name
+                answer.append('%s (%s) is out for ten minutes.' % (name, ip))
+            others = [n for n, i, _, _ in self.people() if i == ip and n != name]
+            if others:
+                answer.append('At the same address, and out as well: ' + ', '.join(others))
+            if ipaddress.ip_address(ip).is_private:
+                answer.append('That is an address in your own network. If your router gives it to visitors from outside, it stands for all of them.')
+            for _, i, writer, _ in self.people():
+                if i == ip:
+                    writer.close()
+            LOG.info('%s: %s (%s)', what, name, ip)
+        if what == 'block' and not self.keep('blocked.json', self.blocked):
+            answer.append('It could not be saved, and ends when the server restarts.')
+        return '\n'.join(answer)
+
+    async def orders(self, reader, writer):
+        try:
+            line = await asyncio.wait_for(reader.readline(), 5)
+            writer.write((self.order(line.decode('utf-8', 'replace').split()) + '\n').encode())
+            await writer.drain()
+        except (asyncio.TimeoutError, OSError, ValueError):
+            pass
+        finally:
+            writer.close()
 
     def open_house(self, name):
         room = self.rooms[name] = HouseRoom(self, name, *self.house_rules)
@@ -1349,8 +1528,9 @@ class Server:
                 LOG.info('closed "%s"', room.name)
 
     def new_session(self, room):
-        self.numbers += 1
-        self.sessions[self.numbers] = session = Session(self, room, self.numbers)
+        # Not to be guessed, and short enough for all versions to write it out in full.
+        number = next(n for n in iter(lambda: random.SystemRandom().randrange(100000, 1000000), None) if n not in self.sessions)
+        self.sessions[number] = session = Session(self, room, number)
         return session
 
     def finished(self, room, client, total, best):
@@ -1359,15 +1539,13 @@ class Server:
         LOG.info('%s finished in %s, best lap %s', client.name, clock(total), clock(best))
         if track and 5 < best < self.best.get(track, (9999,))[0]:
             self.best[track] = (best, client.name)
-            try:
-                with open(self.state_file + '.new', 'w') as f:
-                    json.dump(self.best, f)
-                os.replace(self.state_file + '.new', self.state_file)
-            except OSError as error:
-                LOG.warning('best laps not saved: %s', error)
+            self.keep('best_laps.json', self.best)
 
     async def lobby(self, reader, writer):
         ip = writer.get_extra_info('peername')[0]
+        if self.shut_out(ip) or not self.newcomers.pay(ip):
+            writer.close()
+            return
         if len(self.clients) >= self.max_players or sum(c.ip == ip for c in self.clients) >= 12:
             writer.write(b'SERVER_IS_FULL')
             writer.close()
@@ -1409,17 +1587,24 @@ class Server:
         return ''.join(out) + '</table>'
 
     async def web(self, reader, writer):
-        try:
-            line = await asyncio.wait_for(reader.readline(), 5)
-            while (await asyncio.wait_for(reader.readline(), 5)).strip():
+        async def question():
+            line = await reader.readline()
+            while (await reader.readline()).strip():
                 pass
+            return line
+        self.pages += 1
+        try:
+            if self.pages > 30:
+                return
+            line = await asyncio.wait_for(question(), 5)
             good = line.startswith(b'GET / ')
             body = (self.page() if good else 'Not found').encode()
-            writer.write(b'HTTP/1.0 %s\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\n\r\n' % (b'200 OK' if good else b'404 Not Found', len(body)) + body)
+            writer.write(b'HTTP/1.0 %s\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src \'none\'; style-src \'unsafe-inline\'\r\nX-Content-Type-Options: nosniff\r\nContent-Length: %d\r\n\r\n' % (b'200 OK' if good else b'404 Not Found', len(body)) + body)
             await writer.drain()
         except (asyncio.TimeoutError, ConnectionError, OSError, ValueError):
             pass
         finally:
+            self.pages -= 1
             writer.close()
 
     async def drive_guests(self):
@@ -1441,20 +1626,47 @@ class Server:
         self.races, _ = await loop.create_datagram_endpoint(lambda: RaceDatagrams(self), local_addr=(self.address, self.race_port))
         if self.page_port:
             await asyncio.start_server(self.web, self.address, self.page_port)
+        place = os.environ.get('RUNTIME_DIRECTORY')
+        if place:
+            await asyncio.start_unix_server(self.orders, os.path.join(place, 'control'))
         LOG.info('%s, version %s: lobby on %d, races on %d, page on %d', self.name, VERSION, self.lobby_port, self.race_port, self.page_port)
         asyncio.ensure_future(self.drive_guests())
         while True:
             await asyncio.sleep(0.25)
             now = time.monotonic()
-            for session in list(self.sessions.values()):
-                session.tick(now)
-            for room in list(self.rooms.values()):
-                if room.house:
-                    room.tick(now)
+            for each in list(self.sessions.values()) + [r for r in self.rooms.values() if r.house]:
+                try:
+                    each.tick(now)
+                except Exception:  # one race may go wrong, not all of them
+                    LOG.exception('trouble in a race')
+                    if isinstance(each, Session):
+                        each.end()
             self.keep_house(now)
 
 
+def tell_server(words):
+    """sudo powerslide ...: a word to the server that runs on this machine."""
+    try:
+        with socket.socket(socket.AF_UNIX) as line:
+            line.settimeout(10)
+            line.connect('/run/powerslide/control')
+            line.sendall((' '.join(words).replace('\n', ' ') + '\n').encode())
+            answer = b''
+            while True:
+                more = line.recv(65536)
+                if not more:
+                    break
+                answer += more
+        print(answer.decode().rstrip())
+    except PermissionError:
+        sys.exit('Run it like this:  sudo powerslide ' + ' '.join(words))
+    except OSError:
+        sys.exit('The server is not running. See:  sudo journalctl -u powerslide -n 20')
+
+
 def main():
+    if sys.argv[1:2] == ['--tell']:
+        return tell_server(sys.argv[2:])
     path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), 'server.ini')
     config = configparser.ConfigParser(interpolation=None)
     config['server'] = DEFAULTS
