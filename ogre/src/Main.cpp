@@ -1,6 +1,7 @@
 
 #include "BaseApp.h"
 #include "GameFolder.h"
+#include "CrashNote.h"
 
 
 //http://www.ogre3d.org/tikiwiki/tiki-index.php?page=Basic+Ogre+Application
@@ -176,6 +177,8 @@
                         "Put this program into the folder of the game, where data.pf is, and start it there.");
         return 1;
     }
+
+    installCrashNote();
 
     BaseApp base;
 

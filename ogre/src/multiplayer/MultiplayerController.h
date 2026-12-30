@@ -28,6 +28,13 @@ public:
 
     size_t getLobbyPing();
 
+    /**
+     * Whose machine drives the computer's cars: the host's, or that of the player the server has picked
+     * for a room that has no player for a host.
+     */
+    std::string getDriverName()const{return mDriver.empty() ? getRoomInfo().getHostName() : mDriver;}
+    bool isDriver()const{return mDriver.empty() ? mLobby->isHost() : mDriver == getPlayerName();}
+
     /** False once the server has gone or shown this player the door */
     bool isInRoom()const;
     /** The race goes on without this player, or is over */
@@ -65,6 +72,8 @@ protected:
 
     std::vector<MultiplayerSessionData> mAIPlayersSessionData;
 
+    std::string mDriver;
+
 private:
 
     static void parseDataPacket(MultiplayerSessionData& data, const jsonxx::Object& jsonObject);
@@ -78,6 +87,7 @@ private:
 
     size_t mBroadcastInterval; // ms
 
+    size_t mSharedTurn;
     bool mIsLost;
 };
 

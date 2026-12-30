@@ -173,7 +173,7 @@ void MultiPlayerMode::onRaceFinishedByAI(PSAICar& aiCar)
 
 void MultiPlayerMode::customInitScene()
 {
-    if(!mModeContext.mGameState.isMultiplayerMaster())
+    if(!mModeContext.mGameState.isMultiplayerDriver())
     {
         mModeContext.mGameState.setAICountInRace(0);
     }

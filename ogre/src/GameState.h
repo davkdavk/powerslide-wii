@@ -260,6 +260,10 @@ public:
     void setMultiplayerMaster(bool option){mIsMultiplayerMaster = option;}
     bool isMultiplayerMaster()const{return mIsMultiplayerMaster;}
 
+    //the computer's cars of a room without a host run here
+    void setMultiplayerDriver(bool option){mIsMultiplayerDriver = option;}
+    bool isMultiplayerDriver()const{return mIsMultiplayerMaster || mIsMultiplayerDriver;}
+
     void setMultiplayerRoomName(std::string option){mMultiplayerRoomName = option;}
     std::string getMultiplayerRoomName()const{return mMultiplayerRoomName;}
 
@@ -409,6 +413,7 @@ private:
 
     //multiplayer
     bool mIsMultiplayerMaster;
+    bool mIsMultiplayerDriver;
     std::string mMultiplayerRoomName;
     std::string mMultiplayerUserName;
     std::string mMultiplayerServerIP;

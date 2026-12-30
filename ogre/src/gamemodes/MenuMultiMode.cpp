@@ -6,6 +6,7 @@
 #include "../tools/Conversions.h"
 
 #include "../gamelogic/GameModeSwitcher.h"
+#include "../gamelogic/RacingGridGeneration.h"
 
 #include "../multiplayer/MultiplayerControllerMaster.h"
 #include "../multiplayer/MultiplayerControllerSlave.h"
@@ -136,9 +137,30 @@ void MenuMultiMode::onSessionStart(const MultiplayerSessionStartInfo& multiplaye
 {
     mMultiplayerSessionStartInfo = multiplayerSessionStartInfo;
 
-    if(!mMultiplayerSessionStartInfo.mIsHost)
+    GameState& gameState = mModeContext.getGameState();
+    gameState.setMultiplayerDriver(false);
+
+    if(!gameState.isMultiplayerMaster())
     {
         mModeContext.getGameState().setRaceParameters(mMultiplayerSessionStartInfo.mTrackName, static_cast<AIStrength>(mMultiplayerSessionStartInfo.mAIStrength), mMultiplayerSessionStartInfo.mLapsCount);
+    }
+
+    if(!gameState.isMultiplayerMaster() && mMultiplayerSessionStartInfo.mIsHost)
+    {
+        std::vector<std::string>& computers = mMultiplayerSessionStartInfo.mAISkins;
+        if(computers.size() >= GameState::mRaceGridCarsMax)
+            computers.resize(GameState::mRaceGridCarsMax - 1);
+
+        gameState.setMultiplayerDriver(true);
+        gameState.setAICountInRace(computers.size());
+        for(size_t q = 0; q < computers.size(); ++q)
+        {
+            if(gameState.getSTRPowerslide().getValue(computers[q] + " parameters", "car", "").empty())
+                computers[q] = "frantic";
+            gameState.getAICar(q).setCharacterName(computers[q]);
+            gameState.getAICar(q).setSlotIndex(RacingGridGeneration().getSlot(gameState, computers[q]));
+        }
+        gameState.setAICharacters(computers);
     }
 
     mModeContext.getGameModeSwitcher()->switchMode(ModeRaceMulti);

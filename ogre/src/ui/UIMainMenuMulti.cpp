@@ -1004,6 +1004,12 @@ void UIMainMenuMulti::playerMessage(const std::string& player, const std::string
             mChatroomPlayersMessages[index - 1]->setCaption(message);
         }
     }
+    else if(!message.empty() && mHint)
+    {
+        //the server, which is not in the list
+        mHint->setCaption(message);
+        mHint->setColour(Ogre::ColourValue::Green);
+    }
 }
 
 void UIMainMenuMulti::playerReadyChange(const std::string& player, bool isReady)

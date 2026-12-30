@@ -64,6 +64,7 @@ GameState::GameState() :
     mIsGhostVisible(true),
     mIsSpeedCheatUsed(false),
     mIsMultiplayerMaster(false),
+    mIsMultiplayerDriver(false),
     mMultiplayerRoomName("Powerslide"),
     mMultiplayerUserName(mPlayerName),
     mMultiplayerServerIP(""),

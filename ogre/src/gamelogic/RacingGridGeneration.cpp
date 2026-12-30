@@ -205,6 +205,15 @@ std::vector<size_t> RacingGridGeneration::getHardIndexes(const GameState& gameSt
     return aiIndexes;
 }
 
+size_t RacingGridGeneration::getSlot(const GameState& gameState, const std::string& character) const
+{
+    const std::vector<std::string> characters = gameState.getSTRPowerslide().getArrayValue("", "available characters");
+    const size_t index = std::find(characters.begin(), characters.end(), character) - characters.begin();
+    if(index >= sizeof(slotRemapper) / sizeof(slotRemapper[0]))
+        return 0;
+    return gameState.getAIStrength() == Insane || gameState.getAIStrength() == UltraInsane ? getSlotInsaneIndex(index) : getSlotIndex(index);
+}
+
 size_t RacingGridGeneration::getSlotIndex(size_t index) const
 {
     return slotRemapper[index];

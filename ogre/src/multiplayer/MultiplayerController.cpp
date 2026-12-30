@@ -1,6 +1,8 @@
 
 #include "MultiplayerController.h"
 
+#include <cmath>
+
 #include "jsonxx.h"
 
 #include "../tools/Tools.h"
@@ -12,13 +14,14 @@ namespace{
 }
 
 MultiplayerController::MultiplayerController(MultiplayerControllerEvents* events, size_t broadcastInterval)
-    : mEvents(events), mSessionStarted(false), mStartHappened(false), mIsLost(false),
+    : mEvents(events), mSessionStarted(false), mStartHappened(false), mSharedTurn(0), mIsLost(false),
     mBroadcastInterval(broadcastInterval)
 {
 }
 
 MultiplayerController::~MultiplayerController()
 {
+    mEvents = NULL;//whoever listened may be gone already, and leaving the race would tell them
     clearSession();
     clearLobby();
 }
@@ -107,7 +110,7 @@ void MultiplayerController::onUpdate(multislider::Session* session, const multis
     }
 
     //ai data
-    if (!mLobby->isHost())
+    if (!isDriver())
     {
         if(!sharedData.data.empty())
         {
@@ -129,7 +132,7 @@ void MultiplayerController::onUpdate(multislider::Session* session, const multis
 
     if(mEvents)
     {
-        mEvents->onSessionUpdate(mOtherPlayersSessionData, mAIPlayersSessionData, mLobby->isHost());
+        mEvents->onSessionUpdate(mOtherPlayersSessionData, mAIPlayersSessionData, isDriver());
     }
 }
 
@@ -138,7 +141,7 @@ void MultiplayerController::onQuit(multislider::Session* session, const std::str
 
     Ogre::LogManager::getSingleton().logMessage(Ogre::LML_NORMAL, "[MultiplayerController::onQuit]: " + playerName);
 
-    bool isHost = mLobby->getRoomInfo().getHostName() == playerName;
+    bool isHost = getDriverName() == playerName;
 
     if(mEvents)
     {
@@ -223,12 +226,20 @@ void MultiplayerController::updateSessionData(const MultiplayerSessionData& data
 
             std::string sharedData = "";
 
-            if (mLobby->isHost())
+            if (isDriver() && !dataAI.empty())
             {
+                // Three cars at a time, the others as empty objects that nobody reads: it has to fit into one packet
+                // of the network. With eight of them everybody hears of each car about seven times a second.
+                const size_t atOnce = 3, turns = (dataAI.size() + atOnce - 1) / atOnce;
+                const size_t turn = mSharedTurn++ % turns;
+
                 jsonxx::Array jsonArray;
                 for(size_t q = 0; q < dataAI.size(); ++q)
                 {
-                    jsonArray << fillDataPacket(dataAI[q]);
+                    if(q / atOnce == turn)
+                        jsonArray << fillDataPacket(dataAI[q]);
+                    else
+                        jsonArray << jsonxx::Object();
                 }
 
                 sharedData = jsonArray.json();
@@ -308,28 +319,37 @@ void MultiplayerController::parseDataPacket(MultiplayerSessionData& data, const 
     }
 }
 
+namespace
+{
+    // Four places behind the point are plenty, and half the packet.
+    double shortened(Ogre::Real value)
+    {
+        return floor(static_cast<double>(value) * 10000.0 + 0.5) / 10000.0;
+    }
+}
+
 jsonxx::Object MultiplayerController::fillDataPacket(const MultiplayerSessionData& data)
 {
     jsonxx::Object jsonObject;
     jsonObject << "timestamp" << mStartSessionTimer.getMilliseconds();
-    jsonObject << "x" << data.pos.x;
-    jsonObject << "y" << data.pos.y;
-    jsonObject << "z" << data.pos.z;
-    jsonObject << "rotx" << data.rot.x;
-    jsonObject << "roty" << data.rot.y;
-    jsonObject << "rotz" << data.rot.z;
-    jsonObject << "rotw" << data.rot.w;
-    jsonObject << "velx" << data.vel.x;
-    jsonObject << "vely" << data.vel.y;
-    jsonObject << "velz" << data.vel.z;
-    jsonObject << "velangx" << data.velang.x;
-    jsonObject << "velangy" << data.velang.y;
-    jsonObject << "velangz" << data.velang.z;
+    jsonObject << "x" << shortened(data.pos.x);
+    jsonObject << "y" << shortened(data.pos.y);
+    jsonObject << "z" << shortened(data.pos.z);
+    jsonObject << "rotx" << shortened(data.rot.x);
+    jsonObject << "roty" << shortened(data.rot.y);
+    jsonObject << "rotz" << shortened(data.rot.z);
+    jsonObject << "rotw" << shortened(data.rot.w);
+    jsonObject << "velx" << shortened(data.vel.x);
+    jsonObject << "vely" << shortened(data.vel.y);
+    jsonObject << "velz" << shortened(data.vel.z);
+    jsonObject << "velangx" << shortened(data.velang.x);
+    jsonObject << "velangy" << shortened(data.velang.y);
+    jsonObject << "velangz" << shortened(data.velang.z);
     jsonObject << "isAcc" << data.isAcc;
     jsonObject << "isBrake" << data.isBrake;
-    jsonObject << "steering" << data.steering;
+    jsonObject << "steering" << shortened(data.steering);
     jsonObject << "lap" << data.currentLap;
-    jsonObject << "lappos" << data.lapPosition;
+    jsonObject << "lappos" << shortened(data.lapPosition);
 
     //Ogre::LogManager::getSingleton().logMessage(Ogre::LML_NORMAL, "[MultiplayerController::updateSessionData]: x " + Ogre::String(Conversions::DMToString(data.pos.x)));
 
@@ -423,6 +443,7 @@ std::string MultiplayerController::fillLobbyMessage(const MultiplayerLobbyData& 
         jsonObject << "aiCount" << data.mAICount;
         jsonObject << "aiStrength" << data.mAIStrength;
         jsonObject << "lapsCount" << data.mLapsCount;
+        jsonObject << "drives" << true;//the computer's cars, if the server asks
     }
     else
     {
