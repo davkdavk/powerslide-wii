@@ -48,12 +48,7 @@ void ModelsPool::initModels(Ogre::SceneManager* sceneMgr, const GameState& gameS
     mVehicles.clear();
     //vehicles will load on request
 
-#if defined(WII) || defined(__wii__)
-    WiiDebugLog("[MODEL] initModels: using Wii fallback arrow\n");
-    mArrowModel = createFallbackArrowEntity();
-#else
     loadArrow(gameState.getPFLoaderData());
-#endif
 
     if(!mArrowModel)
     {
@@ -71,6 +66,14 @@ void ModelsPool::loadArrow(const PFLoader& pfloader)
     {
         std::vector<MSHData> arrowParts;
         bool loadResult = DE2Loader().load(arrowParts, fileToLoad, false);
+#if defined(WII) || defined(__wii__)
+        if(loadResult && !arrowParts.empty())
+        {
+            mArrowModel = createEntityFromMSH(arrowParts[0], "Test/Diffuse", "ArrowBasicModel");
+            if(mArrowModel)
+                WiiGX::Renderer::getInstance().uploadArrow(mArrowModel->getMesh().get());
+        }
+#else
         if(loadResult)
         {
 
@@ -91,6 +94,7 @@ void ModelsPool::loadArrow(const PFLoader& pfloader)
             mArrowModel->setMaterialName("Test/ArrowMaterial");
             mArrowModel->setCastShadows(false);
         }
+#endif
         fileToLoad->close();
 
         if(!mArrowModel)

@@ -27,9 +27,9 @@
 #endif
 // Shown under the title, so that there is no doubt which one is running. Goes up with every one handed out.
 #if defined(X360)
-#define VERSION "TEST 7"
+#define VERSION "TEST 8"
 #else
-#define VERSION "BUILD 7"
+#define VERSION "BUILD 8"
 #endif
 #if defined(X360)
 #include <xsdk/xam.h>

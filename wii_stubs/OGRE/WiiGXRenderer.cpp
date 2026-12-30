@@ -2002,6 +2002,40 @@ namespace WiiGX
         }
     }
 
+    void Renderer::drawArrow(const float q[4])
+    {
+        std::map<std::string, CarModel>::const_iterator found = mCars.find(arrowName());
+        if(found == mCars.end() || !found->second.parts[0].data)
+            return;
+        for(int i = 0; i < 4; ++i)
+            if(!isFinite(q[i])) return;
+
+        // Where the PC version has it: its camera sees 90 degrees up and down and, on a 4:3 screen, as much across,
+        // so across is a third more here to be as far from the edge.
+        const float kAcross = -0.75f * 4.0f / 3.0f, kUp = 0.55f, kAway = -1.0f, kSize = 0.2f;
+        Mtx model;
+        makeTransform(model, Ogre::Quaternion(q[0], q[1], q[2], q[3]), Ogre::Vector3(kAcross, kUp, kAway));
+        for(int row = 0; row < 3; ++row)
+            for(int col = 0; col < 3; ++col)
+                model[row][col] *= kSize;
+
+        // All of its light is the texture's own.
+        setCarVertexFormat(GX_LIGHTNULL);
+        const GXColor white = {255, 255, 255, 255};
+        GX_SetChanAmbColor(GX_COLOR0A0, white);
+        // Closer than anything of the race can be, so nothing hides it.
+        Mtx44 projection;
+        const float aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
+        guPerspective(projection, 90.0f, aspect, 0.5f, kFar);
+        GX_LoadProjectionMtx(projection, GX_PERSPECTIVE);
+        GX_LoadPosMtxImm(model, GX_PNMTX0);
+        GX_LoadNrmMtxImm(model, GX_PNMTX0);
+        GX_SetCurrentMtx(GX_PNMTX0);
+        GXTexture* skin = getTexture("OriginalArrow", true);
+        bindTexture(skin ? &skin->object : NULL);
+        GX_CallDispList(found->second.parts[0].data, found->second.parts[0].size);
+    }
+
     void Renderer::setTerrainTextureName(const std::string& textureName)
     {
         if(textureName.empty())

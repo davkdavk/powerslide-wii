@@ -130,6 +130,7 @@ namespace WiiGX
         void setCarForwardDirF32(float x, float y, float z);
         void setPlayerPosF32(float x, float y, float z);
         // Each car is known by its driver's name. Its skin is the texture carSkinName(car).
+        static const char* arrowName() { return "-arrow"; }
         static std::string carSkinName(const std::string& car) { return "WiiCarSkin " + car; }
         void uploadCarPart(const std::string& car, int part, Ogre::Mesh* mesh);
         // Camera used for the track and the cars. Orientation is w, x, y, z.
@@ -157,6 +158,9 @@ namespace WiiGX
         void addCarArm(const std::string& car, int wheel, const float point[3]);
         // How far down each wheel is, for the car drawn next.
         void setCarArms(const float down[4]) { memcpy(mCarArms, down, sizeof(mCarArms)); }
+        // The red arrow at the top left that points along the track. Its skin is the texture "OriginalArrow".
+        void uploadArrow(Ogre::Mesh* mesh) { uploadCarPart(arrowName(), 0, mesh); }
+        void drawArrow(const float orientation[4]);
         // Part 0 is the body, 1..4 the wheels.
         void renderCarPart(const std::string& car, int part, const float position[3], const float orientation[4]);
         void setTerrainTextureName(const std::string& textureName);

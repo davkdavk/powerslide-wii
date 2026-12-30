@@ -1650,6 +1650,14 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 }
         }
         gx.endScene();
+        Ogre::SceneNode* arrow = mModeContext.mGameState.getArrowNode();
+        if(arrow && !mModeContext.mGameState.getRaceFinished() && !mModeContext.mGameState.isStuntTrack() &&
+           !mModeContext.mGameState.isFoxnhound1Track() && !mModeContext.mGameState.isFoxnhound2Track())
+        {
+            const Ogre::Quaternion& way = arrow->getOrientation();
+            const float turn[4] = {way.w, way.x, way.y, way.z};
+            gx.drawArrow(turn);
+        }
         }
         {
         WiiProfile::Scope profile(WiiProfile::Hud);
