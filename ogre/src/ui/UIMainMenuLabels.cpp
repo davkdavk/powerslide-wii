@@ -1,6 +1,9 @@
 
 #include "UIMainMenuLabels.h"
 
+#include "../BaseApp.h"
+#include "../VoodooLook.h"
+
 #include <algorithm>
 
 #include "../tools/Conversions.h"
@@ -696,6 +699,14 @@ void UIMainMenuLabels::onLabelReleased(UILabel * label)
             switchState(State_Podium);
         }
     }
+
+#if !defined(__ANDROID__)
+    if(label == mOptionGraphicsLabel_Voodoo_Val)
+    {
+        mModeContext.getBaseApp()->switchVoodooLook();
+        mOptionGraphicsLabel_Voodoo_Val->getTextArea()->setCaption(VoodooLook::getTitle(mModeContext.getGameState().getVoodooLook()));
+    }
+#endif
 
     if(label == mOptionGraphicsLabel_Resolution_Val)
     {

@@ -220,6 +220,9 @@ public:
     void setAttenuationPlayer(bool enabled) { mAttenuationPlayer = enabled; }
     bool getAttenuationPlayer()const { return mAttenuationPlayer; }
 
+    void setVoodooLook(int mode){mVoodooLook = mode;}
+    int getVoodooLook()const{return mVoodooLook;}
+
     void setReflectionsEnabled(bool enabled){mReflectionsEnabled = enabled;}
     bool getReflectionsEnabled()const{return mReflectionsEnabled;}
 
@@ -383,6 +386,7 @@ private:
     bool mAdvancedLightingPlayer;
     bool mAttenuationPlayer;
     bool mAdvancedLightingAI;
+    int mVoodooLook;//as on a 3dfx card, see VoodooLook
     bool mReflectionsEnabled;//player car cubemap reflections (desktop only)
 
     Ogre::Real mSoundsGain; //0.0 - 1.0

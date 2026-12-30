@@ -214,6 +214,7 @@ public:
         bool adv_lightinig_player;
         bool attenuation_player;
         bool adv_lightinig_ai;
+        int voodoo_look;
         bool reflections;
         Ogre::Real gamma;
         bool bicubic_upscale;

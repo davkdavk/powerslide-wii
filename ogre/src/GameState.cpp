@@ -54,6 +54,7 @@ GameState::GameState() :
     mAdvancedLightingPlayer(true),
     mAttenuationPlayer(false),
     mAdvancedLightingAI(false),
+    mVoodooLook(0),
     mReflectionsEnabled(false),
     mSoundsGain(1.0f),
     mMusicGain(1.0f),
@@ -131,6 +132,7 @@ void GameState::initOriginalData()
                 mReflectionsEnabled = mPlayerSettings.getIntValue("", "reflections", static_cast<int>(mReflectionsEnabled));
 #endif
                 mGamma = mPlayerSettings.getFloatValue("", "gamma", mGamma);
+                mVoodooLook = Ogre::Math::Clamp(static_cast<int>(mPlayerSettings.getIntValue("", "voodoo look", 0)), 0, 2);
                 mDoUpscale = mPlayerSettings.getIntValue("", "bicubic upscale", static_cast<int>(mDoUpscale));
                 mIsKMPh = mPlayerSettings.getIntValue("", "speedo", static_cast<int>(mIsKMPh));
                 mTransmissionType = static_cast<TransmissionType>(mPlayerSettings.getIntValue("", "transmission", static_cast<int>(mTransmissionType)));
@@ -251,6 +253,7 @@ void GameState::savePlayerData()
     globalData.adv_lightinig_player = mAdvancedLightingPlayer;
     globalData.attenuation_player = mAttenuationPlayer;
     globalData.adv_lightinig_ai = mAdvancedLightingAI;
+    globalData.voodoo_look = mVoodooLook;
     globalData.reflections = mReflectionsEnabled;
     globalData.gamma = mGamma;
     globalData.bicubic_upscale = mDoUpscale;

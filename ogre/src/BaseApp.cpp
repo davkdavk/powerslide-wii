@@ -10,6 +10,7 @@
 
 #include "InputHandler.h"
 #include "NativeInput.h"
+#include "VoodooLook.h"
 #include "tools/OgreTools.h"
 #include "tools/Conversions.h"
 
@@ -260,6 +261,11 @@ bool BaseApp::configure()
 #endif
 
         mInputHandler = std::make_shared<InputHandler>(mWindow, this);
+#if !defined(__ANDROID__)
+        mVoodooLook = std::make_shared<VoodooLook>();
+        mVoodooLook->setMode(mGameState.getVoodooLook());
+        mWindow->addListener(mVoodooLook.get());
+#endif
 
         mRoot->addSceneManagerFactory(mSMFactory.get());
 
@@ -484,6 +490,15 @@ void BaseApp::restartRace()
     if(mGameModeSwitcher->getMode() == ModeRaceSingle)
         mGameModeSwitcher->restartRace();
 }
+
+#if !defined(__ANDROID__)
+void BaseApp::switchVoodooLook()
+{
+    mGameState.setVoodooLook((mGameState.getVoodooLook() + 1) % VoodooLook::ModesCount);
+    mVoodooLook->setMode(mGameState.getVoodooLook());
+    mGameState.savePlayerData();
+}
+#endif
 
 void BaseApp::tabPressed()
 {

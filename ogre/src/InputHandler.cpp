@@ -154,6 +154,10 @@ bool InputHandler::keyPressed( const OIS::KeyEvent &arg )
             baseApp->getGameState().savePlayerData();
         }
     }
+    else if (arg.key == OIS::KC_HOME)
+    {
+        baseApp->switchVoodooLook();
+    }
     else if (arg.key == OIS::KC_TAB)
     {
         if(noSpecialKey())

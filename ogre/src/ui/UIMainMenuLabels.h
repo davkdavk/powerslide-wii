@@ -163,6 +163,7 @@ private:
     UIButtonTick* mVSyncVal;
     UIButtonTick* mFulscreenVal;
     UILabel* mOptionGraphicsLabel_Gamma_Val;
+    UILabel* mOptionGraphicsLabel_Voodoo_Val;
     UIButton* mGammaValLeft;
     UIButton* mGammaValRight;
     UIButton* mOpponentsValLeft;

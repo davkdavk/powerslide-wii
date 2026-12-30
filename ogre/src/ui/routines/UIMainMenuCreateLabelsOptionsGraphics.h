@@ -317,5 +317,32 @@ void UIMainMenuLabels::createLabelsOptionsGraphics(const Ogre::Matrix4& screenAd
         mReflectionsVal->init(screenAdaptionRelative, getMainBackground(), Ogre::Vector4(194.0f + buttonLeftAdj, 282.0f + buttonTopAdj, buttonSize, buttonSize), mModeContext.getGameState().getReflectionsEnabled(), mModeContext.getGameState().getAdvancedLightingPlayer());
         mReflectionsVal->setButtonOnAction(this);
     }
+
+    //Options 3dfx look (desktop only)
+    {
+        Ogre::Vector4 textBoxPos = screenAdaptionRelative * Ogre::Vector4(181.0f, 302.0f, 0.0f, 0.0f);
+        UILabel* label = mUILabelsManager.add("mOptionGraphicsLabel");
+        label->init(0.0f, 0.0f, textBoxPos.x, textBoxPos.y);
+        label->setFixed(true);
+        label->getTextArea()->setCaption("3dfx look (Home)");
+        label->getTextArea()->setCharHeight(26.0f * viewportHeight / 1024.0f);
+        label->getTextArea()->setSpaceWidth(9.0f);
+        label->getTextArea()->setHeight(26.0f * viewportHeight / 1024.0f);
+        label->getTextArea()->setAlignment(Ogre::TextAreaOverlayElement::Right);
+        getMainBackground()->addChild(label->getTextArea());
+    }
+    {
+        Ogre::Vector4 textBoxPos = screenAdaptionRelative * Ogre::Vector4(194.0f, 302.0f, 0.0f, 0.0f);
+        mOptionGraphicsLabel_Voodoo_Val = mUILabelsManager.add("mOptionGraphicsLabel");
+        mOptionGraphicsLabel_Voodoo_Val->init(0.0f, 0.0f, textBoxPos.x, textBoxPos.y);
+        mOptionGraphicsLabel_Voodoo_Val->getTextArea()->setColour(UILabel::mInactiveLabel);
+        mOptionGraphicsLabel_Voodoo_Val->setLabelOnAction(this);
+        mOptionGraphicsLabel_Voodoo_Val->getTextArea()->setCaption(VoodooLook::getTitle(mModeContext.getGameState().getVoodooLook()));
+        mOptionGraphicsLabel_Voodoo_Val->getTextArea()->setCharHeight(26.0f * viewportHeight / 1024.0f);
+        mOptionGraphicsLabel_Voodoo_Val->getTextArea()->setSpaceWidth(9.0f);
+        mOptionGraphicsLabel_Voodoo_Val->getTextArea()->setHeight(26.0f * viewportHeight / 1024.0f);
+        mOptionGraphicsLabel_Voodoo_Val->getTextArea()->setAlignment(Ogre::TextAreaOverlayElement::Left);
+        getMainBackground()->addChild(mOptionGraphicsLabel_Voodoo_Val->getTextArea());
+    }
 #endif
 }

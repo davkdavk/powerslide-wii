@@ -29,6 +29,7 @@ class CustomSceneManagerFactory;
 class CustomTrayManager;
 class CustomOverlaySystem;
 class InputHandler;
+class VoodooLook;
 class GameModeSwitcher;
 
 //https://github.com/synasius/ogre-basic-tutorials
@@ -44,6 +45,10 @@ public:
 
     void restartRace();
     void tabPressed();
+#if !defined(__ANDROID__)
+    /** Off, on, on with 480 lines */
+    void switchVoodooLook();
+#endif
     void switchRenderType();
     void createBurnByPlayer();
     void createBombByPlayer();
@@ -131,6 +136,9 @@ protected:
 
 
     CommonIncludes::shared_ptr<InputHandler> mInputHandler;
+#if !defined(__ANDROID__)
+    CommonIncludes::shared_ptr<VoodooLook> mVoodooLook;
+#endif
 
     CommonIncludes::shared_ptr<Ogre::Root> mRoot;
     CommonIncludes::shared_ptr<CustomOverlaySystem> mOverlaySystem;
