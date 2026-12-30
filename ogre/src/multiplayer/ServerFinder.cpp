@@ -8,6 +8,7 @@
 namespace
 {
     const char savedFileName[] = "online_server.txt";
+    const char publicServer[] = "thadav.com";
     const char question[] = "{\"jsonClass\": \"FrontendMessage$GetRooms\"}";
 
     // The address that the first list of rooms came from.
@@ -76,5 +77,7 @@ std::string ServerFinder::find(unsigned short port)
         return saved;
 
     const std::string home = findOnLAN(port, 700);
-    return home.empty() ? saved : home;
+    if(!home.empty())
+        return home;
+    return saved.empty() || isThere(publicServer, port, 1500) ? publicServer : saved;
 }

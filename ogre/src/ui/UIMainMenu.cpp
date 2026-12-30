@@ -1046,6 +1046,9 @@ void UIMainMenu::redrawTable()
 
     for(size_t q = mTableOffset; q < mRoomNames.size(); ++q)
     {
+        const bool isRacing = mRoomsDescriptions[q].compare(0, 6, "Racing") == 0;
+        const std::string shownName = isRacing ? mRoomNames[q] + "  (racing)" : mRoomNames[q];
+
         if(mRoomNames[q] == newRoomName)
         {
             setColorMultiRoomName(Ogre::ColourValue::Red);
@@ -1059,11 +1062,11 @@ void UIMainMenu::redrawTable()
         //available for join
         if((mPlayersInServerRooms[q].first + mPlayersInServerRooms[q].second) < GameState::mRaceGridCarsMax)
         {
-            mMultiRoomsList.setText(mRoomNames[q], q - mTableOffset, Ogre::ColourValue::Green);
+            mMultiRoomsList.setText(shownName, q - mTableOffset, Ogre::ColourValue::Green);
         }
         else //not available for join
         {
-            mMultiRoomsList.setText(mRoomNames[q], q - mTableOffset, Ogre::ColourValue::Red);
+            mMultiRoomsList.setText(shownName, q - mTableOffset, Ogre::ColourValue::Red);
         }
     }
 }
@@ -1179,7 +1182,7 @@ void UIMainMenu::createRoom()
 void UIMainMenu::joinRoom()
 {
     std::string serverIP = mEditBoxMultiIP.getText().asUTF8();
-    std::string roomName = mMultiRoomsList.getText(mSelectedRoomIndex);
+    std::string roomName = mSelectedRoomIndex + mTableOffset < mRoomNames.size() ? mRoomNames[mSelectedRoomIndex + mTableOffset] : "";
     std::string userName = mEditBoxMultiUserName.getText().asUTF8();
 
     if(!serverIP.empty() && !roomName.empty() && !userName.empty())

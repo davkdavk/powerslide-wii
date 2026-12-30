@@ -8,6 +8,9 @@
 #ifndef _MULTI_SLIDER_TCP_INTERFACE_H_
 #define _MULTI_SLIDER_TCP_INTERFACE_H_
 
+#include <algorithm>
+#include <string>
+
 #include <SFML/Network.hpp>
 
 #include "CommonIncludes.h"
@@ -29,6 +32,50 @@ namespace multislider
 
     private:
         sf::TcpSocket mSocket;
+        std::string mPending;//what has come and is not read yet
+
+        //Messages follow each other with nothing between, two may come at once and one in parts.
+        bool takeMessage(std::string & message)
+        {
+            size_t depth = 0;
+            bool inString = false;
+            const size_t begin = mPending.find_first_not_of(" \t\r\n");
+            if (begin == std::string::npos)
+            {
+                mPending.clear();
+                return false;
+            }
+            if (mPending[begin] != '{')
+            {
+                //a word, such as FULL
+                const size_t end = std::min(mPending.find('{', begin), mPending.size());
+                message = mPending.substr(begin, end - begin);
+                mPending.erase(0, end);
+                return true;
+            }
+            for (size_t i = begin; i < mPending.size(); ++i)
+            {
+                const char c = mPending[i];
+                if (inString)
+                {
+                    if (c == '\\')
+                        ++i;
+                    else if (c == '"')
+                        inString = false;
+                }
+                else if (c == '"')
+                    inString = true;
+                else if (c == '{')
+                    ++depth;
+                else if (c == '}' && --depth == 0)
+                {
+                    message = mPending.substr(begin, i + 1 - begin);
+                    mPending.erase(0, i + 1);
+                    return true;
+                }
+            }
+            return false;
+        }
 
         TcpInterface(const TcpInterface &);
         TcpInterface & operator= (const TcpInterface &);
@@ -92,6 +139,9 @@ namespace multislider
             uint64_t time = 0;
             while (time <= timeoutMilliseconds) {
 
+                if (takeMessage(message))
+                    break;
+
                 // Kept, this is called for every picture.
                 static std::vector<char> buf(MAX_BUFFER_SIZE, 0);
                 size_t recievedTotal = 0;
@@ -106,8 +156,10 @@ namespace multislider
 
                 if (status == sf::Socket::Done)
                 {
-                    message = std::string(buf.begin(), buf.begin() + recievedTotal);
-                    break;
+                    mPending.append(buf.begin(), buf.begin() + recievedTotal);
+                    if (mPending.size() > MAX_BUFFER_SIZE)
+                        throw RuntimeError("TcpInterface[tryReceive]: too long a message");
+                    continue;
                 }
 
                 if (status == sf::Socket::Disconnected || status == sf::Socket::Error)

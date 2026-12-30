@@ -18,7 +18,7 @@ namespace ServerFinder
     std::string getSaved();
     void save(const std::string& address);
 
-    /** The one to put into the box: the last one if it is up, one at home, the last one after all. */
+    /** The one to put into the box: the last one if it is up, one at home, the public one. */
     std::string find(unsigned short port);
 }
 
