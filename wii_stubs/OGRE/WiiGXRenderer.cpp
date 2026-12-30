@@ -1,3 +1,4 @@
+#include <algorithm>
 /*
  * Wii GX Renderer - Based on devkitPro triangle example
  */
@@ -333,6 +334,71 @@ namespace WiiGX
     static vu32 sRetraces = 0;
     static float sCameraAt[3] = {0.0f, 0.0f, 0.0f};
 
+    // Antialiasing. The GPU takes three samples of each pixel only when its picture is at most 264 lines high, so a
+    // race is drawn in two halves. The first is drawn as the game goes along, and all that the game sends is kept;
+    // the second is the same again, one set of lines further down. Lists of the track and the cars that are out of
+    // sight in one half are left out of it.
+    static const int kHalfLines = 242;// 240 shown, and 2 of the other half for the filter
+    static const int kLowerStart = 238;
+    static const u32 kTapeBytes = 512u * 1024u;
+    struct TapeStep { void* data; u32 size; u8 halves; };
+    static bool sSmooth = true;// what the player chose
+    static bool sSmoothNow = false;// how the GPU is set
+    static bool sTaping = false;
+    static u8* sTape = NULL;
+    static u32 sTapeUsed = 0, sTapeMost = 0;
+    static std::vector<TapeStep> sSteps;
+    static u32 sCornersDrawn = 0;
+
+    void Renderer::setSmooth(bool on) { sSmooth = on; }
+    bool Renderer::smooth() { return sSmooth; }
+
+    static void openTape()
+    {
+        GX_BeginDispList(sTape + sTapeUsed, kTapeBytes - sTapeUsed);
+    }
+
+    static void playList(void* data, u32 size, u8 halves)
+    {
+        if(sTaping)
+        {
+            const TapeStep step = {data, size, halves};
+            sSteps.push_back(step);
+        }
+        if(halves & 1u)
+            GX_CallDispList(data, size);
+    }
+
+    static void closeTape()
+    {
+        const u32 size = GX_EndDispList();
+        if(size == 0u || sTapeUsed + size + 64u * 1024u > kTapeBytes)
+        {
+            // Never seen; the rest of this frame would not fit, so the game goes on without antialiasing.
+            WiiDebugLog("[SMOOTH] a frame of more than %u bytes: antialiasing is off\n", static_cast<unsigned int>(sTapeUsed));
+            sSmooth = false;
+            if(size == 0u)
+                return;
+        }
+        playList(sTape + sTapeUsed, size, 3u);
+        sTapeUsed += size;
+        sTapeMost = std::max(sTapeMost, sTapeUsed);
+    }
+
+    // Lists cannot hold lists: what the game sends stops being kept while one is played.
+    struct TapePause
+    {
+        TapePause() { if(sTaping) closeTape(); }
+        ~TapePause() { if(sTaping) openTape(); }
+    };
+
+    // GX_DrawDone() on its own would be kept with the frame, and waited for without end.
+    void Renderer::waitForGpu()
+    {
+        TapePause pause;
+        GX_DrawDone();
+    }
+
     static void onRetrace(u32)
     {
         sRetraces = sRetraces + 1;
@@ -451,6 +517,7 @@ namespace WiiGX
     
 #if defined(X360)
     void Renderer::init() { XenosVideo::open(); }
+    void Renderer::waitForGpu() { GX_DrawDone(); }
 #else
     void Renderer::init()
     {
@@ -611,6 +678,9 @@ namespace WiiGX
         GX_LoadProjectionMtx(projection, GX_PERSPECTIVE);
     }
     
+    // From libogc's modes with antialiasing: in twelfths of a pixel, for each of four pixels.
+    static u8 kSamples[12][2] = {{3, 2}, {9, 6}, {3, 10}, {3, 2}, {9, 6}, {3, 10}, {9, 2}, {3, 6}, {9, 10}, {9, 2}, {3, 6}, {9, 10}};
+
     void Renderer::beginFrame()
     {
         if (!sScreenMode) {
@@ -619,6 +689,46 @@ namespace WiiGX
         GX_SetDrawDone();
         GXColor bg = {mClearColor[0], mClearColor[1], mClearColor[2], 255};
         GX_SetCopyClear(bg, 0x00FFFFFF);
+        // Frames that are never shown leave the GPU as it is.
+        const bool wanted = mFramePresentEnabled ? sSmooth && mTerrainListsBuilt && mGameCameraValid : sSmoothNow;
+        if(wanted && !sTape)
+        {
+            sTape = static_cast<u8*>(memalign(32, kTapeBytes));
+            if(sTape)
+                DCInvalidateRange(sTape, kTapeBytes);
+            else
+                sSmooth = false;
+            sSteps.reserve(4096);
+        }
+        const bool now = wanted && sTape;
+        if(now != sSmoothNow)
+        {
+            // What the GPU holds means nothing in the other format, so it is cleared once.
+            sSmoothNow = now;
+            GX_DrawDone();
+            // 16 bits of depth, spread so that near and far are told apart equally well.
+            GX_SetPixelFmt(now ? GX_PF_RGB565_Z16 : GX_PF_RGB8_Z24, now ? GX_ZC_FAR : GX_ZC_LINEAR);
+            GX_SetCopyFilter(now ? GX_TRUE : GX_FALSE, now ? kSamples : sScreenMode->sample_pattern, GX_TRUE, sScreenMode->vfilter);
+            GX_SetScissor(0, 0, sScreenMode->fbWidth, now ? kHalfLines : sScreenMode->efbHeight);
+            GX_SetScissorBoxOffset(0, 0);
+            GX_SetDispCopySrc(0, 0, sScreenMode->fbWidth, now ? kHalfLines : sScreenMode->efbHeight);
+            GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+            GX_SetColorUpdate(GX_TRUE);
+            int spare = 0;
+            while(spare == sShown || spare == sWaiting)
+                ++spare;
+            GX_CopyDisp(sPictures[spare], GX_TRUE);
+            GX_DrawDone();
+            WiiDebugLog("[SMOOTH] %s\n", now ? "three samples a pixel, in two halves" : "off");
+        }
+        if(sSmoothNow && mFramePresentEnabled)
+        {
+            GX_SetMisc(GX_MT_DL_SAVE_CTX, 0);
+            sSteps.clear();
+            sTapeUsed = 0;
+            sTaping = true;
+            openTape();
+        }
         useSceneViewport();
         GX_InvVtxCache();
         GX_InvalidateTexAll();
@@ -636,17 +746,54 @@ namespace WiiGX
         static u64 sFrameStart = 0, sCpu = 0, sAll = 0, sCpuMax = 0, sAllMax = 0;
         static u32 sFrames = 0, sLate = 0, sLastRetrace = 0;
         static float sWorstAt[3] = {0.0f, 0.0f, 0.0f};
+        const bool halves = sTaping;
+        if(halves)
+        {
+            closeTape();
+            sTaping = false;
+            GX_SetMisc(GX_MT_DL_SAVE_CTX, 1);
+        }
         const u64 cpuDone = gettime();
-        GX_DrawDone();
-        const u64 allDone = gettime();
-
         int next = 0;
         while(next == sShown || next == sWaiting)
             ++next;
-        GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
-        GX_SetColorUpdate(GX_TRUE);
-        GX_CopyDisp(sPictures[next], GX_TRUE);
+        if(halves)
+        {
+            const u16 width = sScreenMode->fbWidth;
+            u8* const picture = static_cast<u8*>(sPictures[next]);
+            static u8 sSpare[2 * 720 * 4] ATTRIBUTE_ALIGN(32);
+            GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+            GX_SetColorUpdate(GX_TRUE);
+            GX_SetDispCopySrc(0, 0, width, kHalfLines);
+            GX_CopyDisp(picture, GX_TRUE);
+
+            GX_SetScissor(0, kLowerStart, width, kHalfLines);
+            GX_SetScissorBoxOffset(0, kLowerStart);
+            for(size_t i = 0; i < sSteps.size(); ++i)
+                if(sSteps[i].halves & 2u)
+                    GX_CallDispList(sSteps[i].data, sSteps[i].size);
+            GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+            GX_SetColorUpdate(GX_TRUE);
+            const u16 extra = 240 - kLowerStart;
+            GX_SetDispCopySrc(0, extra, width, kHalfLines - extra);
+            GX_SetCopyClamp(GX_CLAMP_BOTTOM);// the line above it is there to be filtered with
+            GX_CopyDisp(picture + 240 * VIDEO_PadFramebufferWidth(width) * VI_DISPLAY_PIX_SZ, GX_TRUE);
+            GX_SetCopyClamp(GX_CLAMP_TOP | GX_CLAMP_BOTTOM);
+            // A copy clears only what it copies.
+            GX_SetDispCopySrc(0, 0, width, extra);
+            GX_CopyDisp(sSpare, GX_TRUE);
+            GX_SetScissor(0, 0, width, kHalfLines);
+            GX_SetScissorBoxOffset(0, 0);
+        }
         GX_DrawDone();
+        const u64 allDone = gettime();
+        if(!halves)
+        {
+            GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+            GX_SetColorUpdate(GX_TRUE);
+            GX_CopyDisp(sPictures[next], GX_TRUE);
+            GX_DrawDone();
+        }
         while(sWaiting >= 0)
             VIDEO_WaitVSync();
         const u32 level = IRQ_Disable();
@@ -678,6 +825,9 @@ namespace WiiGX
                 static_cast<unsigned int>(ticks_to_microsecs(sCpu) / sFrames), static_cast<unsigned int>(ticks_to_microsecs(sCpuMax)),
                 static_cast<unsigned int>(ticks_to_microsecs(sAll) / sFrames), static_cast<unsigned int>(ticks_to_microsecs(sAllMax)),
                 sWorstAt[0], sWorstAt[1], sWorstAt[2], static_cast<unsigned int>(sLate));
+            WiiDebugLog("[TIME] antialiasing %s; %u corners of the track a frame; %u bytes kept\n", sSmoothNow ? "on" : "off",
+                static_cast<unsigned int>(sCornersDrawn / sFrames), static_cast<unsigned int>(sTapeMost));
+            sCornersDrawn = sTapeMost = 0;
             sFrames = sLate = 0;
             sCpu = sAll = sCpuMax = sAllMax = 0;
         }
@@ -1175,7 +1325,7 @@ namespace WiiGX
     {
         clearTerrainBuffer();
         WiiParticles::clear();
-        GX_DrawDone();
+        waitForGpu();
         for(std::map<std::string, CarModel>::iterator car = mCars.begin(); car != mCars.end(); ++car)
             for(int part = 0; part < 5; ++part)
                 GX_FreeDispList(car->second.parts[part].data);
@@ -1456,9 +1606,14 @@ namespace WiiGX
     void Renderer::freeTerrainLists()
     {
         if(!mTerrainLists.empty())
-            GX_DrawDone();
+            waitForGpu();
         for(size_t i = 0; i < mTerrainLists.size(); ++i)
+        {
             GX_FreeDispList(mTerrainLists[i].list.data);
+#if !defined(X360)
+            free(mTerrainLists[i].bind.data);
+#endif
+        }
         mTerrainLists.clear();
         mTerrainListsBuilt = false;
     }
@@ -1471,6 +1626,9 @@ namespace WiiGX
         const u32 vertexCount = static_cast<u32>(mTerrainDirectVertices.size() / 3u);
         const u32 indexCount = static_cast<u32>(mTerrainDirectIndices.size());
         u32 untextured = 0, hidden = 0, bytes = 0;
+#if !defined(X360)
+        u32 sent = 0, pieces = 0;
+#endif
         setStaticVertexFormat();
 
         for(size_t b = 0; b < mTerrainChunkBatches.size(); ++b)
@@ -1500,7 +1658,6 @@ namespace WiiGX
             const float* uvs = hasUV ? &mTerrainDirectUVByIndex[batch.uvStart * 2u] : NULL;
 #if defined(X360)
             XenosVideo::keepOrder(out.texture && out.texture->withAlpha);
-#endif
             out.list.data = recordTriangles(batch.indexCount, [&](u32 i)
             {
                 const u32 v = indices[i] < vertexCount ? indices[i] : 0u;
@@ -1515,6 +1672,53 @@ namespace WiiGX
                 else
                     GX_TexCoord2f32(pos[0] / 10.0f, pos[2] / 10.0f);
             }, out.list.size);
+#else
+            // Into pieces, so that what the camera does not see is left out, and strips, which send shared corners once.
+            std::vector<TrackCorner> corners(batch.indexCount / 3u * 3u);
+            for(size_t i = 0; i < corners.size(); ++i)
+            {
+                TrackCorner& c = corners[i];
+                const float* pos = positions + (indices[i] < vertexCount ? indices[i] : 0u) * 3u;
+                for(int k = 0; k < 3; ++k)
+                    c.position[k] = pos[k];
+                const bool lit = colours && out.texture;
+                c.colour[0] = lit ? colours[i].r : shade;
+                c.colour[1] = lit ? colours[i].g : shade;
+                c.colour[2] = lit ? colours[i].b : shade;
+                c.colour[3] = 255;
+                c.uv[0] = uvs ? uvs[i * 2u] * batch.textureScaleU : pos[0] / 10.0f;
+                c.uv[1] = uvs ? uvs[i * 2u + 1u] * batch.textureScaleV : pos[2] / 10.0f;
+            }
+            TrackCutter cutter;
+            cutter.cut(corners, out.texture && out.texture->withAlpha);
+            if(cutter.bytes.empty())
+                continue;
+            out.list.size = cutter.bytes.size();
+            out.list.data = memalign(32, out.list.size);
+            if(out.list.data)
+            {
+                memcpy(out.list.data, &cutter.bytes[0], out.list.size);
+                DCFlushRange(out.list.data, out.list.size);
+                out.pieces.swap(cutter.pieces);
+                sent += cutter.cornersSent;
+                pieces += out.pieces.size();
+                static u8 sBind[2048] ATTRIBUTE_ALIGN(32);
+                DCInvalidateRange(sBind, sizeof(sBind));
+                GX_BeginDispList(sBind, sizeof(sBind));
+                bindTexture(out.texture ? &out.texture->object : NULL);
+                const u32 size = GX_EndDispList();
+                out.bind.data = size ? memalign(32, size) : NULL;
+                if(!out.bind.data)
+                {
+                    free(out.list.data);
+                    continue;
+                }
+                DCInvalidateRange(sBind, sizeof(sBind));
+                memcpy(out.bind.data, sBind, size);
+                DCFlushRange(out.bind.data, size);
+                out.bind.size = size;
+            }
+#endif
             if(!out.list.data)
                 continue;
             bytes += out.list.size;
@@ -1526,6 +1730,9 @@ namespace WiiGX
         WiiDebugLog("[GXLIST] track: %u lists, %u vertices, %u bytes, %u without a texture, %u hidden\n",
             static_cast<unsigned int>(mTerrainLists.size()), static_cast<unsigned int>(indexCount),
             static_cast<unsigned int>(bytes), static_cast<unsigned int>(untextured), static_cast<unsigned int>(hidden));
+#if !defined(X360)
+        WiiDebugLog("[GXLIST] in %u pieces, %u corners\n", static_cast<unsigned int>(pieces), static_cast<unsigned int>(sent));
+#endif
         WiiDebugLog("[GXTEX] track textures: %u KB, %u KB of it smaller sizes\n",
             static_cast<unsigned int>(mTextureBytes / 1024u), static_cast<unsigned int>(mMipBytes / 1024u));
     }
@@ -1538,8 +1745,60 @@ namespace WiiGX
         drawTerrainLists(false);
     }
 
+#if !defined(X360)
+    // The planes round what each half of the picture shows, in the world: a point is inside where all are positive.
+    // Without antialiasing there is one "half", the whole picture.
+    void Renderer::findSight()
+    {
+        const float aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? (16.0f / 9.0f) : (4.0f / 3.0f);
+        const float up = tanf(mGameFovy * 3.14159265f / 360.0f), across = up * aspect;
+        for(int half = 0; half < 2; ++half)
+        {
+            const float first = half ? kLowerStart - 1.0f : 0.0f;
+            const float last = half || !sSmoothNow ? 480.0f : kHalfLines + 1.0f;
+            const float top = 1.0f - 2.0f * (first / 480.0f + mSceneShift), bottom = std::max(1.0f - 2.0f * (last / 480.0f + mSceneShift), -1.0f);
+            const float planes[5][3] = {{1.0f, 0.0f, -across}, {-1.0f, 0.0f, -across}, {0.0f, -1.0f, -top * up}, {0.0f, 1.0f, bottom * up}, {0.0f, 0.0f, -1.0f}};
+            for(int p = 0; p < 5; ++p)
+            {
+                float* out = mSight[half][p];
+                out[3] = 0.0f;
+                for(int k = 0; k < 3; ++k)
+                {
+                    out[k] = planes[p][0] * mGameView[0][k] + planes[p][1] * mGameView[1][k] + planes[p][2] * mGameView[2][k];
+                    out[3] += planes[p][k] * mGameView[k][3];
+                }
+            }
+        }
+    }
+
+    // In which halves a box may be seen: 1 the upper, 2 the lower.
+    u8 Renderer::halvesOf(const float middle[3], const float size[3]) const
+    {
+        u8 seen = 0;
+        for(int half = 0; half < (sSmoothNow ? 2 : 1); ++half)
+        {
+            bool in = true;
+            for(int p = 0; p < 5 && in; ++p)
+            {
+                const float* n = mSight[half][p];
+                in = n[0] * middle[0] + n[1] * middle[1] + n[2] * middle[2] + n[3] +
+                    fabsf(n[0]) * size[0] + fabsf(n[1]) * size[1] + fabsf(n[2]) * size[2] >= 0.0f;
+            }
+            if(in)
+                seen |= static_cast<u8>(1u << half);
+        }
+        return seen;
+    }
+
+    static std::vector<std::pair<size_t, u8> > sSeen;
+#endif
+
     void Renderer::drawTerrainLists(bool seeThrough)
     {
+#if !defined(X360)
+        if(!seeThrough)
+            findSight();
+#endif
         setStaticVertexFormat();
 #if defined(X360)
         if(!seeThrough)
@@ -1554,6 +1813,7 @@ namespace WiiGX
             GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
             GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
         }
+#if defined(X360)
         for(size_t i = 0; i < mTerrainLists.size(); ++i)
         {
             GXTexture* texture = mTerrainLists[i].texture;
@@ -1562,6 +1822,39 @@ namespace WiiGX
             bindTexture(texture ? &texture->object : NULL);
             GX_CallDispList(mTerrainLists[i].list.data, mTerrainLists[i].list.size);
         }
+#else
+        GXTexture* last = NULL;
+        {
+            TapePause pause;
+            for(size_t i = 0; i < mTerrainLists.size(); ++i)
+            {
+                const TerrainList& part = mTerrainLists[i];
+                if((part.texture && part.texture->withAlpha) != seeThrough)
+                    continue;
+                u8 any = 0;
+                sSeen.clear();
+                for(size_t p = 0; p < part.pieces.size(); ++p)
+                    if(const u8 halves = halvesOf(part.pieces[p].middle, part.pieces[p].half))
+                    {
+                        sSeen.push_back(std::make_pair(p, halves));
+                        any |= halves;
+                    }
+                if(!any)
+                    continue;
+                playList(part.bind.data, part.bind.size, any);
+                last = part.texture;
+                for(size_t p = 0; p < sSeen.size(); ++p)
+                {
+                    const TrackPiece& piece = part.pieces[sSeen[p].first];
+                    const u8 halves = sSeen[p].second;
+                    playList(static_cast<u8*>(part.list.data) + piece.start, piece.size, halves);
+                    sCornersDrawn += piece.size / sizeof(TrackCorner) * ((halves & 1u) + (halves >> 1));
+                }
+            }
+        }
+        // GX does not know what the lists above have set.
+        bindTexture(last ? &last->object : NULL);
+#endif
     }
 
     void Renderer::addCarArm(const std::string& car, int wheel, const float point[3])
@@ -1599,7 +1892,7 @@ namespace WiiGX
         DisplayList& list = mCars[car].parts[part];
         if(list.data)
         {
-            GX_DrawDone();
+            waitForGpu();
             GX_FreeDispList(list.data);
         }
         // Triangles that move are kept out of the list and drawn from their corners each frame.
@@ -1609,6 +1902,7 @@ namespace WiiGX
         fixed.reserve(vd->vertexCount);
         if(part == 0)
             arms.clear();
+        float reach = 0.0f;
         for(u32 first = 0; first + 2u < vd->vertexCount; first += 3u)
         {
             ArmVertex corner[3];
@@ -1623,6 +1917,7 @@ namespace WiiGX
                 if(normalElement) normalElement->baseVertexPointerToElement(base, &normal);
                 if(uvElement) uvElement->baseVertexPointerToElement(base, &uv);
                 corner[c].wheel = -1;
+                reach = std::max(reach, sqrtf(pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]));
                 for(int k = 0; k < 3; ++k)
                 {
                     corner[c].position[k] = pos[k];
@@ -1662,6 +1957,7 @@ namespace WiiGX
             GX_TexCoord2f32(uv ? uv[0] : 0.0f, uv ? uv[1] : 0.0f);
         }, list.size, GX_VTXFMT3, kCarVertexBytes);
         vb->unlock();
+        mCars[car].reach[part] = reach + 2.0f;// the arms move
         WiiDebugLog("[CARMESH] %s part %d: %u vertices, %u of them move\n", car.c_str(), part,
             static_cast<unsigned int>(vd->vertexCount), static_cast<unsigned int>(part == 0 ? arms.size() : 0u));
     }
@@ -1966,6 +2262,13 @@ namespace WiiGX
         for(int i = 0; i < 3; ++i)
             if(!isFinite(position[i])) return;
 
+#if !defined(X360)
+        const float reach = found->second.reach[part];
+        const float round[3] = {reach, reach, reach};
+        const u8 halves = halvesOf(position, round);
+        if(!halves)
+            return;
+#endif
         Mtx model, modelView;
         makeTransform(model, Ogre::Quaternion(q[0], q[1], q[2], q[3]), Ogre::Vector3(position[0], position[1], position[2]));
         guMtxConcat(mGameView, model, modelView);
@@ -1985,7 +2288,14 @@ namespace WiiGX
             GX_SetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_TEXC, GX_CC_RASC, GX_CC_ZERO);
             GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2, GX_TRUE, GX_TEVPREV);
         }
+#if defined(X360)
         GX_CallDispList(list.data, list.size);
+#else
+        {
+            TapePause pause;
+            playList(list.data, list.size, halves);
+        }
+#endif
 
         const std::vector<ArmVertex>& arms = found->second.arms;
         if(part == 0 && !arms.empty())
@@ -2033,7 +2343,12 @@ namespace WiiGX
         GX_SetCurrentMtx(GX_PNMTX0);
         GXTexture* skin = getTexture("OriginalArrow", true);
         bindTexture(skin ? &skin->object : NULL);
+#if defined(X360)
         GX_CallDispList(found->second.parts[0].data, found->second.parts[0].size);
+#else
+        TapePause pause;
+        playList(found->second.parts[0].data, found->second.parts[0].size, 3u);
+#endif
     }
 
     void Renderer::setTerrainTextureName(const std::string& textureName)

@@ -29,6 +29,10 @@ namespace Ogre
 #define WIIGX_MAX_MESHES 100
 #define WIIGX_FRAMERATE 60
 
+#if !defined(X360)
+#include "WiiTrackPieces.h"
+#endif
+
 namespace WiiGX
 {
     struct Vec3 {
@@ -83,10 +87,18 @@ namespace WiiGX
         void shutdown();
         void beginFrame();
         void endFrame();
+        // Before what the GPU may still be reading is freed.
+        static void waitForGpu();
         void setFramePresentEnabled(bool enable);
         // How many times the TV has started a new picture. The clock for the game's steps.
         static u32 retraces();
         
+#if !defined(X360)
+        // Antialiasing in races, from the next frame.
+        static void setSmooth(bool on);
+        static bool smooth();
+#endif
+
         void setClearColor(u8 r, u8 g, u8 b, u8 a);
         void presentProbeColor(u8 r, u8 g, u8 b, u8 a = 255);
         void clearBuffers();
@@ -270,6 +282,10 @@ namespace WiiGX
         {
             DisplayList list;
             GXTexture* texture;
+#if !defined(X360)
+            std::vector<TrackPiece> pieces;
+            DisplayList bind;// sets the texture
+#endif
         };
 
         GXTexture* getTexture(const std::string& name, bool clamp);
@@ -279,6 +295,11 @@ namespace WiiGX
         void drawTerrainLists(bool seeThrough);
 
         void applyFog();
+#if !defined(X360)
+        void findSight();
+        u8 halvesOf(const float middle[3], const float size[3]) const;
+        float mSight[2][5][4];
+#endif
 
         float mSceneShift;
         struct Light { float position[3]; float rgb[3]; float rangeIn, rangeOut; };
@@ -303,6 +324,7 @@ namespace WiiGX
         struct CarModel
         {
             DisplayList parts[5];
+            float reach[5];// from the middle to the furthest corner
             std::vector<float> shadow;
             std::vector<ArmPoint> armPoints;
             std::vector<ArmVertex> arms;//triangles of the body with a corner that moves

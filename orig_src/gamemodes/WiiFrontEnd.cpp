@@ -29,7 +29,7 @@
 #if defined(X360)
 #define VERSION "TEST 8"
 #else
-#define VERSION "BUILD 8"
+#define VERSION "BUILD 9"
 #endif
 #if defined(X360)
 #include <xsdk/xam.h>
@@ -275,6 +275,8 @@ namespace WiiFrontEnd
             fprintf(f, "%d %s\n", c.champLevel, drivers[c.champDriver].c_str());
 #if defined(X360)
             fprintf(f, "antialiasing %d\nshadows %d\n", XenosVideo::antialiasing(), XenosVideo::realShadows() ? 1 : 0);
+#else
+            fprintf(f, "antialiasing %d\n", WiiGX::Renderer::smooth() ? 1 : 0);
 #endif
             fclose(f);
         }
@@ -313,6 +315,9 @@ namespace WiiFrontEnd
                     XenosVideo::setAntialiasing(v[0]);
                 if(fscanf(f, " shadows %d", &v[0]) == 1)
                     XenosVideo::setRealShadows(v[0] != 0);
+#else
+                if(fscanf(f, " antialiasing %d", &v[0]) == 1)
+                    WiiGX::Renderer::setSmooth(v[0] != 0);
 #endif
             }
             fclose(f);
@@ -1040,6 +1045,8 @@ namespace WiiFrontEnd
 #if defined(X360)
             rows.push_back(RowSmooth);
             rows.push_back(RowShadows);
+#else
+            rows.push_back(RowSmooth);
 #endif
             const int startRow = static_cast<int>(rows.size());
             rows.push_back(RowStart);
@@ -1095,6 +1102,8 @@ namespace WiiFrontEnd
 #if defined(X360)
                     case RowSmooth: XenosVideo::setAntialiasing(cycle(XenosVideo::antialiasing(), by, 0, 2)); break;
                     case RowShadows: XenosVideo::setRealShadows(!XenosVideo::realShadows()); break;
+#else
+                    case RowSmooth: WiiGX::Renderer::setSmooth(!WiiGX::Renderer::smooth()); break;
 #endif
                     default: break;
                     }
@@ -1207,6 +1216,8 @@ namespace WiiFrontEnd
 #if defined(X360)
                     case RowSmooth: value = XenosVideo::antialiasing() == 0 ? "OFF" : XenosVideo::antialiasing() == 1 ? "2X" : "4X"; break;
                     case RowShadows: value = XenosVideo::realShadows() ? "REAL" : "SIMPLE"; break;
+#else
+                    case RowSmooth: value = WiiGX::Renderer::smooth() ? "ON" : "OFF"; break;
 #endif
                     default: break;
                     }

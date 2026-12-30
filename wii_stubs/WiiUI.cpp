@@ -292,7 +292,7 @@ namespace WiiUI
 
     void freeImages()
     {
-        GX_DrawDone();
+        WiiGX::Renderer::waitForGpu();
         for(std::map<std::string, Image*>::iterator i = sImages.begin(); i != sImages.end(); ++i)
             if(i->second)
             {
