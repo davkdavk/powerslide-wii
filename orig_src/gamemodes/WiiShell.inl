@@ -488,23 +488,31 @@
                 const std::vector<std::string> cup = champion() ? championshipTracks(mGs, level) : std::vector<std::string>();
                 const size_t next = resume ? mGs.getChampionship().getCurrentTrack() : 0;
                 const int track = champion() ? trackIndex(cup.empty() ? "" : cup[std::min(next, cup.size() - 1)]) : c.track;
+                // The same drivers that the race will have, each in its place.
+                const int others = race ? (resume ? sRunning.opponents : c.opponents) : 0;
+                const std::string asked = driver + number(level) + " " + number(others);
+                if(asked != mGridFor)
+                {
+                    mGridFor = asked;
+                    const size_t before = mGs.getAICountInRace();
+                    std::vector<size_t> slots;
+                    mGs.setRaceParameters(kTracks[track].name, static_cast<AIStrength>(level), c.laps);
+                    mGs.setAICountInRace(others);
+                    mGrid = others ? RacingGridGeneration().generate(mGs, std::vector<std::string>(1, driver), slots) : std::vector<std::string>();
+                    mGs.setAICountInRace(before);
+                }
                 open("RACE");
                 const int cars = race ? 1 + (resume ? sRunning.opponents : c.opponents) : 1;
                 for(int q = 0; q < 12; ++q)
                 {
                     // Two rows, as on the track. The player starts from the back.
                     const float x = (q / 2) * 100.0f + (q % 2 ? 40.0f : 0.0f) + 10.0f, y = q % 2 ? 199.0f : 49.0f;
-                    if(q == cars - 1)
-                    {
-                        std::string face = driverIcon(mGs, driver);
-                        face = "char" + face.substr(3);
-                        size_t size = 0;
-                        image(load("gameshell/" + (WiiFiles::find("data/gameshell/" + face, size) ? face : driverIcon(mGs, driver))), x, y, 83, 130, shut ? 0x606060FF : kWhite);
-                    }
-                    else if(q < cars)
-                        image(load("gameshell/grid" + number(q) + ".bmp"), x, y, 83, 130, 0xFFFFFFFF);
-                    if(q < cars && q != cars - 1)
-                        text(Big, x + 41, y + 52, 24, number(q + 1), 0x00000070, Center);
+                    if(q >= cars)
+                        continue;
+                    const std::string who = q == cars - 1 ? driver : q < static_cast<int>(mGrid.size()) ? mGrid[q] : driver;
+                    const std::string icon = driverIcon(mGs, who), face = "char" + icon.substr(3);
+                    size_t size = 0;
+                    image(load("gameshell/" + (WiiFiles::find("data/gameshell/" + face, size) ? face : icon)), x, y, 83, 130, q == cars - 1 && shut ? 0x606060FF : kWhite);
                 }
                 fitText(Big, 20, 12, 15, 290, proper(trackTitle(mGs, track)), kOver);
                 fitText(Big, 400, 14, 13, 225, proper(champion() ? std::string("CHAMPIONSHIP, ") + kLevels[level] : trial() ? std::string("TIME TRIAL") :
@@ -580,7 +588,8 @@
             const std::vector<std::string>& mDrivers;
             int mPage, mSeen, mReached = 0, mDeep = 0;
             bool mGoOn = true;
-            std::string mTitle;
+            std::string mTitle, mGridFor;
+            std::vector<std::string> mGrid;
             static int sPage;
             static int sRow[IconCount];
             static GameMode sKind;
