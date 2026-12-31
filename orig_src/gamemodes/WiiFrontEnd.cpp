@@ -27,9 +27,9 @@
 #endif
 // Shown under the title, so that there is no doubt which one is running. Goes up with every one handed out.
 #if defined(X360)
-#define VERSION "TEST 8"
+#define VERSION "TEST 9"
 #else
-#define VERSION "BUILD 9"
+#define VERSION "BUILD 10"
 #endif
 #if defined(X360)
 #include <xsdk/xam.h>
@@ -865,15 +865,6 @@ namespace WiiFrontEnd
             freeImages();
         }
 
-        enum MainRow
-        {
-            MainSingle, MainChampionship, MainTrial,
-#if defined(POWERSLIDE_ONLINE)
-            MainOnline,
-#endif
-            MainRecords, MainQuit, MainCount
-        };
-
         // The original's icons in the black squares, at its positions. Each picture holds four 83 line
         // states: normal, pointed at, chosen, not available. The first shows the mode, as in the original.
         enum Icon { IconMode, IconTrack, IconDriver, IconOptions, IconRace, IconExit, IconCount };
@@ -893,53 +884,6 @@ namespace WiiFrontEnd
         {
             rect(0, 370, 640, 20, kDark);
             text(Small, 320, 374, 12, value, kDim, Center);
-        }
-
-        MainRow mainScreen()
-        {
-            static int row = 0;
-            const char* const names[MainCount] = {"SINGLE RACE", "CHAMPIONSHIP", "TIME TRIAL",
-#if defined(POWERSLIDE_ONLINE)
-                "MULTIPLAYER",
-#endif
-                "BEST LAPS", "QUIT"};
-            const char* const symbols[MainCount] = {"single", "champ", "time",
-#if defined(POWERSLIDE_ONLINE)
-                "single",
-#endif
-                "single", "single"};
-            const float step = 250.0f / MainCount;
-            for(;;)
-            {
-                const WiiInput::Controls in = readControls();
-                if(in.up || in.down)
-                {
-                    row = cycle(row, in.down ? 1 : -1, 0, MainCount - 1);
-                    WiiSound::play(WiiSound::MenuMove);
-                }
-                if(in.accept || in.pause)
-                {
-                    WiiSound::play(WiiSound::MenuPick);
-                    break;
-                }
-                beginScreen();
-                background();
-                text(Big, 320, 38, 40, "POWERSLIDE", kWhite, Center);
-                text(Small, 320, 84, 14, VERSION, kDim, Center);
-                for(int i = 0; i < MainCount; ++i)
-                {
-                    const float y = 108 + i * step;
-                    rect(150, y, 340, step - 7, i == row ? kButton : kDark);
-                    text(Big, 320, y + (step - 28) / 2, 21, names[i], i == row ? kWhite : kDim, Center);
-                }
-                hint("UP/DOWN: CHOOSE    " PICK);
-                // The best laps are among the options in the original.
-                iconBar(symbols[row], row == MainRecords ? IconOptions : row == MainQuit ? IconExit : IconMode,
-                    (1u << IconTrack) | (1u << IconDriver) | (1u << IconRace));
-                endScreen();
-            }
-            freeImages();
-            return static_cast<MainRow>(row);
         }
     }
 
@@ -1018,268 +962,7 @@ namespace WiiFrontEnd
 
     namespace
     {
-        enum Row { RowContinue, RowTrack, RowLevel, RowDriver, RowOpponents, RowLaps, RowGears, RowUnits, RowSmooth, RowShadows, RowStart, RowExit };
-
-        // The race setup. The three modes share it, each with its own rows. False to go back.
-        bool setup(GameState& gs, GameMode mode, const std::vector<std::string>& drivers)
-        {
-            Choice& c = sChoice;
-            const bool champion = mode == ModeRaceChampionship, trial = mode == ModeRaceTimetrial;
-            const int reached = std::min(static_cast<int>(gs.getPlayerData().level), 3);
-            if(trial && !timed(c.track))
-                c.track = 0;
-
-            std::vector<Row> rows;
-            if(champion && sRunning.on)
-                rows.push_back(RowContinue);
-            rows.push_back(champion ? RowLevel : RowTrack);
-            rows.push_back(RowDriver);
-            if(mode == ModeRaceSingle)
-                rows.push_back(RowLevel);
-            if(!trial)
-                rows.push_back(RowOpponents);
-            if(mode == ModeRaceSingle)
-                rows.push_back(RowLaps);
-            rows.push_back(RowGears);
-            rows.push_back(RowUnits);
-#if defined(X360)
-            rows.push_back(RowSmooth);
-            rows.push_back(RowShadows);
-#else
-            rows.push_back(RowSmooth);
-#endif
-            const int startRow = static_cast<int>(rows.size());
-            rows.push_back(RowStart);
-            rows.push_back(RowExit);
-            const int last = startRow + 1;
-            const char* const labels[] = {"", "TRACK", "LEVEL", "DRIVER", "OPPONENTS", "LAPS", "GEARS", "SPEED IN", "ANTIALIASING", "CAR SHADOWS", "", "EXIT"};
-            const char* const name = champion ? "CHAMPIONSHIP" : trial ? "TIME TRIAL" : "SINGLE RACE";
-            const char* const start = champion ? sRunning.on ? "START A NEW ONE" : "START" : trial ? "START TRIAL" : "START RACE";
-
-            // Each mode comes back to the row it was left on.
-            static int sRows[3] = {0, 0, 0};
-            int& row = sRows[champion ? 1 : trial ? 2 : 0];
-            row = champion && sRunning.on ? 0 : std::min(row, last);
-            int& driverChoice = champion ? c.champDriver : c.driver;
-            int& levelChoice = champion ? c.champLevel : c.level;
-
-            // Big pictures of drivers are dropped as others are looked at, to bound memory.
-            int picturesShown = 0;
-            Image* lastPicture = NULL;
-
-            for(;;)
-            {
-                const WiiInput::Controls in = readControls();
-                if(in.back)
-                {
-                    WiiSound::play(WiiSound::MenuPick);
-                    freeImages();
-                    return false;
-                }
-                if(in.pause)
-                {
-                    // HOME or + on the menu: nothing to pause, so it moves to START.
-                    row = startRow;
-                }
-                if(in.up || in.down)
-                {
-                    row = cycle(row, in.down ? 1 : -1, 0, last);
-                    WiiSound::play(WiiSound::MenuMove);
-                }
-                const int by = in.right ? 1 : in.left ? -1 : 0;
-                const Row at = rows[row];
-                if(by && at < RowStart && at != RowContinue)
-                {
-                    switch(at)
-                    {
-                    case RowTrack: do c.track = cycle(c.track, by, 0, kTrackCount - 1); while(trial && !timed(c.track)); break;
-                    case RowDriver: driverChoice = cycle(driverChoice, by, 0, static_cast<int>(drivers.size()) - 1); break;
-                    case RowLevel: levelChoice = cycle(levelChoice, by, 0, 3); break;
-                    case RowOpponents: c.opponents = cycle(c.opponents, by, 3, 11); break;
-                    case RowLaps: c.laps = cycle(c.laps, by, 1, 10); break;
-                    case RowGears: c.gears = !c.gears; break;
-                    case RowUnits: c.units = !c.units; break;
-#if defined(X360)
-                    case RowSmooth: XenosVideo::setAntialiasing(cycle(XenosVideo::antialiasing(), by, 0, 2)); break;
-                    case RowShadows: XenosVideo::setRealShadows(!XenosVideo::realShadows()); break;
-#else
-                    case RowSmooth: WiiGX::Renderer::setSmooth(!WiiGX::Renderer::smooth()); break;
-#endif
-                    default: break;
-                    }
-                    WiiSound::play(WiiSound::MenuMove);
-                }
-
-                const std::string driver = drivers[driverChoice];
-                // The original locks these in every mode. Here only the championship does, as single races
-                // on the Wii have always had everything open.
-                const int driverNeeds = champion ? driverLevel(gs, driver) : 0;
-                const bool levelLocked = champion && levelChoice > reached, driverLocked = driverNeeds > reached;
-                if(in.accept)
-                {
-                    WiiSound::play(WiiSound::MenuPick);
-                    if(at == RowExit)
-                        exit(0);
-                    if(at == RowContinue || (at == RowStart && !levelLocked && !driverLocked))
-                        break;
-                    row = at == RowStart ? levelLocked ? 0 : 1 : startRow;
-                    if(champion && sRunning.on && at == RowStart)
-                        ++row;
-                }
-
-                const Row here = rows[row];
-                const bool race = kTracks[c.track].race;
-                beginScreen();
-                background();
-                title("POWERSLIDE", name);
-
-                Image* picture = NULL;
-                if(here == RowDriver)
-                {
-                    picture = driverPicture(gs, driver);
-                    const float ph = 248.0f, pw = height(picture) ? ph * width(picture) / height(picture) : 0.0f;
-                    const float fit = pw > 264.0f ? 264.0f / pw : 1.0f;
-                    rect(kLeft, 70, 268, 252, kDark);
-                    image(picture, kLeft + 2 + (264 - pw * fit) / 2, 72 + (248 - ph * fit) / 2, pw * fit, ph * fit, driverLocked ? 0x606060FF : kWhite);
-                    if(driverLocked)
-                        text(Big, kLeft + 134, 190, 30, "LOCKED", kRed, Center);
-                    fitText(Big, kLeft, 328, 19, 268, driverTitle(driver), kWhite);
-                    text(Small, kLeft, 352, 14, carTitle(gs, driver), kDim);
-                }
-                else if(champion)
-                {
-                    const int level = here == RowContinue ? sRunning.level : levelChoice;
-                    const std::vector<std::string> tracks = championshipTracks(gs, level);
-                    rect(kLeft, 70, 268, 252, kDark);
-                    image(load("gameshell/lcup.bmp"), kLeft + 2, 72, 264, 248, level > reached ? 0x606060FF : 0xE0E0E0FF);
-                    text(Big, kLeft + 14, 86, 20, kLevels[level], kWhite);
-                    if(level > reached)
-                        text(Big, kLeft + 254, 86, 20, "LOCKED", kRed, Right);
-                    else if(gs.getPlayerData().fruit[level])
-                        text(Big, kLeft + 254, 86, 20, "WON", kOrange, Right);
-                    for(size_t i = 0; i < tracks.size(); ++i)
-                    {
-                        const bool done = here == RowContinue && i < gs.getChampionship().getCurrentTrack();
-                        const bool next = here == RowContinue && i == gs.getChampionship().getCurrentTrack();
-                        const u32 colour = done || level > reached ? kDim : next ? kOrange : kWhite;
-                        text(Small, kLeft + 30, 122 + i * 26.0f, 16, number(i + 1), colour, Right);
-                        text(Small, kLeft + 42, 122 + i * 26.0f, 16, trackTitle(gs, trackIndex(tracks[i])), colour);
-                        if(done)
-                            text(Small, kLeft + 254, 122 + i * 26.0f, 16, "DONE", colour, Right);
-                    }
-                    fitText(Small, kLeft, 332, 15, 268, driverTitle(here == RowContinue ? sRunning.driver : driver) + "  -  " +
-                        carTitle(gs, here == RowContinue ? sRunning.driver : driver), kDim);
-                }
-                else
-                {
-                    rect(kLeft, 70, 268, 192, kDark);
-                    image(load("gameshell/track" + number(kTracks[c.track].picture) + ".bmp"), kLeft + 2, 72, 264, 188);
-                    text(Big, kLeft, 276, 22, trackTitle(gs, c.track), kWhite);
-                    if(timed(c.track))
-                        text(Small, kLeft, 304, 15, "BEST LAP  " + clock(recordTime(gs, kTracks[c.track].name)), kDim);
-                    if(!race && !trial)
-                        text(Small, kLeft, timed(c.track) ? 350 : 304, 15, "FREE DRIVING, NO OPPONENTS", kDim);
-                    fitText(Small, kLeft, 327, 15, 268, driverTitle(driver) + "  -  " + carTitle(gs, driver), kDim);
-                }
-                if(picture && picture != lastPicture)
-                {
-                    lastPicture = picture;
-                    ++picturesShown;
-                }
-
-                for(int i = 0; i <= last; ++i)
-                {
-                    const float y = 80 + i * (last > 10 ? 24.5f : last > 9 ? 26.5f : last > 8 ? 29.0f : 32.0f) + (i >= startRow ? 5.0f : 0.0f);
-                    const bool lit = i == row, button = rows[i] >= RowStart || rows[i] == RowContinue;
-                    if(lit)
-                        rect(318, y - 8, 290, last > 9 ? 27 : 31, button ? kButton : kRowBack);
-                    if(button)
-                    {
-                        const std::string value = rows[i] == RowExit ? labels[RowExit] : rows[i] == RowStart ? start :
-                            "CONTINUE: RACE " + number(gs.getChampionship().getCurrentTrack() + 1);
-                        fitText(Big, 463, y - 2, 21, 274, value, rows[i] == RowStart && (levelLocked || driverLocked) ? kDim : kWhite, Center);
-                        continue;
-                    }
-                    const bool used = champion || trial || race || (rows[i] != RowLevel && rows[i] != RowOpponents && rows[i] != RowLaps);
-                    const bool locked = (rows[i] == RowLevel && levelLocked) || (rows[i] == RowDriver && driverLocked);
-                    text(Small, 326, y, 15, labels[rows[i]], lit ? kWhite : kDim);
-                    std::string value;
-                    switch(rows[i])
-                    {
-                    case RowTrack: value = trackTitle(gs, c.track); break;
-                    case RowDriver: value = driverTitle(driver); break;
-                    case RowLevel: value = kLevels[levelChoice]; break;
-                    case RowOpponents: value = number(c.opponents); break;
-                    case RowLaps: value = number(c.laps); break;
-                    case RowGears: value = c.gears ? "AUTOMATIC" : "MANUAL"; break;
-                    case RowUnits: value = c.units ? "KM/H" : "MPH"; break;
-#if defined(X360)
-                    case RowSmooth: value = XenosVideo::antialiasing() == 0 ? "OFF" : XenosVideo::antialiasing() == 1 ? "2X" : "4X"; break;
-                    case RowShadows: value = XenosVideo::realShadows() ? "REAL" : "SIMPLE"; break;
-#else
-                    case RowSmooth: value = WiiGX::Renderer::smooth() ? "ON" : "OFF"; break;
-#endif
-                    default: break;
-                    }
-                    if(!used)
-                        value = "-";
-                    fitText(Big, 514, y - 1, 17, 148, value, locked ? kRed : lit ? kOrange : kWhite, Center);
-                    if(lit && used)
-                    {
-                        text(Big, 430, y - 1, 17, "<", kOrange, Center);
-                        text(Big, 598, y - 1, 17, ">", kOrange, Center);
-                    }
-                }
-                const int needs = levelLocked ? levelChoice : driverLocked ? driverNeeds : 0;
-                if(needs > 3)
-                    text(Small, 326, 338, 14, "LOCKED", kRed);
-                else if(needs > 0)
-                {
-                    text(Small, 326, 336, 14, std::string(levelLocked ? "THIS LEVEL" : "THIS DRIVER") + " IS LOCKED.", kRed);
-                    text(Small, 326, 353, 14, std::string("WIN THE ") + kLevels[needs - 1] + " LEVEL FIRST.", kRed);
-                }
-                hint("UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    " PICK "    " GO_BACK);
-                iconBar(champion ? "champ" : trial ? "time" : "single",
-                    here == RowTrack ? IconTrack : here == RowDriver ? IconDriver : here == RowGears || here == RowUnits || here == RowSmooth || here == RowShadows ? IconOptions :
-                    here == RowStart || here == RowContinue ? IconRace : here == RowExit ? IconExit : IconMode,
-                    champion ? 1u << IconTrack : 0u);
-                endScreen();
-
-                if(picturesShown > 12)
-                {
-                    picturesShown = 0;
-                    lastPicture = NULL;
-                    freeImages();
-                }
-            }
-
-            const bool resume = rows[row] == RowContinue, race = kTracks[c.track].race;
-            gs.setTransmissionType(c.gears ? trAuto : trManual);
-            gs.setKMPh(c.units != 0);
-            gs.setAICount(resume ? sRunning.opponents : c.opponents);
-            gs.getPlayerCar().setCharacterName(resume ? sRunning.driver : drivers[driverChoice]);
-            if(champion)
-            {
-                // The switcher picks the track, from the number of races done.
-                gs.setRaceParameters(kTracks[c.track].name, static_cast<AIStrength>(resume ? sRunning.level : c.champLevel));
-                if(!resume)
-                {
-                    gs.getChampionship().init();
-                    keepChampionship(gs, true);
-                }
-            }
-            else
-            {
-                // A trial always has the handling and the speedway of the first level, so that times compare.
-                gs.setRaceParameters(kTracks[c.track].name, static_cast<AIStrength>(race && !trial ? c.level : 0), c.laps);
-                gs.setAICountInRace(race && !trial ? c.opponents : 0);
-                checkFiles(gs);
-            }
-            saveChoice(c, drivers);
-            freeImages();
-            return true;
-        }
-    }
+#include "WiiShell.inl"
 
 #if defined(POWERSLIDE_ONLINE)
 #include "WiiOnline.inl"
@@ -1329,24 +1012,14 @@ namespace WiiFrontEnd
         WiiGX::Renderer::getInstance().setClearColor(0, 0, 0, 255);
         for(;;)
         {
-            switch(mainScreen())
-            {
-            case MainSingle: sMode = ModeRaceSingle; break;
-            case MainChampionship: sMode = ModeRaceChampionship; break;
-            case MainTrial: sMode = ModeRaceTimetrial; break;
-            case MainRecords: recordsScreen(gs); continue;
-#if defined(POWERSLIDE_ONLINE)
-            case MainOnline:
-                sDrivers = &sAllDrivers;
-                sAllDrivers = drivers;
-                if(serverScreen(gs))
-                    return ModeRaceMulti;
-                continue;
-#endif
-            default: exit(0);
-            }
-            if(setup(gs, sMode, drivers))
+            if(Shell(gs, drivers).run(sMode))
                 return sMode;
+#if defined(POWERSLIDE_ONLINE)
+            sDrivers = &sAllDrivers;
+            sAllDrivers = drivers;
+            if(serverScreen(gs))
+                return ModeRaceMulti;
+#endif
         }
     }
 
