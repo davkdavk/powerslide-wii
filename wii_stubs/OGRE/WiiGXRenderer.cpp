@@ -269,13 +269,16 @@ static bool isBackdrop(const std::string& texture)
         name.find("_bg_") != std::string::npos || name.compare(0, 3, "bg ") == 0;
 }
 
-// How much a surface mirrors, by what its picture is called: the game has no other word for what things are made of.
+// How much a surface mirrors, by what its picture is called: the game has no other word for what things are made of. Only
+// what is wet, frozen or polished does; dry roads, dirt and concrete do not. The first letters are the track's: al the
+// Alps, rc the city under its grey sky, nu the halls of Nutopia, luge the ice run.
 static float glossOf(const std::string& texture)
 {
     static const struct { const char* word; float gloss; } kWords[] = {
-        {"water", 0.85f}, {"glass", 0.6f}, {"swamp", 0.55f}, {"icey", 0.45f}, {"ice", 0.8f}, {"sewer", 0.5f}, {"dirt", 0.0f}, {"mud", 0.3f}, {"gravel", 0.0f}, {"sand", 0.0f},
-        {"snow", 0.0f}, {"rock", 0.0f}, {"plaza", 0.75f}, {"casino", 0.35f}, {"corp", 0.5f}, {"metal", 0.5f}, {"grill", 0.4f}, {"carparkfloor", 0.5f}, {"ground_road", 0.5f},
-        {"tunnel", 0.5f}, {"road", 0.38f}, {"startline", 0.38f}, {"startfinish", 0.38f}, {"pavement", 0.35f}, {"concrete", 0.2f}, {"tile", 0.2f}, {"final", 0.2f}};
+        {"water", 0.85f}, {"_swamp_road", 0.4f}, {"_icey", 0.45f}, {"_iced", 0.3f}, {"icey_", 0.3f}, {"_ice_snow", 0.45f}, {"_ice.", 0.8f}, {"al_tx_road", 0.2f},
+        {"rc_tx_ground_road", 0.3f}, {"rc_tx_opensewer_ground.", 0.4f}, {"rc_tx_sewer", 0.4f}, {"centreglass", 0.6f}, {"gs3_glass", 0.6f},
+        {"nu_tx_neptuneplaza", 0.75f}, {"nu_tx_plaza", 0.7f}, {"nu_tx_bb_groundfloor", 0.6f}, {"nu_tx_corp", 0.4f}, {"nu_tx_metal", 0.5f}, {"nu_tx_grill", 0.4f},
+        {"nu_tx_tunnel_road", 0.4f}, {"nu_tx_road_ugnd", 0.4f}, {"nu_tx_startfinish", 0.5f}};
     std::string name;
     for(size_t i = 0; i < texture.size(); ++i)
         name += static_cast<char>(tolower(static_cast<unsigned char>(texture[i])));
