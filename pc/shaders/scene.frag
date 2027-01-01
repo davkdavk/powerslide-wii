@@ -9,6 +9,7 @@ layout(push_constant, scalar) uniform Push { Draw draw; } push;
 layout(set = 0, binding = 1) uniform sampler2D u_sun;
 layout(set = 0, binding = 2) uniform sampler2D u_light;
 layout(set = 0, binding = 4) uniform sampler2D u_mirror;
+layout(set = 0, binding = 5) uniform sampler2D u_bounce;
 layout(location = 0) in vec4 v_colour;
 layout(location = 1) in vec2 v_place;
 layout(location = 2) in vec4 v_fog;
@@ -121,6 +122,7 @@ void main()
 		o_colour = vec4(mix(v_colour.rgb, v_fog.rgb, clamp(v_fog.a, 0.0, 1.0)), v_colour.a * c.r);
 		return;
 	}
+	vec3 bare = c.rgb;	// what it is painted with, without any light
 	c = KIND == 2 ? vec4(c.rgb * min(v_colour.rgb * 2.0, vec3(4.0)), 1.0) : c * v_colour;
 	if(SHADE == 1)
 		c.rgb *= 1.0 - 0.75 * shadow(KIND == 2 ? 0.7 : -1.5);
@@ -147,6 +149,16 @@ void main()
 		}
 		else
 			c.rgb *= l.x * l.y;
+		if(SHINE)
+		{
+			// Light that the surroundings and the sky throw on it. The painted light has a little of that in it where it is bright.
+			float painted = dot(v_colour.rgb, vec3(0.3, 0.5, 0.2)) * (KIND == 2 ? 2.0 : 1.0);
+			c.rgb += bare * texelFetch(u_bounce, at, 0).rgb * (0.85 - 0.5 * clamp(painted, 0.0, 1.0)) * sqrt(l.y);
+			c.rgb *= push.draw.fog_colour.a;
+			// So much light would end in flat white: it bends from 0.75 on.
+			vec3 over = max(c.rgb - 0.75, 0.0);
+			c.rgb = min(c.rgb, 0.75) + 0.25 * over / (over + 0.25);
+		}
 	}
 	o_colour = vec4(mix(c.rgb, v_fog.rgb, clamp(v_fog.a, 0.0, 1.0)), c.a);
 }
