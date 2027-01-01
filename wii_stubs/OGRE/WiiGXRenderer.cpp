@@ -282,6 +282,12 @@ static float glossOf(const std::string& texture)
     std::string name;
     for(size_t i = 0; i < texture.size(); ++i)
         name += static_cast<char>(tolower(static_cast<unsigned char>(texture[i])));
+    // What shines itself comes first, as -1.
+    static const char* const kLamps[] = {"halogen", "inner light", "_innerlight", "tunnel_lights", "_lighttga", "_pth_lights", "darkstuff_lights", "vent_lights",
+        "light_lip", "red_lit_lip", "_beam_lit", "blend_neon", "ground_light", "walkway_lights"};
+    for(size_t i = 0; i < sizeof(kLamps) / sizeof(kLamps[0]); ++i)
+        if(name.find(kLamps[i]) != std::string::npos)
+            return -1.0f;
     for(size_t i = 0; i < sizeof(kWords) / sizeof(kWords[0]); ++i)
         if(name.find(kWords[i].word) != std::string::npos)
             return kWords[i].gloss;

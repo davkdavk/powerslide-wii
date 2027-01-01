@@ -27,6 +27,7 @@ namespace Bumps
     {
         int w, h;
         float middle, spread;
+        float colour[3] = {1.0f, 1.0f, 1.0f};// on average, of its brighter half
         std::vector<std::vector<uint8_t> > levels;
         void make(const uint8_t* bright, int width, int height);
     };

@@ -138,6 +138,7 @@ namespace
         u32 picture;
         f32 gloss, deep, toSun[3];
         u64 far;
+        f32 daylight[4], painted[2];
     };
     struct Thing { u64 corners, indices; u32 picture, car; f32 light[3]; u32 pad; };
 
@@ -179,6 +180,25 @@ namespace
     // The track's lists as they were recorded, until finishTrack() has made finer ones of them; those belong to the vertices of the first.
     struct Raw { const Buffer* vertices; std::vector<Vertex> corners; const Bumps::Relief* relief; f32 deep, gloss; bool sky; };
     std::vector<Raw> sRaw;
+    // The lamps of tunnels and halls, in the track's space. Only tracks that were painted dark have them lit.
+    struct Lamp { f32 at[3], size, colour[3], pad; };
+    std::vector<Lamp> sLamps;
+    // What full rays light a track with, instead of what was painted in 1998.
+    struct Day { const char* track; f32 sun[3], sky, exposure, painted[2]; };// painted: what is left of that, in the open and under roofs
+    const Day kDays[] =
+    {
+        {"desert", {2.4f, 2.15f, 1.75f}, 1.1f, 0.5f, {0.08f, 0.5f}},
+        {"dam", {2.6f, 2.3f, 1.85f}, 1.9f, 0.85f, {0.16f, 0.7f}},
+        {"alpine", {1.1f, 1.04f, 0.95f}, 1.7f, 0.62f, {0.1f, 0.6f}},
+        {"luge", {1.6f, 1.5f, 1.35f}, 0.8f, 0.42f, {0.08f, 0.5f}},
+        {"city", {1.6f, 1.48f, 1.25f}, 1.7f, 0.72f, {0.1f, 0.9f}},
+        {"mountain forest", {2.1f, 1.25f, 0.72f}, 3.0f, 0.95f, {0.2f, 0.9f}},
+        {"mineshaft", {2.4f, 1.9f, 1.3f}, 1.5f, 1.3f, {0.3f, 0.4f}},
+        {"nutopia", {0.0f, 0.0f, 0.0f}, 0.5f, 1.5f, {1.0f, 1.0f}},
+        {"stunt", {2.1f, 1.15f, 0.6f}, 2.2f, 1.0f, {0.2f, 0.8f}},
+        {"", {2.4f, 2.2f, 1.8f}, 1.1f, 0.6f, {0.1f, 0.6f}},
+    };
+    Day sDay = kDays[sizeof(kDays) / sizeof(kDays[0]) - 1];
     f32 sGain = 1.0f;// of bounced light: more where the track was painted dark
     std::unordered_map<const Buffer*, List*> sFine;
     bool sTracking = false, sBumps = true;
@@ -863,7 +883,6 @@ namespace
         c->fogColour[0] = sState.fogColour.r / 255.0f;
         c->fogColour[1] = sState.fogColour.g / 255.0f;
         c->fogColour[2] = sState.fogColour.b / 255.0f;
-        c->fogColour[3] = 1.0f + 0.2f * std::max(sGain - 1.0f, 0.0f);// how far the eye opens on a dark track, with full rays
         memcpy(c->view, sState.model, sizeof(Mtx));
         for(int i = 0; i < 6; ++i)
             c->lamp[i][1] = 1.0e6f;// dark, but somewhere, so that its direction can be worked out
@@ -897,6 +916,12 @@ namespace
         c->gloss = sGlossNow;
         c->deep = sDeepNow;
         c->far = sFarNow;
+        if(sRays > 1)
+        {
+            memcpy(c->daylight, sDay.sun, sizeof(sDay.sun));
+            c->daylight[3] = sDay.exposure;
+            memcpy(c->painted, sDay.painted, sizeof(sDay.painted));
+        }
         for(int k = 0; k < 3; ++k)
             c->toSun[k] = sSun.pending ? -sSun.light[2][k] * 200.0f : sState.model[k][1];
         c->picture = sState.texture ? sState.texture->slot : 0;
@@ -1518,7 +1543,7 @@ namespace
         wait(commands);
         stamp(commands, 2);
 
-        struct { u64 things; f32 eye[4], sun[4]; s32 rays[4]; f32 tune[4], sky[4], up[4]; } push = {};
+        struct { u64 things; f32 eye[4], sun[4]; s32 rays[4]; f32 tune[4], sky[4], up[4]; u64 lamps; s32 lampCount, relit; } push = {};
         push.things = things;
         push.eye[0] = sEye[0][0];
         push.eye[1] = sEye[1][1];
@@ -1534,12 +1559,48 @@ namespace
         push.rays[0] = sSun.pending && length > 0.0f ? std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, 2) : 0;
         push.rays[1] = full && !sSpare ? 6 : 4;// with fewer, what counts as indoors would change
         push.rays[2] = full;
-        push.rays[3] = static_cast<s32>(sGain * 100.0f);
+        const bool light = full;
+        push.relit = light;
+        if(light)
+        {
+            // The nearest ones, in the camera's space.
+            std::vector<std::pair<f32, Lamp> > near;
+            for(size_t i = 0; i < sLamps.size(); ++i)
+            {
+                Lamp l = sLamps[i];
+                f32 away = 0.0f;
+                for(int r = 0; r < 3; ++r)
+                {
+                    l.at[r] = sTrackModel[r][0] * sLamps[i].at[0] + sTrackModel[r][1] * sLamps[i].at[1] + sTrackModel[r][2] * sLamps[i].at[2] + sTrackModel[r][3];
+                    away += l.at[r] * l.at[r];
+                }
+                if(l.at[2] < 180.0f && away < 900.0f * 900.0f)
+                    near.push_back(std::make_pair(away, l));
+            }
+            const size_t most = std::min<size_t>(near.size(), 40);
+            std::partial_sort(near.begin(), near.begin() + most, near.end(), [](const std::pair<f32, Lamp>& a, const std::pair<f32, Lamp>& b) { return a.first < b.first; });
+            VkDeviceSize lampsAt;
+            // What goes before them is as shaders/common.glsl has it.
+            struct Head { f32 sun[3], sky, painted[2], pad[2]; };
+            if(u8* const to = room(sizeof(Head) + most * sizeof(Lamp), 16, lampsAt))
+            {
+                Head& head = *reinterpret_cast<Head*>(to);
+                memcpy(head.sun, sDay.sun, sizeof(head.sun));
+                head.sky = sDay.sky;
+                memcpy(head.painted, sDay.painted, sizeof(head.painted));
+                for(size_t i = 0; i < most; ++i)
+                    reinterpret_cast<Lamp*>(to + sizeof(Head))[i] = near[i].second;
+                push.lamps = frame().ring.address + lampsAt;
+                push.lampCount = static_cast<s32>(most);
+            }
+            else
+                push.relit = 0;
+        }
         memcpy(push.sky, sClear, 12);
         push.sky[3] = sFogSpeed;
         for(int k = 0; k < 3; ++k)
             push.up[k] = sTrackModel[k][1];
-        push.up[3] = full ? 70.0f : 45.0f;// how far the dark between large things reaches
+        push.up[3] = 45.0f;// how far the dark between large things reaches
         push.tune[0] = 0.72f;// how much a car takes of the sun, and the track itself
         push.tune[1] = 0.58f;
         push.tune[2] = 0.75f;// how dark it gets between near things, and how near that is
@@ -1553,12 +1614,13 @@ namespace
         vkCmdDispatch(commands, across, down, 1);
         stamp(commands, 3);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sSmoothing);
-        for(s32 i = 0; i < (full ? 4 : 3); ++i)
+        // Every step is odd: rays went from every other pixel, and an even one would never bring the two kinds together.
+        for(s32 i = 0; i < (light ? 4 : 3); ++i)
         {
             wait(commands);
-            const s32 step[3] = {1 << i, full, i == 3};
+            struct { s32 step, bounced, only, pad; f32 eye[4]; } smooth = {2 * i + 1, light, i == 3, 0, {push.eye[0], push.eye[1], push.eye[2], push.eye[3]}};
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sTraceLayout, 1, 1, &sTraceSets[i & 1 ? 2 : 1], 0, NULL);
-            vkCmdPushConstants(commands, sTraceLayout, stage, 0, sizeof(step), step);
+            vkCmdPushConstants(commands, sTraceLayout, stage, 0, sizeof(smooth), &smooth);
             vkCmdDispatch(commands, across, down, 1);
         }
         wait(commands);
@@ -2057,6 +2119,18 @@ namespace XenosVideo
     bool bumps() { return sBumps; }
     void setBumps(bool on) { sBumps = on; }
 
+    void setDaylight(const char* track)
+    {
+        for(size_t i = 0; i < sizeof(kDays) / sizeof(kDays[0]); ++i)
+            if(!strncmp(track, kDays[i].track, strlen(kDays[i].track)))
+            {
+                if(strcmp(sDay.track, kDays[i].track))
+                    sMatrixChanged = true;
+                sDay = kDays[i];
+                break;
+            }
+    }
+
     void finishTrack(const std::vector<f32>& path, const f32 sun[3])
     {
         sTracking = false;
@@ -2084,7 +2158,43 @@ namespace XenosVideo
         sGain = std::min(0.3f / std::max(painted, 0.01f), 4.0f);
         if(sGain < 1.0f)
             sGain *= sGain;// snow is bright enough
-        SYS_Report("rays: painted %.3f bright, bounced light times %.2f", painted, sGain);
+        sLamps.clear();
+        for(size_t i = 0; i < sRaw.size() && sGain > 1.7f; ++i)
+            for(size_t k = 0; sRaw[i].gloss < 0.0f && k + 2 < sRaw[i].corners.size(); k += 3)
+            {
+                const Vertex* const v = &sRaw[i].corners[k];
+                Lamp one = {{(v[0].x + v[1].x + v[2].x) / 3.0f, (v[0].y + v[1].y + v[2].y) / 3.0f, (v[0].z + v[1].z + v[2].z) / 3.0f}, 0.0f, {1.0f, 0.9f, 0.75f}, 0.0f};
+                const f32 a[3] = {v[1].x - v[0].x, v[1].y - v[0].y, v[1].z - v[0].z}, b[3] = {v[2].x - v[0].x, v[2].y - v[0].y, v[2].z - v[0].z};
+                const f32 c[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+                one.size = 0.5f * sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+                if(sRaw[i].relief)
+                    memcpy(one.colour, sRaw[i].relief->colour, sizeof(one.colour));
+                // Triangles that lie together are one lamp; its place is their middle.
+                size_t with = 0;
+                for(; with < sLamps.size(); ++with)
+                {
+                    const f32 x = sLamps[with].at[0] - one.at[0], y = sLamps[with].at[1] - one.at[1], z = sLamps[with].at[2] - one.at[2];
+                    if(x * x + y * y + z * z < 32.0f * 32.0f)
+                        break;
+                }
+                if(with == sLamps.size())
+                    sLamps.push_back(one);
+                else
+                {
+                    Lamp& l = sLamps[with];
+                    const f32 share = one.size / std::max(one.size + l.size, 1e-3f);
+                    for(int n = 0; n < 3; ++n)
+                    {
+                        l.at[n] += (one.at[n] - l.at[n]) * share;
+                        l.colour[n] += (one.colour[n] - l.colour[n]) * share;
+                    }
+                    l.size += one.size;
+                }
+            }
+        SYS_Report("rays: painted %.3f bright, bounced light times %.2f, %u lamps", painted, sGain, static_cast<unsigned int>(sLamps.size()));
+        if(SDL_getenv("POWERSLIDE_STEPS"))
+            for(size_t i = 0; i < sLamps.size(); ++i)
+                SYS_Report("lamp %.0f %.0f %.0f size %.0f colour %.2f %.2f %.2f", sLamps[i].at[0], sLamps[i].at[1], sLamps[i].at[2], sLamps[i].size, sLamps[i].colour[0], sLamps[i].colour[1], sLamps[i].colour[2]);
         std::vector<std::vector<u32> > ends(sRaw.size());
         u32 groups = 0;
         for(size_t i = 0; i < sRaw.size(); ++i)
@@ -2524,6 +2634,16 @@ void GX_InitTexObj(GXTexObj* object, const void* texels, u16 w, u16 h, u8 format
             bright[i] = static_cast<u8>((buffer.memory.mapped[i * 4u] * 77u + buffer.memory.mapped[i * 4u + 1u] * 150u + buffer.memory.mapped[i * 4u + 2u] * 29u) >> 8);
         made->relief = new Bumps::Relief();
         made->relief->make(&bright[0], w, h);
+        double sum[3] = {0.0, 0.0, 0.0}, count = 0.0;
+        for(size_t i = 0; i < bright.size(); ++i)
+            if(bright[i] >= made->relief->middle * 255.0f)
+            {
+                for(int k = 0; k < 3; ++k)
+                    sum[k] += buffer.memory.mapped[i * 4u + k];
+                ++count;
+            }
+        for(int k = 0; k < 3; ++k)
+            made->relief->colour[k] = count > 0.0 ? static_cast<f32>(sum[k] / count / 255.0) : 1.0f;
     }
     turn(setup(), made->image.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     vkCmdCopyBufferToImage(setup(), buffer.name, made->image.name, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, copies.data());

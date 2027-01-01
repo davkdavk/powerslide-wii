@@ -1541,6 +1541,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
                 path.push_back(points[i].z);
             }
             gx.setTrackPath(path);
+            XenosVideo::setDaylight(mModeContext.mGameState.getTrackName().c_str());
         }
 #endif
         gx.beginFrame();

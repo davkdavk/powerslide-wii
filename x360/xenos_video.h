@@ -33,6 +33,7 @@ namespace XenosVideo
     // name and texture are what the track is covered with there; without a name it is no track.
     void surface(bool sky, float gloss, const char* name = 0, const GXTexObj* texture = 0);
     // All of the track's lists are recorded: finer ones are made of them along path, whose points come in threes of numbers.
+    void setDaylight(const char* track);// by the track's name: how strong and what colour its sun is
     void finishTrack(const std::vector<float>& path, const float sun[3]);
     bool bumps();// those are drawn, with ray tracing
     void setBumps(bool on);

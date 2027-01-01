@@ -22,6 +22,8 @@ layout(buffer_reference, scalar) readonly buffer Draw {
 	float gloss, deep;
 	vec3 toSun;
 	uint64_t far;	// Fars, or 0
+	vec4 daylight;	// with full rays: the sun's colour and strength, and how far the eye opens; 0: the light is as painted
+	vec2 painted;	// how much of the painted light is left then, in the open and under roofs
 };
 struct Corner { vec3 at; uint colour, normal; vec2 place; };
 layout(buffer_reference, scalar) readonly buffer Corners { Corner c[]; };
@@ -30,6 +32,16 @@ layout(buffer_reference, scalar) readonly buffer Indices { uint i[]; };
 struct Thing { Corners corners; Indices indices; uint picture, car; vec3 light; uint pad; };
 layout(buffer_reference, scalar) readonly buffer Things { Thing t[]; };
 
+// Lamps near the camera, in its space.
+struct Lamp { vec3 at; float size; vec3 colour; float pad; };
+layout(buffer_reference, scalar) readonly buffer Lamps { vec3 sun; float sky; vec2 painted; vec2 pad; Lamp l[]; };
+
 layout(set = 0, binding = 0) uniform sampler2D u_pictures[];
 
+// Light adds up in numbers that the eye's own curve has been taken out of.
+vec3 linear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+// The pictures have light and shade of their own painted in, so they are not taken for quite as deep as they look.
+vec3 albedo(vec3 c) { return pow(max(c, vec3(0.0)), vec3(1.75)) * 0.9; }
+// Painted skies are more colourful than any real one.
+vec3 skylight(vec3 c) { c = linear(c); return mix(vec3(dot(c, vec3(0.3, 0.5, 0.2))), c, 0.5); }
 vec4 rgba(uint c) { return unpackUnorm4x8(c).wzyx; }

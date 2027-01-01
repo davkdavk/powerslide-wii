@@ -3,7 +3,7 @@
 #include "rays.glsl"
 // Rays to the sun, which is no point, and out to what stands close. rays.x and .y are how many of each.
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant, scalar) uniform Push { Things things; vec4 eye; vec4 sun; ivec4 rays; vec4 tune; vec4 sky; vec4 up; } push;
+layout(push_constant, scalar) uniform Push { Things things; vec4 eye; vec4 sun; ivec4 rays; vec4 tune; vec4 sky; vec4 up; Lamps lamps; int lampCount, relit; } push;
 layout(set = 1, binding = 0, rgba32f) uniform readonly image2D u_first;
 layout(set = 1, binding = 1, rgba16f) uniform writeonly image2D u_out;
 layout(set = 1, binding = 3, rgba16f) uniform writeonly image2D u_mirror;
@@ -23,6 +23,33 @@ void across(vec3 n, out vec3 a, out vec3 b)
 	b = cross(n, a);
 }
 
+// What a ray has met, as bright as the sun and the sky make it. All in linear light.
+vec3 litAt(rayQueryEXT q, vec3 from, vec3 way, out float away, out bool sky)
+{
+	Thing t = push.things.t[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true)];
+	sky = t.car == 0 && rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) != 0;
+	int p = rayQueryGetIntersectionPrimitiveIndexEXT(q, true) * 3;
+	vec2 b = rayQueryGetIntersectionBarycentricsEXT(q, true);
+	Corner a = t.corners.c[t.indices.i[p]], c = t.corners.c[t.indices.i[p + 1]], e = t.corners.c[t.indices.i[p + 2]];
+	float first = 1.0 - b.x - b.y;
+	away = rayQueryGetIntersectionTEXT(q, true);
+	vec2 at = a.place * first + c.place * b.x + e.place * b.y;
+	vec3 colour = albedo(textureLod(u_pictures[nonuniformEXT(t.picture)], at, sky ? 3.0 : clamp(log2(away * 0.15), 0.0, 5.0)).rgb);
+	vec3 painted = t.car != 0 ? t.light : rgba(a.colour).rgb * first + rgba(c.colour).rgb * b.x + rgba(e.colour).rgb * b.y;
+	if(sky)
+		return skylight(colour * painted);
+	mat4x3 turn = rayQueryGetIntersectionObjectToWorldEXT(q, true);
+	vec3 n = normalize(mat3(turn) * cross(c.at - a.at, e.at - a.at));
+	if(dot(n, way) > 0.0)
+		n = -n;
+	// Its own surroundings are not looked at again: some sky from above, and what was painted.
+	vec3 light = linear(painted) * mix(push.lamps.painted.x, push.lamps.painted.y, 0.4) + skylight(push.sky.rgb) * push.lamps.sky * (0.12 + 0.12 * dot(n, push.up.xyz));
+	float facing = dot(n, push.sun.xyz);
+	if(facing > 0.0 && push.lamps.sun.r > 0.0 && blocked(push.things, from + way * away + n * 0.2, push.sun.xyz, 0.02, 3000.0, 1) > 1e9)
+		light += push.lamps.sun * facing;
+	return colour * light;
+}
+
 // What paint and metal show of the surroundings. The sky is the fog's colour; sky.w is how fast things go into it.
 vec3 mirrored(vec3 from, vec3 way, float w, out float away)
 {
@@ -33,7 +60,13 @@ vec3 mirrored(vec3 from, vec3 way, float w, out float away)
 		if(rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && solid(push.things, q))
 			rayQueryConfirmIntersectionEXT(q);
 	if(rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT)
-		return push.sky.rgb;
+		return push.relit != 0 ? linear(push.sky.rgb) : push.sky.rgb;
+	if(push.relit != 0)
+	{
+		bool sky;
+		vec3 seen = litAt(q, from, way, away, sky);
+		return mix(seen, linear(push.sky.rgb), sky ? 0.0 : clamp((w + away) * push.sky.w, 0.0, 1.0));
+	}
 	Thing t = push.things.t[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true)];
 	int p = rayQueryGetIntersectionPrimitiveIndexEXT(q, true) * 3;
 	vec2 b = rayQueryGetIntersectionBarycentricsEXT(q, true);
@@ -46,13 +79,53 @@ vec3 mirrored(vec3 from, vec3 way, float w, out float away)
 	return mix(colour, push.sky.rgb, clamp((w + away) * push.sky.w, 0.0, 1.0));
 }
 
-// Tracks that are mostly under the ground get much more bounced light, but no more of the sky, which is only seen through gaps.
-// Painted skies are far more colourful than real ones, so their light is held nearer to white.
-vec3 outside(vec3 sky)
+// What a lamp gives to a place, if nothing stands between: a pool of light that ends.
+vec3 pool(Lamp l, vec3 p, vec3 n)
 {
-	sky = mix(vec3(dot(sky, vec3(0.3, 0.5, 0.2))), sky, 0.45);
-	float more = float(push.rays.w) * 0.01;
-	return sky * mix(1.0 / sqrt(max(more, 1.0)), 1.0 / more, smoothstep(2.4, 2.9, more));
+	vec3 to = l.at - p;
+	float away = length(to), edge = clamp(1.0 - away / 190.0, 0.0, 1.0);
+	float turned = clamp(dot(n, to / max(away, 0.01)) * 0.85 + 0.15, 0.0, 1.0);
+	// Most of it goes down, as out of a shade.
+	float down = mix(0.3, 1.0, smoothstep(-0.1, 0.45, dot(to / max(away, 0.01), push.up.xyz)));
+	return l.colour * 2.6 * down * turned * edge * edge / (1.0 + away * away / (36.0 * 36.0));
+}
+
+// The light of all lamps. The three that matter most are looked for; the others count for a little.
+vec3 lamps(vec3 from, vec3 p, vec3 n, float noise, float noise2)
+{
+	vec3 sum = vec3(0.0), best[3] = vec3[3](vec3(0.0), vec3(0.0), vec3(0.0));
+	float most[3] = float[3](0.0, 0.0, 0.0);
+	int which[3] = int[3](-1, -1, -1);
+	for(int i = 0; i < push.lampCount; ++i)
+	{
+		vec3 light = pool(push.lamps.l[i], p, n);
+		float much = light.r + light.g + light.b;
+		if(much <= 0.004)
+			continue;
+		for(int k = 0; k < 3; ++k)
+			if(much > most[k])
+			{
+				vec3 l = best[k]; float m = most[k]; int w = which[k];
+				best[k] = light; most[k] = much; which[k] = i;
+				light = l; much = m;	// what it pushed out goes on to the next place
+			}
+		sum += light * 0.3;
+	}
+	for(int k = 0; k < 3; ++k)
+		if(which[k] >= 0)
+		{
+			// Somewhere on the lamp, so that shadows have soft edges.
+			vec3 to = push.lamps.l[which[k]].at - from, a, b;
+			float away = length(to);
+			vec3 way = to / away;
+			across(way, a, b);
+			float t = 6.2831853 * fract(noise + float(k) * 0.37), r = sqrt(noise2) * 4.0;
+			vec3 aim = to + (a * cos(t) + b * sin(t)) * r;
+			float far = length(aim);
+			if(away < 9.0 || blocked(push.things, from, aim / far, 0.02, far - 8.0, 3) > 1e9)
+				sum += best[k];
+		}
+	return sum / (1.0 + 0.45 * max(sum.r, max(sum.g, sum.b)));	// where many shine it does not get that much brighter
 }
 
 // The light that comes from one direction: what the track there throws back, or the sky. away is 1e10 for the sky.
@@ -65,24 +138,14 @@ vec3 arriving(vec3 from, vec3 way, out float away)
 		if(rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && solid(push.things, q))
 			rayQueryConfirmIntersectionEXT(q);
 	if(rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT)
-		return outside(push.sky.rgb);
-	bool sky = rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) != 0;
-	Thing t = push.things.t[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true)];
-	int p = rayQueryGetIntersectionPrimitiveIndexEXT(q, true) * 3;
-	vec2 b = rayQueryGetIntersectionBarycentricsEXT(q, true);
-	Corner a = t.corners.c[t.indices.i[p]], c = t.corners.c[t.indices.i[p + 1]], e = t.corners.c[t.indices.i[p + 2]];
-	float first = 1.0 - b.x - b.y, far = rayQueryGetIntersectionTEXT(q, true);
-	if(!sky)
-		away = far;
-	vec2 at = a.place * first + c.place * b.x + e.place * b.y;
-	vec3 colour = textureLod(u_pictures[nonuniformEXT(t.picture)], at, sky ? 5.0 : clamp(log2(far * 0.25) + 1.0, 1.0, 5.0)).rgb * (rgba(a.colour).rgb * first + rgba(c.colour).rgb * b.x + rgba(e.colour).rgb * b.y);
-	// Lamps, lit panels and windows are painted white, as bright as their time allowed. On dark tracks they
-	// shine more than that; by day what is white is sand or snow.
-	if(!sky)
-		colour *= 1.0 + 4.0 * clamp(float(push.rays.w) * 0.01 - 1.0, 0.0, 1.0) * smoothstep(0.45, 0.85, max(colour.r, max(colour.g, colour.b)));
-	else
-		colour = outside(colour);
-	return mix(colour, push.sky.rgb, sky ? 0.0 : clamp(far * push.sky.w, 0.0, 1.0));
+		return skylight(push.sky.rgb) * push.lamps.sky;
+	bool sky;
+	float far;
+	vec3 light = litAt(q, from, way, far, sky);
+	if(sky)
+		return light * push.lamps.sky;
+	away = far;
+	return min(light, vec3(4.0));
 }
 
 void main()
@@ -107,7 +170,7 @@ void main()
 	float noise = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715))));
 	float noise2 = fract(noise * 7.13 + fract(dot(vec2(at), vec2(0.7548777, 0.5698403))));
 	vec3 bounce = vec3(0.0);
-	float sun = 1.0, open = 1.0, scenery = 1.0;
+	float sun = 1.0, open = 1.0, scenery = 1.0, indoors = 0.0;
 	// Every other pixel, as on a chessboard; smooth.comp fills in the rest from its neighbours.
 	bool mine = ((at.x + at.y) & 1) == 0;
 	if(!mine)
@@ -127,7 +190,7 @@ void main()
 			// A car's shadow shows even where a cliff has taken the sun: without it the car would seem to float.
 			if(blocked(push.things, from, way, 0.02, 200.0, 2) < 1e9)
 			{
-				dark += push.tune.x;
+				dark += push.relit != 0 ? 1.0 : push.tune.x;
 				met = 2;
 			}
 			else
@@ -136,7 +199,7 @@ void main()
 				float away = blocked(push.things, from, way, 0.02, 3000.0, 1);
 				if(away < 1e9)
 				{
-					far_ += push.tune.y * mix(1.0, 0.35, smoothstep(150.0, 1200.0, away));
+					far_ += push.relit != 0 ? 1.0 : push.tune.y * mix(1.0, 0.35, smoothstep(150.0, 1200.0, away));
 					met = 1;
 				}
 			}
@@ -146,8 +209,16 @@ void main()
 			before = met;
 		}
 		// The track's own light falls off towards the sides that look away from the sun; so does what there is to take.
-		sun = 1.0 - dark / float(done) * smoothstep(0.0, 0.15, facing);
-		scenery = 1.0 - far_ / float(done) * smoothstep(0.0, 0.15, facing);
+		if(push.relit != 0)
+		{
+			sun = 1.0 - (dark + far_) / float(done);	// it is the same sun that either takes
+			scenery = 1.0;
+		}
+		else
+		{
+			sun = 1.0 - dark / float(done) * smoothstep(0.0, 0.15, facing);
+			scenery = 1.0 - far_ / float(done) * smoothstep(0.0, 0.15, facing);
+		}
 	}
 	if(mine && push.rays.y > 0)
 	{
@@ -161,7 +232,7 @@ void main()
 			bool large = (i & 1) != 0;
 			// Nearer things take more.
 			float far = large ? push.up.w : push.tune.w, away;
-			if(large && push.rays.z != 0)
+			if(large && push.relit != 0)
 				bounce += arriving(from, way, away);
 			else
 				away = blocked(push.things, from, way, 0.01, large ? 260.0 : far, large ? 1 : 3);
@@ -176,17 +247,25 @@ void main()
 			}
 		}
 		float half_ = float(push.rays.y >> 1);
-		bounce *= float(push.rays.w) * 0.01 / half_;// more on tracks that were painted dark
+		bounce /= half_;
 		// Indoors the sun never came, and the painted light is that of lamps: there is no shadow of it to draw.
-		scenery = mix(scenery, 1.0, smoothstep(0.55, 0.85, closed / half_));
-		open = (1.0 - near / half_ * push.tune.z) * (1.0 - wide / half_ * 0.4);
+		if(push.relit != 0)
+		{
+			indoors = closed / half_;
+			open = 1.0 - near / half_ * 0.6;
+		}
+		else
+		{
+			scenery = mix(scenery, 1.0, smoothstep(0.55, 0.85, closed / half_));
+			open = (1.0 - near / half_ * push.tune.z) * (1.0 - wide / half_ * 0.4);
+		}
 	}
 	if(mine)
 		imageStore(u_out, at, vec4(sun, open, scenery, w));
 	if(push.rays.z == 0)
 		return;
-	if(mine)
-		imageStore(u_bounce, at, vec4(bounce, 1.0));
+	if(mine && push.relit != 0)
+		imageStore(u_bounce, at, vec4(bounce + lamps(from, p, n, noise, noise2), indoors));
 	vec3 eye = normalize(p);
 	if(first.z == 2.0)
 	{
