@@ -1,0 +1,43 @@
+#version 460
+// Takes the grain out of what the rays found, never across an edge. Three times, with wider steps each time.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Push { int step_; } push;
+layout(set = 1, binding = 0, rgba32f) uniform readonly image2D u_first;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D u_in;
+layout(set = 1, binding = 2, rgba16f) uniform writeonly image2D u_out;
+
+void main()
+{
+	ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(u_first);
+	if(any(greaterThanEqual(at, size)))
+		return;
+	vec4 here = imageLoad(u_first, at), mine = imageLoad(u_in, at);
+	if(here.z == 0.0)
+	{
+		imageStore(u_out, at, vec4(1.0, 1.0, 1.0, 0.0));
+		return;
+	}
+	// How the distance goes on along this surface, so that a flat road far away is not taken for steps.
+	const float kernel[3] = float[3](0.375, 0.25, 0.0625);
+	float slopeX = imageLoad(u_first, clamp(at + ivec2(1, 0), ivec2(0), size - 1)).w - here.w, slopeX2 = here.w - imageLoad(u_first, clamp(at - ivec2(1, 0), ivec2(0), size - 1)).w;
+	float slopeY = imageLoad(u_first, clamp(at + ivec2(0, 1), ivec2(0), size - 1)).w - here.w, slopeY2 = here.w - imageLoad(u_first, clamp(at - ivec2(0, 1), ivec2(0), size - 1)).w;
+	if(abs(slopeX2) < abs(slopeX)) slopeX = slopeX2;
+	if(abs(slopeY2) < abs(slopeY)) slopeY = slopeY2;
+	vec3 sum = vec3(0.0);
+	float all = 0.0;
+	for(int y = -2; y <= 2; ++y)
+		for(int x = -2; x <= 2; ++x)
+		{
+			ivec2 there = at + ivec2(x, y) * push.step_;
+			if(any(lessThan(there, ivec2(0))) || any(greaterThanEqual(there, size)))
+				continue;
+			vec4 f = imageLoad(u_first, there);
+			if((f.z == 2.0) != (here.z == 2.0) || f.z == 0.0)
+				continue;
+			float expected = here.w + (slopeX * float(x) + slopeY * float(y)) * float(push.step_);
+			float weight = kernel[abs(x)] * kernel[abs(y)] * exp(-abs(f.w - expected) / (0.05 + here.w * 0.006)) * exp(-dot(f.xy - here.xy, f.xy - here.xy) * 24.0);
+			sum += imageLoad(u_in, there).rgb * weight;
+			all += weight;
+		}
+	imageStore(u_out, at, vec4(all > 0.0 ? sum / all : mine.rgb, here.w));
+}

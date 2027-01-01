@@ -71,6 +71,9 @@ namespace
 #if defined(WII) || defined(__wii__)
     Ogre::uint32 swap32(Ogre::uint32 v)
     {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        return v;// the files are little endian
+#endif
         return ((v & 0x000000FFu) << 24) |
                ((v & 0x0000FF00u) << 8) |
                ((v & 0x00FF0000u) >> 8) |

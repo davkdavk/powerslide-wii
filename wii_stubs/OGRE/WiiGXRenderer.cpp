@@ -206,6 +206,16 @@ static void halveRGBA(std::vector<u8>& rgba, unsigned int& w, unsigned int& h)
     h = nh;
 }
 
+// GX, and what takes its place, reads a texel's high byte first.
+static u16 forGX(u16 v)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    return static_cast<u16>(v << 8 | v >> 8);
+#else
+    return v;
+#endif
+}
+
 // Writes all levels one after another, each in 4x4 blocks, as GX reads them.
 // A block is 32 bytes of RGB565, or with alpha 32 bytes of AR pairs and then 32 of GB pairs.
 static void buildMipChain(u16* dest, unsigned int w, unsigned int h, unsigned int levels, bool withAlpha, const unsigned char* src, Ogre::PixelFormat srcFmt)
@@ -237,16 +247,44 @@ static void buildMipChain(u16* dest, unsigned int w, unsigned int h, unsigned in
                     const u8* texel = &rgba[(static_cast<size_t>(sy) * w + sx) * 4u];
                     if(withAlpha)
                     {
-                        dest[i] = static_cast<u16>((texel[3] << 8) | texel[0]);
-                        dest[i + 16u] = static_cast<u16>((texel[1] << 8) | texel[2]);
+                        dest[i] = forGX(static_cast<u16>((texel[3] << 8) | texel[0]));
+                        dest[i + 16u] = forGX(static_cast<u16>((texel[1] << 8) | texel[2]));
                     }
                     else
-                        dest[i] = packRGB565(texel[0], texel[1], texel[2]);
+                        dest[i] = forGX(packRGB565(texel[0], texel[1], texel[2]));
                 }
                 dest += withAlpha ? 32u : 16u;
             }
     }
 }
+
+#if defined(PC)
+// Skies, clouds and painted mountains stand round the track as large pictures. The sun shines through them.
+static bool isBackdrop(const std::string& texture)
+{
+    std::string name;
+    for(size_t i = 0; i < texture.size(); ++i)
+        name += static_cast<char>(tolower(static_cast<unsigned char>(texture[i])));
+    return name.find("sky") != std::string::npos || name.find("cloud") != std::string::npos || name.find("background") != std::string::npos ||
+        name.find("_bg_") != std::string::npos || name.compare(0, 3, "bg ") == 0;
+}
+
+// How much a surface mirrors, by what its picture is called: the game has no other word for what things are made of.
+static float glossOf(const std::string& texture)
+{
+    static const struct { const char* word; float gloss; } kWords[] = {
+        {"water", 0.85f}, {"glass", 0.6f}, {"swamp", 0.55f}, {"icey", 0.45f}, {"ice", 0.8f}, {"sewer", 0.5f}, {"dirt", 0.0f}, {"mud", 0.3f}, {"gravel", 0.0f}, {"sand", 0.0f},
+        {"snow", 0.0f}, {"rock", 0.0f}, {"plaza", 0.75f}, {"casino", 0.35f}, {"corp", 0.5f}, {"metal", 0.5f}, {"grill", 0.4f}, {"carparkfloor", 0.5f}, {"ground_road", 0.5f},
+        {"tunnel", 0.5f}, {"road", 0.38f}, {"startline", 0.38f}, {"startfinish", 0.38f}, {"pavement", 0.35f}, {"concrete", 0.2f}, {"tile", 0.2f}, {"final", 0.2f}};
+    std::string name;
+    for(size_t i = 0; i < texture.size(); ++i)
+        name += static_cast<char>(tolower(static_cast<unsigned char>(texture[i])));
+    for(size_t i = 0; i < sizeof(kWords) / sizeof(kWords[0]); ++i)
+        if(name.find(kWords[i].word) != std::string::npos)
+            return kWords[i].gloss;
+    return 0.0f;
+}
+#endif
 
 // The few 32 bit pictures (trees, crane arms, lamp glow) are see-through in places.
 static bool hasAlpha(const Ogre::Texture& tex)
@@ -276,7 +314,7 @@ static void buildTiledTextureRGB565(u16* dest, unsigned int width, unsigned int 
                 for(unsigned int x = 0; x < 4u; ++x)
                 {
                     const unsigned int sx = (tileX + x < width) ? (tileX + x) : (width - 1u);
-                    *dest++ = sampleTextureRGB565(src, width, sx, sy, srcFmt);
+                    *dest++ = forGX(sampleTextureRGB565(src, width, sx, sy, srcFmt));
                 }
             }
         }
@@ -1658,6 +1696,9 @@ namespace WiiGX
             const float* uvs = hasUV ? &mTerrainDirectUVByIndex[batch.uvStart * 2u] : NULL;
 #if defined(X360)
             XenosVideo::keepOrder(out.texture && out.texture->withAlpha);
+#if defined(PC)
+            XenosVideo::surface(isBackdrop(batch.textureName), glossOf(batch.textureName));
+#endif
             out.list.data = recordTriangles(batch.indexCount, [&](u32 i)
             {
                 const u32 v = indices[i] < vertexCount ? indices[i] : 0u;
@@ -1726,6 +1767,9 @@ namespace WiiGX
         }
 #if defined(X360)
         XenosVideo::keepOrder(false);
+#if defined(PC)
+        XenosVideo::surface(false, 0.0f);
+#endif
 #endif
         WiiDebugLog("[GXLIST] track: %u lists, %u vertices, %u bytes, %u without a texture, %u hidden\n",
             static_cast<unsigned int>(mTerrainLists.size()), static_cast<unsigned int>(indexCount),

@@ -1527,6 +1527,10 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
             }
         }
 #endif
+#if defined(PC)
+        if(XenosVideo::canTrace() && XenosVideo::rays() && XenosVideo::realShadows())
+            flatShadows = false;
+#endif
         gx.beginFrame();
         gx.renderTerrainBuffer();
         if(haveCar)

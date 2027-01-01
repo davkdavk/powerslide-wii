@@ -1,0 +1,2357 @@
+// The Wii's graphics calls (x360/include/gccore.h), drawn with Vulkan 1.3 through SDL. A sister of x360/gx_xenos.cpp: the same
+// vertices, display lists cut into pieces of near triangles, and shadows. What is unlike it: a frame is written down first and
+// drawn when it is complete, as rays have to know all of the scene before the first pixel. The rays are ray queries, in
+// shaders/trace.comp (the sun's shadows and the dark between near things) and shaders/scene.frag (what cars mirror).
+#include "../x360/xenos_video.h"
+#include "pc.h"
+
+#include <algorithm>
+#include <float.h>
+#include <functional>
+#include <math.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <SDL.h>
+#include <SDL_vulkan.h>
+#include "vk_functions.h"
+#include "shaders.h"
+
+#define X(name) static PFN_##name name;
+VK_OF_INSTANCE(X) VK_OF_DEVICE(X) VK_OF_RAYS(X)
+#undef X
+
+namespace
+{
+    const u32 kMaxPictures = 4096, kFrames = 2, kRingBytes = 24u << 20;
+
+    struct Vertex
+    {
+        f32 x, y, z;
+        u32 colour;
+        u32 normal;
+        f32 u, v;
+    };
+
+    // A part of a large piece of the card's memory.
+    struct Memory { int block; VkDeviceSize offset, size; u8* mapped; };
+    struct Buffer { VkBuffer name; Memory memory; VkDeviceAddress address; VkDeviceSize size; };
+    struct Image { VkImage name; VkImageView view; Memory memory; };
+    struct Built { VkAccelerationStructureKHR name; Buffer buffer; VkDeviceAddress address; };// what rays are traced in
+
+    struct Texture
+    {
+        Image image;
+        u32 slot;
+        bool mipmaps, repeatS, repeatT;
+    };
+
+    struct Box { f32 low[3], high[3]; };
+
+    // Triangles of a display list that lie together.
+    struct Piece
+    {
+        Box box;
+        u32 first, count;// indices
+    };
+
+    // What a display list's memory holds.
+    struct List
+    {
+        u32 magic;
+        u32 count, corners;
+        Piece* pieces;
+        u32 pieceCount;
+        Box box;
+        Buffer* vertices;
+        Buffer* indices;
+        Built* rays;
+        bool backdrop;
+        f32 gloss;
+    };
+    // Smaller than this on its longest side, or of fewer triangles, a piece is not cut any further.
+    const f32 kPieceSide = 100.0f;
+    const u32 kPieceTriangles = 48;
+    const u32 kListMagic = 0x474C5354;
+
+    SDL_Window* sWindow = NULL;
+    u32 sWidth = 1280, sHeight = 720;// of the picture, which is always 16:9
+    int sWindowWidth = 1280, sWindowHeight = 720;
+    int sAntialiasing = 2, sSamples = -1, sRays = 2;// samples of the pictures there are now
+    u64 sWaited = 0, sNext60 = 0;
+    bool sOpen = false, sDrawing = false, sInStep = false, sCanTrace = false;
+    f32 sClear[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+
+    enum Kind { Plain, Picture, Twice, Mask, KindCount };
+    enum Shade { NoShade, MapShade, RayShade, ShineShade, ShadeCount };
+
+    // What the sun sees of the cars, for cards without rays: 768x768 for all of them, and 512x512 round the player's at its right.
+    const u32 kSunWidth = 1280, kSunHeight = 768, kWide = 768, kFine = 512;
+    struct Caster { const List* list; f32 light[3][4]; };
+    struct
+    {
+        Image picture, depth;
+        std::vector<Caster> casters;
+        f32 light[3][4], fine[4];
+        bool on;// wanted by the player
+        bool pending;
+    } sSun;
+
+    // The state that the game has set.
+    struct
+    {
+        bool depthTest, depthWrite, blend;
+        u32 compare;
+        Mtx44 projection;
+        bool perspective;
+        Mtx model;
+        f32 view[4];
+        bool fog;
+        f32 fogStart, fogStop;
+        f32 nearest, farthest;
+        GXColor fogColour;
+        u8 colourFrom;// GX_CC_*
+        bool usesTexture, twice;
+        bool lit, shaded;
+        u8 lights;
+        GXColor ambient;
+        GXLightObj lamps[8];
+        const Texture* texture;
+    } sState;
+    bool sStateChanged = true, sMatrixChanged = true, sViewportChanged = true, sTextureChanged = true;
+    f32 sClip[4][4];// of the last draw written down
+
+    // As shaders/common.glsl has them.
+    struct Constants
+    {
+        f32 clip[4][4], fog[4], fogColour[4], view[3][4], ambient[4], lamp[6][4], light[6][4], sun[3][4], fine[4];
+        u32 picture;
+        f32 gloss;
+    };
+    struct Thing { u64 corners, indices; u32 picture, car; f32 light[3]; u32 pad; };
+
+    // One draw of the frame: what is set for it, and its triangles.
+    struct Draw
+    {
+        u8 kind, shade;
+        bool lit, blend, depthTest, depthWrite, world;
+        u8 compare;
+        f32 view[4];
+        u64 constants;
+        const Buffer* indices;// none: loose triangles
+        VkBuffer vertices;
+        VkDeviceSize at;
+        u32 firstRun, runs;
+    };
+    struct Run { u32 first, count; };
+    std::vector<Draw> sDraws;
+    std::vector<Run> sRuns;
+    u64 sConstants = 0;
+    u32 sConstantsPicture = ~0u;
+
+    struct Instance { const List* list; Mtx model; Thing thing; };
+    struct Part { const List* list; u32 picture; bool seeThrough; bool operator==(const Part& o) const { return list == o.list && picture == o.picture && seeThrough == o.seeThrough; } };
+    std::vector<Part> sTrack, sTrackBuilt, sSky;// this frame's lists of the track, and those that sTrackRays is made of
+    std::vector<Instance> sCars;
+    Mtx sTrackModel;
+    Mtx44 sEye;
+    bool sHasEye = false;
+    Built* sTrackRays[2] = {};// the track, and the sky round it
+    u32 sTrackParts = 0;
+
+    std::vector<Vertex> sVertices;
+    Vertex sNext;
+    u8 sPrimitive = 0;
+    void* sList = NULL;
+    std::vector<Vertex> sListVertices;
+    bool sKeepOrder = false, sBackdrop = false;
+    f32 sGloss = 0.0f, sGlossNow = 0.0f;// of the lists being recorded, and of the one being drawn
+    std::vector<Vertex> sPending;// drawn straight from the game, and still open for more of the same kind
+
+    XenosVideo::Load sLoad;
+
+    /////////////////////////////////////////////////////////////////////////
+    // The card
+
+    VkInstance sInstance;
+    VkPhysicalDevice sCard;
+    VkDevice sDevice;
+    VkQueue sQueue;
+    u32 sFamily = 0;
+    VkSurfaceKHR sSurface;
+    VkPhysicalDeviceMemoryProperties sMemories;
+    VkSampleCountFlags sMostSamples = 1;
+    f32 sMostAnisotropy = 1.0f, sTick = 1.0f;
+    u32 sScratchAlign = 256;
+    VkPresentModeKHR sPresentMode = VK_PRESENT_MODE_FIFO_KHR;
+
+    VkSwapchainKHR sChain;
+    std::vector<VkImage> sChainImages;
+    std::vector<VkSemaphore> sChainReady;
+    VkFormat sChainFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    bool sChainOld = true;
+
+    Image sColour, sDepth, sPicture, sFirst, sFirstDepth, sFound[2], sMirror;
+    VkSampler sSamplers[3][2][2], sSmooth, sNearest;// none/mipmaps/hard, repeated across, repeated down
+    VkDescriptorSetLayout sLayout, sComputeLayout;
+    VkPipelineLayout sDrawLayout, sTraceLayout;
+    VkDescriptorPool sPool;
+    VkDescriptorSet sSets[kFrames], sTraceSets[3];
+    std::vector<u32> sFreeSlots;
+    std::unordered_map<u32, VkPipeline> sPipelines;
+    VkPipeline sTrace, sSmoothing, sSunPipeline;
+    VkShaderModule sSceneVertex, sScenePixel, sFirstPixel, sSunVertex, sSunPixel;
+
+    VkCommandPool sCommands;
+    struct Frame
+    {
+        VkCommandBuffer commands;
+        VkFence done;
+        VkSemaphore shown;
+        Buffer ring, scratch;
+        VkDeviceSize used;
+        Built world;
+        VkQueryPool times;
+        bool timed;
+    } sFrames[kFrames];
+    u64 sFrame = 0;// of those begun
+    struct Gone { u64 frame; std::function<void()> free; };
+    std::vector<Gone> sGone;// what may still be drawn by a frame under way
+
+    // Loading goes through this, and is sent before the next frame.
+    struct { VkCommandBuffer commands; VkFence done; bool open; std::vector<Buffer> buffers; VkDeviceSize bytes; } sSetup;
+
+    void check(VkResult result, const char* what)
+    {
+        if(result >= 0)
+            return;
+        SYS_Report("video: %s: %d", what, static_cast<int>(result));
+        XenosVideo::stop(result == VK_ERROR_DEVICE_LOST ? "The graphics card stopped answering. Ray tracing can be turned off in powerslide's settings file, wii_settings.txt." :
+            "The graphics card could not do what the game asked of it. powerslide.log says more.");
+    }
+
+    /////////////////////////////////////////////////////////////////////////
+    // Memory: large blocks, handed out in parts
+
+    struct Block { VkDeviceMemory name; u32 type; bool images; u8* mapped; VkDeviceSize size; std::vector<std::pair<VkDeviceSize, VkDeviceSize> > free; };
+    std::vector<Block> sBlocks;
+
+    u32 memoryType(u32 bits, VkMemoryPropertyFlags wanted, VkMemoryPropertyFlags better)
+    {
+        for(int pass = 0; pass < 2; ++pass)
+            for(u32 i = 0; i < sMemories.memoryTypeCount; ++i)
+            {
+                const VkMemoryPropertyFlags has = sMemories.memoryTypes[i].propertyFlags, need = pass ? wanted : wanted | better;
+                if((bits & (1u << i)) && (has & need) == need)
+                    return i;
+            }
+        return 0;
+    }
+
+    Memory allocate(const VkMemoryRequirements& need, bool images, VkMemoryPropertyFlags wanted, VkMemoryPropertyFlags better = 0)
+    {
+        const u32 type = memoryType(need.memoryTypeBits, wanted, better);
+        for(int pass = 0; pass < 2; ++pass)
+        {
+            for(size_t b = 0; b < sBlocks.size(); ++b)
+            {
+                Block& block = sBlocks[b];
+                if(block.type != type || block.images != images)
+                    continue;
+                for(size_t i = 0; i < block.free.size(); ++i)
+                {
+                    const VkDeviceSize from = block.free[i].first, size = block.free[i].second, at = (from + need.alignment - 1) / need.alignment * need.alignment;
+                    if(at + need.size > from + size)
+                        continue;
+                    const VkDeviceSize after = from + size - at - need.size;
+                    if(at > from && after)
+                    {
+                        block.free[i].second = at - from;
+                        block.free.insert(block.free.begin() + i + 1, std::make_pair(at + need.size, after));
+                    }
+                    else if(at > from)
+                        block.free[i].second = at - from;
+                    else if(after)
+                        block.free[i] = std::make_pair(at + need.size, after);
+                    else
+                        block.free.erase(block.free.begin() + i);
+                    const Memory memory = {static_cast<int>(b), at, need.size, block.mapped ? block.mapped + at : NULL};
+                    return memory;
+                }
+            }
+            Block block = {};
+            block.type = type;
+            block.images = images;
+            block.size = std::max<VkDeviceSize>(need.size, 32u << 20);
+            VkMemoryAllocateFlagsInfo flags = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
+            VkMemoryAllocateInfo info = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, images ? NULL : &flags, block.size, type};
+            check(vkAllocateMemory(sDevice, &info, NULL, &block.name), "memory");
+            if((sMemories.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && !images)
+                check(vkMapMemory(sDevice, block.name, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&block.mapped)), "map");
+            block.free.push_back(std::make_pair(VkDeviceSize(0), block.size));
+            sBlocks.push_back(block);
+        }
+        return Memory();
+    }
+
+    void release(const Memory& memory)
+    {
+        std::vector<std::pair<VkDeviceSize, VkDeviceSize> >& free = sBlocks[memory.block].free;
+        size_t i = 0;
+        while(i < free.size() && free[i].first < memory.offset)
+            ++i;
+        free.insert(free.begin() + i, std::make_pair(memory.offset, memory.size));
+        if(i + 1 < free.size() && free[i].first + free[i].second == free[i + 1].first)
+        {
+            free[i].second += free[i + 1].second;
+            free.erase(free.begin() + i + 1);
+        }
+        if(i && free[i - 1].first + free[i - 1].second == free[i].first)
+        {
+            free[i - 1].second += free[i].second;
+            free.erase(free.begin() + i);
+        }
+    }
+
+    Buffer makeBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool mapped, VkMemoryPropertyFlags better = 0)
+    {
+        Buffer b = {};
+        b.size = size;
+        VkBufferCreateInfo info = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        info.size = size;
+        info.usage = usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        check(vkCreateBuffer(sDevice, &info, NULL, &b.name), "buffer");
+        VkMemoryRequirements need;
+        vkGetBufferMemoryRequirements(sDevice, b.name, &need);
+        b.memory = allocate(need, false, mapped ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, better);
+        check(vkBindBufferMemory(sDevice, b.name, sBlocks[b.memory.block].name, b.memory.offset), "buffer's memory");
+        const VkBufferDeviceAddressInfo at = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, b.name};
+        b.address = vkGetBufferDeviceAddress(sDevice, &at);
+        return b;
+    }
+    void freeBuffer(const Buffer& b)
+    {
+        if(!b.name)
+            return;
+        vkDestroyBuffer(sDevice, b.name, NULL);
+        release(b.memory);
+    }
+    void freeBuilt(const Built& b)
+    {
+        if(b.name)
+            vkDestroyAccelerationStructureKHR(sDevice, b.name, NULL);
+        freeBuffer(b.buffer);
+    }
+
+    Image makeImage(u32 w, u32 h, u32 levels, VkFormat format, VkImageUsageFlags usage, u32 samples = 1)
+    {
+        Image image = {};
+        VkImageCreateInfo info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = format;
+        info.extent = {w, h, 1};
+        info.mipLevels = levels;
+        info.arrayLayers = 1;
+        info.samples = static_cast<VkSampleCountFlagBits>(samples);
+        info.usage = usage;
+        check(vkCreateImage(sDevice, &info, NULL, &image.name), "image");
+        VkMemoryRequirements need;
+        vkGetImageMemoryRequirements(sDevice, image.name, &need);
+        image.memory = allocate(need, true, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        check(vkBindImageMemory(sDevice, image.name, sBlocks[image.memory.block].name, image.memory.offset), "image's memory");
+        VkImageViewCreateInfo view = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = image.name;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = format;
+        view.subresourceRange = {static_cast<VkImageAspectFlags>(format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, levels, 0, 1};
+        check(vkCreateImageView(sDevice, &view, NULL, &image.view), "view");
+        return image;
+    }
+    void freeImage(Image& image)
+    {
+        if(image.name)
+        {
+            vkDestroyImageView(sDevice, image.view, NULL);
+            vkDestroyImage(sDevice, image.name, NULL);
+            release(image.memory);
+        }
+        image = Image();
+    }
+
+    void later(const std::function<void()>& free)
+    {
+        const Gone gone = {sFrame, free};
+        sGone.push_back(gone);
+    }
+
+    /////////////////////////////////////////////////////////////////////////
+    // Commands
+
+    void begin(VkCommandBuffer commands)
+    {
+        vkResetCommandBuffer(commands, 0);
+        VkCommandBufferBeginInfo info = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(commands, &info), "commands");
+    }
+
+    // Everything before is done and seen by everything after. Simple, and there are few of them.
+    void wait(VkCommandBuffer commands)
+    {
+        VkMemoryBarrier2 all = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        all.srcStageMask = all.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        all.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        all.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        VkDependencyInfo info = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        info.memoryBarrierCount = 1;
+        info.pMemoryBarriers = &all;
+        vkCmdPipelineBarrier2(commands, &info);
+    }
+    void turn(VkCommandBuffer commands, VkImage image, VkImageLayout from, VkImageLayout to, bool depth = false)
+    {
+        VkImageMemoryBarrier2 b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = image;
+        b.subresourceRange = {static_cast<VkImageAspectFlags>(depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, VK_REMAINING_MIP_LEVELS, 0, 1};
+        VkDependencyInfo info = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        info.imageMemoryBarrierCount = 1;
+        info.pImageMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(commands, &info);
+    }
+
+    VkCommandBuffer setup()
+    {
+        if(!sSetup.open)
+            begin(sSetup.commands);
+        sSetup.open = true;
+        return sSetup.commands;
+    }
+    void finishSetup()
+    {
+        if(!sSetup.open)
+            return;
+        wait(sSetup.commands);
+        check(vkEndCommandBuffer(sSetup.commands), "loading");
+        VkCommandBufferSubmitInfo commands = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        commands.commandBuffer = sSetup.commands;
+        VkSubmitInfo2 info = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        info.commandBufferInfoCount = 1;
+        info.pCommandBufferInfos = &commands;
+        check(vkQueueSubmit2(sQueue, 1, &info, sSetup.done), "loading");
+        check(vkWaitForFences(sDevice, 1, &sSetup.done, VK_TRUE, UINT64_MAX), "loading");
+        vkResetFences(sDevice, 1, &sSetup.done);
+        for(size_t i = 0; i < sSetup.buffers.size(); ++i)
+            freeBuffer(sSetup.buffers[i]);
+        sSetup.buffers.clear();
+        sSetup.bytes = 0;
+        sSetup.open = false;
+    }
+    void sweep(bool all)
+    {
+        bool any = false;
+        for(size_t i = 0; i < sGone.size() && !any; ++i)
+            any = all || sGone[i].frame + kFrames < sFrame;
+        if(!any)
+            return;
+        finishSetup();// it may still be about to fill what goes
+        size_t left = 0;
+        for(size_t i = 0; i < sGone.size(); ++i)
+            if(all || sGone[i].frame + kFrames < sFrame)
+                sGone[i].free();
+            else
+                sGone[left++] = sGone[i];
+        sGone.resize(left);
+    }
+    // Memory to fill, which the card copies from.
+    Buffer staging(VkDeviceSize size)
+    {
+        if(sSetup.bytes > (64u << 20))
+            finishSetup();
+        const Buffer b = makeBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+        setup();
+        sSetup.buffers.push_back(b);
+        sSetup.bytes += size;
+        return b;
+    }
+    Buffer* upload(const void* data, VkDeviceSize size, VkBufferUsageFlags usage)
+    {
+        const Buffer from = staging(size);
+        memcpy(from.memory.mapped, data, size);
+        Buffer* const to = new Buffer(makeBuffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false));
+        const VkBufferCopy copy = {0, 0, size};
+        vkCmdCopyBuffer(setup(), from.name, to->name, 1, &copy);
+        return to;
+    }
+
+    Frame& frame() { return sFrames[sFrame % kFrames]; }
+    // Room in this frame's own memory.
+    u8* room(VkDeviceSize size, VkDeviceSize align, VkDeviceSize& at)
+    {
+        Frame& f = frame();
+        at = (f.used + align - 1) / align * align;
+        if(at + size > f.ring.size)
+            return NULL;
+        f.used = at + size;
+        return f.ring.memory.mapped + at;
+    }
+
+    /////////////////////////////////////////////////////////////////////////
+    // Pictures drawn to
+
+    void describe(VkDescriptorSet set, u32 binding, VkDescriptorType type, VkImageView view, VkImageLayout layout, VkSampler sampler, u32 at = 0)
+    {
+        const VkDescriptorImageInfo image = {sampler, view, layout};
+        VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = set;
+        write.dstBinding = binding;
+        write.dstArrayElement = at;
+        write.descriptorCount = 1;
+        write.descriptorType = type;
+        write.pImageInfo = &image;
+        vkUpdateDescriptorSets(sDevice, 1, &write, 0, NULL);
+    }
+
+    // The picture's own size: the largest 16:9 that fits in the window.
+    void fit()
+    {
+        SDL_Vulkan_GetDrawableSize(sWindow, &sWindowWidth, &sWindowHeight);
+        const int w = std::max(std::min(sWindowWidth, sWindowHeight * 16 / 9), 320), h = std::max(std::min(sWindowHeight, sWindowWidth * 9 / 16), 180);
+        int samples = 1 << sAntialiasing;
+        while(samples > 1 && !(sMostSamples & samples))
+            samples /= 2;
+        if(static_cast<u32>(w) == sWidth && static_cast<u32>(h) == sHeight && samples == sSamples)
+            return;
+        finishSetup();
+        vkDeviceWaitIdle(sDevice);
+        sWidth = w;
+        sHeight = h;
+        sSamples = samples;
+        Image* const all[] = {&sColour, &sDepth, &sPicture, &sFirst, &sFirstDepth, &sFound[0], &sFound[1], &sMirror};
+        for(size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i)
+            freeImage(*all[i]);
+        sPicture = makeImage(w, h, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        if(samples > 1)
+            sColour = makeImage(w, h, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, samples);
+        sDepth = makeImage(w, h, 1, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, samples);
+        for(int i = 0; i < 2; ++i)
+        {
+            sFound[i] = makeImage(w, h, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            turn(setup(), sFound[i].name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        }
+        sMirror = makeImage(w, h, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        turn(setup(), sMirror.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        for(u32 i = 0; i < kFrames; ++i)
+        {
+            describe(sSets[i], 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sFound[1].view, VK_IMAGE_LAYOUT_GENERAL, sNearest);
+            describe(sSets[i], 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sMirror.view, VK_IMAGE_LAYOUT_GENERAL, sNearest);
+        }
+        if(sCanTrace)
+        {
+            sFirst = makeImage(w, h, 1, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+            sFirstDepth = makeImage(w, h, 1, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            // Traced into the first, smoothed into the second, the first and the second.
+            for(int i = 0; i < 3; ++i)
+            {
+                describe(sTraceSets[i], 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sFirst.view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
+                describe(sTraceSets[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sFound[i == 2 ? 1 : 0].view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
+                describe(sTraceSets[i], 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sFound[i == 2 ? 0 : 1].view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
+                describe(sTraceSets[i], 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sMirror.view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
+            }
+        }
+        // The game places things by this size as it goes.
+        sState.view[2] = static_cast<f32>(w);
+        sState.view[3] = static_cast<f32>(h);
+        sViewportChanged = true;
+        sChainOld = true;
+        SYS_Report("video: %dx%d in a window of %dx%d, %d samples", w, h, sWindowWidth, sWindowHeight, samples);
+    }
+
+    void makeChain()
+    {
+        vkDeviceWaitIdle(sDevice);
+        VkSurfaceCapabilitiesKHR can;
+        if(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(sCard, sSurface, &can) != VK_SUCCESS || !can.currentExtent.width || !can.currentExtent.height)
+            return;// hidden
+        const VkSwapchainKHR old = sChain;
+        VkSwapchainCreateInfoKHR info = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+        info.surface = sSurface;
+        info.minImageCount = std::max(can.minImageCount, 3u);
+        if(can.maxImageCount)
+            info.minImageCount = std::min(info.minImageCount, can.maxImageCount);
+        u32 count = 0;
+        vkGetPhysicalDeviceSurfaceFormatsKHR(sCard, sSurface, &count, NULL);
+        std::vector<VkSurfaceFormatKHR> formats(count);
+        vkGetPhysicalDeviceSurfaceFormatsKHR(sCard, sSurface, &count, formats.data());
+        VkSurfaceFormatKHR format = formats[0];
+        for(u32 i = count; i-- > 0;)
+            if((formats[i].format == VK_FORMAT_B8G8R8A8_UNORM || formats[i].format == VK_FORMAT_R8G8B8A8_UNORM) && formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+                format = formats[i];
+        info.imageFormat = sChainFormat = format.format;
+        info.imageColorSpace = format.colorSpace;
+        info.imageExtent = can.currentExtent.width != ~0u ? can.currentExtent : VkExtent2D{static_cast<u32>(sWindowWidth), static_cast<u32>(sWindowHeight)};
+        sWindowWidth = info.imageExtent.width;
+        sWindowHeight = info.imageExtent.height;
+        info.imageArrayLayers = 1;
+        info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        info.preTransform = can.currentTransform;
+        info.compositeAlpha = (can.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+        info.presentMode = sPresentMode;
+        info.clipped = VK_TRUE;
+        info.oldSwapchain = old;
+        check(vkCreateSwapchainKHR(sDevice, &info, NULL, &sChain), "screen");
+        if(old)
+            vkDestroySwapchainKHR(sDevice, old, NULL);
+        vkGetSwapchainImagesKHR(sDevice, sChain, &count, NULL);
+        sChainImages.resize(count);
+        vkGetSwapchainImagesKHR(sDevice, sChain, &count, sChainImages.data());
+        for(size_t i = 0; i < sChainReady.size(); ++i)
+            vkDestroySemaphore(sDevice, sChainReady[i], NULL);
+        sChainReady.resize(count);
+        const VkSemaphoreCreateInfo semaphore = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        for(u32 i = 0; i < count; ++i)
+            check(vkCreateSemaphore(sDevice, &semaphore, NULL, &sChainReady[i]), "screen");
+        sChainOld = false;
+    }
+    /////////////////////////////////////////////////////////////////////////
+    // Shaders
+
+    VkShaderModule module(const u32* code, size_t bytes)
+    {
+        VkShaderModuleCreateInfo info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        info.codeSize = bytes;
+        info.pCode = code;
+        VkShaderModule made;
+        check(vkCreateShaderModule(sDevice, &info, NULL, &made), "shader");
+        return made;
+    }
+
+    VkPipeline makePipeline(VkShaderModule vertex, VkShaderModule pixel, const u32 choices[4], bool blend, u32 samples, VkFormat format)
+    {
+        const VkSpecializationMapEntry entries[4] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}};
+        const VkSpecializationInfo special = {4, entries, 16, choices};
+        VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = vertex;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = pixel;
+        for(int i = 0; i < 2; ++i)
+        {
+            stages[i].pName = "main";
+            stages[i].pSpecializationInfo = &special;
+        }
+        const VkVertexInputBindingDescription binding = {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+        const VkVertexInputAttributeDescription attributes[4] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, x)}, {1, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Vertex, colour)},
+            {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, u)}, {3, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(Vertex, normal)}};
+        VkPipelineVertexInputStateCreateInfo input = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        input.vertexBindingDescriptionCount = 1;
+        input.pVertexBindingDescriptions = &binding;
+        input.vertexAttributeDescriptionCount = 4;
+        input.pVertexAttributeDescriptions = attributes;
+        VkPipelineInputAssemblyStateCreateInfo assembly = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewport = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        viewport.viewportCount = viewport.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        raster.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo multi = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        multi.rasterizationSamples = static_cast<VkSampleCountFlagBits>(samples);
+        VkPipelineDepthStencilStateCreateInfo depth = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkPipelineColorBlendAttachmentState colour = {};
+        colour.blendEnable = blend;
+        colour.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        colour.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        colour.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        colour.colorWriteMask = 15;
+        VkPipelineColorBlendStateCreateInfo blending = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        blending.attachmentCount = 1;
+        blending.pAttachments = &colour;
+        const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
+        VkPipelineDynamicStateCreateInfo dynamic = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dynamic.dynamicStateCount = sizeof(states) / sizeof(states[0]);
+        dynamic.pDynamicStates = states;
+        VkPipelineRenderingCreateInfo rendering = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachmentFormats = &format;
+        rendering.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+        VkGraphicsPipelineCreateInfo info = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering};
+        info.stageCount = 2;
+        info.pStages = stages;
+        info.pVertexInputState = &input;
+        info.pInputAssemblyState = &assembly;
+        info.pViewportState = &viewport;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &multi;
+        info.pDepthStencilState = &depth;
+        info.pColorBlendState = &blending;
+        info.pDynamicState = &dynamic;
+        info.layout = sDrawLayout;
+        VkPipeline made;
+        check(vkCreateGraphicsPipelines(sDevice, VK_NULL_HANDLE, 1, &info, NULL, &made), "pipeline");
+        return made;
+    }
+    VkPipeline makeCompute(const u32* code, size_t bytes)
+    {
+        VkComputePipelineCreateInfo info = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        info.stage.module = module(code, bytes);
+        info.stage.pName = "main";
+        info.layout = sTraceLayout;
+        VkPipeline made;
+        check(vkCreateComputePipelines(sDevice, VK_NULL_HANDLE, 1, &info, NULL, &made), "pipeline");
+        return made;
+    }
+
+    // Made when it is first needed.
+    VkPipeline pipelineFor(const Draw& d)
+    {
+        const u32 key = d.kind | d.shade << 4 | d.lit << 8 | d.blend << 9 | sSamples << 10;
+        VkPipeline& p = sPipelines[key];
+        if(!p)
+        {
+            const u32 choices[4] = {d.lit, d.kind, d.shade == ShineShade ? 2u : d.shade, d.shade == ShineShade};
+            p = makePipeline(sSceneVertex, sScenePixel, choices, d.blend, sSamples, VK_FORMAT_R8G8B8A8_UNORM);
+        }
+        return p;
+    }
+    VkPipeline firstPipeline(bool lit)
+    {
+        VkPipeline& p = sPipelines[1u << 31 | lit];
+        const u32 choices[4] = {lit, 0, 0, 0};
+        if(!p)
+            p = makePipeline(sSceneVertex, sFirstPixel, choices, false, 1, VK_FORMAT_R32G32B32A32_SFLOAT);
+        return p;
+    }
+
+    /////////////////////////////////////////////////////////////////////////
+    // Writing a frame down
+
+    bool tracing() { return sCanTrace && sRays > 0; }
+
+    void flushPending();
+
+    void startFrame()
+    {
+        if(!sOpen || sDrawing)
+            return;
+        fit();
+        ++sFrame;
+        Frame& f = frame();
+        const u64 before = gettime();
+        check(vkWaitForFences(sDevice, 1, &f.done, VK_TRUE, UINT64_MAX), "frame");
+        sWaited += gettime() - before;
+        if(f.timed)
+        {
+            u64 t[2] = {};
+            if(vkGetQueryPoolResults(sDevice, f.times, 0, 2, sizeof(t), t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+            {
+                const u32 took = static_cast<u32>((t[1] - t[0]) * sTick / 1000.0);
+                sLoad.gpu += took;
+                sLoad.gpuMost = std::max(sLoad.gpuMost, took);
+            }
+            f.timed = false;
+        }
+        sweep(false);
+        f.used = 0;
+        sDraws.clear();
+        sRuns.clear();
+        sTrack.clear();
+        sSky.clear();
+        sCars.clear();
+        sHasEye = false;
+        sConstants = 0;
+        ++sLoad.frames;
+        sStateChanged = sMatrixChanged = sViewportChanged = sTextureChanged = true;
+        sDrawing = true;
+    }
+
+    // What all draws with the same matrices and lamps share.
+    f32 sFogSpeed = 0.0f;
+    void sendConstants()
+    {
+        VkDeviceSize at;
+        Constants* const c = reinterpret_cast<Constants*>(room(sizeof(Constants), 16, at));
+        if(!c)
+            return;
+        memset(c, 0, sizeof(*c));
+        sConstants = frame().ring.address + at;
+        Mtx44 all;
+        for(int row = 0; row < 4; ++row)
+            for(int col = 0; col < 4; ++col)
+            {
+                all[row][col] = col == 3 ? sState.projection[row][3] : 0.0f;
+                for(int k = 0; k < 3; ++k)
+                    all[row][col] += sState.projection[row][k] * sState.model[k][col];
+            }
+        for(int col = 0; col < 4; ++col)
+        {
+            // GX's depth runs from -w to 0, Vulkan's from 0 to w, and each view has its own part of it.
+            all[2][col] = (all[2][col] + all[3][col]) * (sState.farthest - sState.nearest) + all[3][col] * sState.nearest;
+            for(int row = 0; row < 4; ++row)
+                c->clip[col][row] = sClip[row][col] = all[row][col];
+        }
+        if(sState.fog && sState.perspective && sState.fogStop > sState.fogStart)
+        {
+            c->fog[0] = 1.0f / (sState.fogStop - sState.fogStart);
+            c->fog[1] = -sState.fogStart * c->fog[0];
+        }
+        c->fogColour[0] = sState.fogColour.r / 255.0f;
+        c->fogColour[1] = sState.fogColour.g / 255.0f;
+        c->fogColour[2] = sState.fogColour.b / 255.0f;
+        memcpy(c->view, sState.model, sizeof(Mtx));
+        for(int i = 0; i < 6; ++i)
+            c->lamp[i][1] = 1.0e6f;// dark, but somewhere, so that its direction can be worked out
+        if(sState.lit)
+        {
+            c->ambient[0] = sState.ambient.r / 255.0f;
+            c->ambient[1] = sState.ambient.g / 255.0f;
+            c->ambient[2] = sState.ambient.b / 255.0f;
+            for(int i = 0, lamp = 0; i < 8 && lamp < 6; ++i)
+            {
+                if(!(sState.lights & (1 << i)))
+                    continue;
+                const GXLightObj& light = sState.lamps[i];
+                memcpy(c->lamp[lamp], light.position, sizeof(light.position));
+                c->light[lamp][0] = light.colour.r / 255.0f;
+                c->light[lamp][1] = light.colour.g / 255.0f;
+                c->light[lamp][2] = light.colour.b / 255.0f;
+                ++lamp;
+            }
+        }
+        for(int row = 0; row < 3; ++row)
+            for(int col = 0; col < 4; ++col)
+            {
+                c->sun[row][col] = col == 3 ? sSun.light[row][3] : 0.0f;
+                for(int k = 0; k < 3; ++k)
+                    c->sun[row][col] += sSun.light[row][k] * sState.model[k][col];
+            }
+        memcpy(c->fine, sSun.fine, sizeof(sSun.fine));
+        if(sState.perspective && sState.fog)
+            sFogSpeed = c->fog[0];
+        c->gloss = sGlossNow;
+        c->picture = sState.texture ? sState.texture->slot : 0;
+    }
+
+    bool changed() { return !sDrawing || sStateChanged || sViewportChanged || sMatrixChanged || sTextureChanged; }
+
+    bool prepare()
+    {
+        flushPending();
+        startFrame();
+        if(!sDrawing)
+            return false;
+        if(sMatrixChanged || sTextureChanged || !sConstants)
+            sendConstants();
+        sStateChanged = sViewportChanged = sMatrixChanged = sTextureChanged = false;
+        return sConstants != 0;
+    }
+
+    Draw newDraw()
+    {
+        Draw d = {};
+        const bool texture = sState.usesTexture && sState.texture;
+        d.kind = !texture ? Plain : sState.colourFrom == GX_CC_ZERO ? Mask : sState.twice ? Twice : Picture;
+        d.lit = sState.lit;
+        d.world = sState.shaded && sState.perspective && texture && sState.colourFrom != GX_CC_ZERO;
+        d.shade = !d.world || !sSun.on ? NoShade : tracing() ? sRays > 1 ? ShineShade : RayShade : sSun.pending ? MapShade : NoShade;
+        d.blend = sState.blend;
+        d.depthTest = sState.depthTest;
+        d.depthWrite = sState.depthTest && sState.depthWrite;
+        d.compare = sState.compare & 7u;
+        memcpy(d.view, sState.view, sizeof(d.view));
+        d.constants = sConstants;
+        d.firstRun = static_cast<u32>(sRuns.size());
+        return d;
+    }
+
+    void emptyBox(Box& box)
+    {
+        for(int i = 0; i < 3; ++i)
+        {
+            box.low[i] = FLT_MAX;
+            box.high[i] = -FLT_MAX;
+        }
+    }
+    void grow(Box& box, const f32* low, const f32* high)
+    {
+        for(int i = 0; i < 3; ++i)
+        {
+            box.low[i] = std::min(box.low[i], low[i]);
+            box.high[i] = std::max(box.high[i], high[i]);
+        }
+    }
+    void grow(Box& box, const Vertex& v) { grow(box, &v.x, &v.x); }
+    // Whether a box can be seen with what the last draw was written down with.
+    bool onScreen(const Box& box)
+    {
+        u32 out = 0x3F;
+        for(int i = 0; i < 8; ++i)
+        {
+            const f32 x = i & 1 ? box.high[0] : box.low[0], y = i & 2 ? box.high[1] : box.low[1], z = i & 4 ? box.high[2] : box.low[2];
+            f32 p[4];
+            for(int row = 0; row < 4; ++row)
+                p[row] = sClip[row][0] * x + sClip[row][1] * y + sClip[row][2] * z + sClip[row][3];
+            // A little room at the edges, as samples lie beside a pixel's centre.
+            const f32 w = p[3], room = fabsf(w) * 0.01f;
+            out &= (p[0] < -w - room ? 1 : 0) | (p[0] > w + room ? 2 : 0) | (p[1] < -w - room ? 4 : 0) | (p[1] > w + room ? 8 : 0) |
+                (p[2] < -room ? 16 : 0) | (p[2] > w + room ? 32 : 0);
+        }
+        return !out;
+    }
+
+    Draw sPendingDraw;
+    void flushPending()
+    {
+        if(sPending.empty())
+            return;
+        VkDeviceSize at;
+        if(u8* const to = sDrawing ? room(sPending.size() * sizeof(Vertex), 4, at) : NULL)
+        {
+            memcpy(to, &sPending[0], sPending.size() * sizeof(Vertex));
+            Draw d = sPendingDraw;
+            d.vertices = frame().ring.name;
+            d.at = at;
+            d.firstRun = static_cast<u32>(sRuns.size());
+            d.runs = 1;
+            const Run run = {0, static_cast<u32>(sPending.size())};
+            sRuns.push_back(run);
+            sDraws.push_back(d);
+        }
+        sPending.clear();
+    }
+
+    void drawList(const List& list)
+    {
+        if(sGlossNow != list.gloss)
+        {
+            sGlossNow = list.gloss;
+            sMatrixChanged = true;
+        }
+        if(!prepare())
+            return;
+        Draw d = newDraw();
+        if(list.backdrop)
+            d.shade = NoShade;
+        sLoad.all += list.count / 3u;
+        // What rays can meet is wanted whole, seen or not.
+        if(tracing() && sState.perspective && sState.usesTexture && sState.texture)
+        {
+            const Part part = {&list, sState.texture->slot, sState.blend};
+            if(d.world && !sState.lit)
+            {
+                if(sTrack.empty() && sSky.empty())
+                    memcpy(sTrackModel, sState.model, sizeof(Mtx));
+                (list.backdrop ? sSky : sTrack).push_back(part);
+            }
+            else if(d.world)
+            {
+                Instance car = {};
+                car.list = &list;
+                memcpy(car.model, sState.model, sizeof(Mtx));
+                car.thing.corners = list.vertices->address;
+                car.thing.indices = list.indices->address;
+                car.thing.picture = part.picture;
+                car.thing.car = 1;
+                const u8* const ambient = &sState.ambient.r;
+                for(int k = 0; k < 3; ++k)
+                {
+                    f32 light = ambient[k] / 255.0f;
+                    for(int i = 0; i < 8; ++i)
+                        if(sState.lights & (1 << i))
+                            light += (&sState.lamps[i].colour.r)[k] / 255.0f * 0.4f;
+                    car.thing.light[k] = std::min(light * (sState.twice ? 2.0f : 1.0f), 2.0f);
+                }
+                sCars.push_back(car);
+            }
+            else if(sState.blend && !sState.lit && !sTrack.empty() && !memcmp(sTrackModel, sState.model, sizeof(Mtx)))
+                (list.backdrop ? sSky : sTrack).push_back(part);
+        }
+        if(d.world && !sHasEye)
+        {
+            memcpy(sEye, sState.projection, sizeof(Mtx44));
+            // The dashboard covers the bottom, so the scene's view is higher than the picture.
+            sEye[0][2] -= 2.0f * sState.view[0] / sState.view[2];
+            sEye[1][2] += 2.0f * sState.view[1] / sState.view[3];
+            sHasEye = true;
+        }
+        if(!onScreen(list.box))
+            return;
+        d.indices = list.indices;
+        d.vertices = list.vertices->name;
+        // Pieces that follow each other in memory go in one draw.
+        Run run = {0, 0};
+        for(u32 i = 0; i < list.pieceCount; ++i)
+        {
+            const Piece& piece = list.pieces[i];
+            if(!onScreen(piece.box))
+                continue;
+            if(run.count && piece.first != run.first + run.count)
+            {
+                sRuns.push_back(run);
+                run.count = 0;
+            }
+            if(!run.count)
+                run.first = piece.first;
+            run.count += piece.count;
+        }
+        if(run.count)
+            sRuns.push_back(run);
+        d.runs = static_cast<u32>(sRuns.size()) - d.firstRun;
+        if(d.runs)
+            sDraws.push_back(d);
+    }
+
+    // Cuts the triangles into pieces that lie together. order holds the number of each triangle, and stays in order within a piece.
+    struct Cutter
+    {
+        const std::vector<Vertex>& in;
+        std::vector<u32>& order;
+        std::vector<u32>& ends;
+
+        void cut(u32 first, u32 last)
+        {
+            Box box;
+            emptyBox(box);
+            for(u32 i = first; i < last; ++i)
+                for(u32 k = 0; k < 3; ++k)
+                    grow(box, in[order[i] * 3u + k]);
+            int axis = 0;
+            for(int i = 1; i < 3; ++i)
+                if(box.high[i] - box.low[i] > box.high[axis] - box.low[axis])
+                    axis = i;
+            const u32 half = first + (last - first) / 2u;
+            if(last - first > kPieceTriangles && box.high[axis] - box.low[axis] > kPieceSide)
+            {
+                const std::vector<Vertex>& from = in;
+                const auto middle = [&from, axis](u32 t) { return (&from[t * 3u].x)[axis] + (&from[t * 3u + 1u].x)[axis] + (&from[t * 3u + 2u].x)[axis]; };
+                std::nth_element(order.begin() + first, order.begin() + half, order.begin() + last, [&middle](u32 a, u32 b)
+                {
+                    const f32 x = middle(a), y = middle(b);
+                    return x != y ? x < y : a < b;
+                });
+                cut(first, half);
+                cut(half, last);
+                return;
+            }
+            std::sort(order.begin() + first, order.begin() + last);
+            ends.push_back(last);
+        }
+    };
+
+    struct SameVertex { bool operator()(const Vertex& a, const Vertex& b) const { return !memcmp(&a, &b, sizeof(Vertex)); } };
+    struct HashVertex
+    {
+        size_t operator()(const Vertex& v) const
+        {
+            const u32* const w = reinterpret_cast<const u32*>(&v);
+            u32 h = 2166136261u;
+            for(u32 i = 0; i < sizeof(Vertex) / 4u; ++i)
+                h = (h ^ w[i]) * 16777619u ^ (h >> 15);
+            return h;
+        }
+    };
+
+    bool buildList(List& list, const std::vector<Vertex>& in, bool keepOrder)
+    {
+        const u32 triangles = static_cast<u32>(in.size() / 3u);
+        std::vector<u32> order(triangles), ends;
+        for(u32 i = 0; i < triangles; ++i)
+            order[i] = i;
+        if(keepOrder)
+            for(u32 i = 0; i < triangles; i += kPieceTriangles)
+                ends.push_back(std::min(i + kPieceTriangles, triangles));
+        else
+        {
+            Cutter cutter = {in, order, ends};
+            cutter.cut(0, triangles);
+        }
+        // Corners that are the same in all are kept once.
+        std::vector<Vertex> out;
+        std::vector<u32> indices;
+        std::unordered_map<Vertex, u32, HashVertex, SameVertex> known;
+        out.reserve(in.size() / 2u);
+        indices.reserve(in.size());
+        emptyBox(list.box);
+        list.pieces = static_cast<Piece*>(malloc(ends.size() * sizeof(Piece)));
+        if(!list.pieces)
+            return false;
+        for(size_t p = 0; p < ends.size(); ++p)
+        {
+            Piece& piece = list.pieces[p];
+            emptyBox(piece.box);
+            piece.first = static_cast<u32>(indices.size());
+            for(u32 from = piece.first / 3u; from < ends[p]; ++from)
+                for(u32 k = 0; k < 3; ++k)
+                {
+                    const Vertex& v = in[order[from] * 3u + k];
+                    const std::pair<std::unordered_map<Vertex, u32, HashVertex, SameVertex>::iterator, bool> at = known.insert(std::make_pair(v, static_cast<u32>(out.size())));
+                    if(at.second)
+                        out.push_back(v);
+                    indices.push_back(at.first->second);
+                    grow(piece.box, v);
+                }
+            piece.count = static_cast<u32>(indices.size()) - piece.first;
+            grow(list.box, piece.box.low, piece.box.high);
+        }
+        const VkBufferUsageFlags rays = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | (sCanTrace ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0);
+        list.vertices = upload(&out[0], out.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rays);
+        list.indices = upload(&indices[0], indices.size() * 4u, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rays);
+        list.rays = NULL;
+        list.backdrop = sBackdrop;
+        list.gloss = sGloss;
+        list.corners = static_cast<u32>(out.size());
+        list.count = static_cast<u32>(in.size());
+        list.pieceCount = static_cast<u32>(ends.size());
+        sLoad.listVertices += out.size();
+        return true;
+    }
+
+    /////////////////////////////////////////////////////////////////////////
+    // What rays are traced in
+
+    // Makes or makes again one structure. room is kept for the next time if it is large enough.
+    void build(VkCommandBuffer commands, Built& to, const std::vector<VkAccelerationStructureGeometryKHR>& parts, const std::vector<u32>& counts, bool world, Buffer* scratch)
+    {
+        VkAccelerationStructureBuildGeometryInfoKHR info = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+        info.type = world ? VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+        info.geometryCount = static_cast<u32>(parts.size());
+        info.pGeometries = parts.data();
+        VkAccelerationStructureBuildSizesInfoKHR sizes = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+        vkGetAccelerationStructureBuildSizesKHR(sDevice, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, counts.data(), &sizes);
+        if(!to.name || to.buffer.size < sizes.accelerationStructureSize)
+        {
+            const Built old = to;
+            if(old.name)
+                later([old]() { freeBuilt(old); });
+            to.buffer = makeBuffer(sizes.accelerationStructureSize * (world ? 2 : 1), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false);
+            VkAccelerationStructureCreateInfoKHR make = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
+            make.buffer = to.buffer.name;
+            make.size = to.buffer.size;
+            make.type = info.type;
+            check(vkCreateAccelerationStructureKHR(sDevice, &make, NULL, &to.name), "rays");
+            const VkAccelerationStructureDeviceAddressInfoKHR at = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, NULL, to.name};
+            to.address = vkGetAccelerationStructureDeviceAddressKHR(sDevice, &at);
+        }
+        Buffer own = {};
+        Buffer& work = scratch ? *scratch : own;
+        if(work.size < sizes.buildScratchSize + sScratchAlign)
+        {
+            const Buffer old = work;
+            if(old.name)
+                later([old]() { freeBuffer(old); });
+            work = makeBuffer(sizes.buildScratchSize * (world ? 2 : 1) + sScratchAlign, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+        }
+        info.dstAccelerationStructure = to.name;
+        info.scratchData.deviceAddress = (work.address + sScratchAlign - 1) / sScratchAlign * sScratchAlign;
+        std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges(parts.size());
+        for(size_t i = 0; i < parts.size(); ++i)
+            ranges[i].primitiveCount = counts[i];
+        const VkAccelerationStructureBuildRangeInfoKHR* const range = ranges.data();
+        vkCmdBuildAccelerationStructuresKHR(commands, 1, &info, &range);
+        if(!scratch)
+            later([own]() { freeBuffer(own); });
+    }
+
+    VkAccelerationStructureGeometryKHR shapeOf(const List& list, bool seeThrough)
+    {
+        VkAccelerationStructureGeometryKHR shape = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+        shape.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+        shape.flags = seeThrough ? 0 : VK_GEOMETRY_OPAQUE_BIT_KHR;
+        VkAccelerationStructureGeometryTrianglesDataKHR& t = shape.geometry.triangles;
+        t.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+        t.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+        t.vertexData.deviceAddress = list.vertices->address;
+        t.vertexStride = sizeof(Vertex);
+        t.maxVertex = list.corners - 1;
+        t.indexType = VK_INDEX_TYPE_UINT32;
+        t.indexData.deviceAddress = list.indices->address;
+        return shape;
+    }
+
+    void forgetTrack()
+    {
+        sTrackBuilt.clear();
+        for(int i = 0; i < 2; ++i)
+        {
+            if(Built* const old = sTrackRays[i])
+                later([old]() { freeBuilt(*old); delete old; });
+            sTrackRays[i] = NULL;
+        }
+    }
+
+    // All that is in this frame's world. The address of the list of things is returned, or 0 if there is no world.
+    u64 buildWorld(VkCommandBuffer commands)
+    {
+        if(sTrack.empty())
+            return 0;
+        bool built = false;
+        const u32 ground = static_cast<u32>(sTrack.size());
+        sTrack.insert(sTrack.end(), sSky.begin(), sSky.end());
+        if(!(sTrack == sTrackBuilt) || ground != sTrackParts)
+        {
+            forgetTrack();
+            for(u32 k = 0; k < 2; ++k)
+            {
+                std::vector<VkAccelerationStructureGeometryKHR> parts;
+                std::vector<u32> counts;
+                for(size_t i = k ? ground : 0; i < (k ? sTrack.size() : ground); ++i)
+                {
+                    parts.push_back(shapeOf(*sTrack[i].list, sTrack[i].seeThrough));
+                    counts.push_back(sTrack[i].list->count / 3u);
+                }
+                if(parts.empty())
+                    continue;
+                sTrackRays[k] = new Built();
+                build(commands, *sTrackRays[k], parts, counts, false, NULL);
+            }
+            sTrackParts = ground;
+            sTrackBuilt = sTrack;
+            built = true;
+            SYS_Report("rays: a track of %u parts and a sky of %u", ground, static_cast<unsigned int>(sTrack.size()) - ground);
+        }
+        for(size_t i = 0; i < sCars.size(); ++i)
+        {
+            List* const list = const_cast<List*>(sCars[i].list);
+            if(list->rays)
+                continue;
+            list->rays = new Built();
+            build(commands, *list->rays, std::vector<VkAccelerationStructureGeometryKHR>(1, shapeOf(*list, false)), std::vector<u32>(1, list->count / 3u), false, NULL);
+            built = true;
+        }
+        if(built)
+            wait(commands);
+
+        VkDeviceSize thingsAt, instancesAt;
+        Thing* const things = reinterpret_cast<Thing*>(room((sTrack.size() + sCars.size()) * sizeof(Thing), 16, thingsAt));
+        VkAccelerationStructureInstanceKHR* const instances = reinterpret_cast<VkAccelerationStructureInstanceKHR*>(room((sCars.size() + 2) * sizeof(VkAccelerationStructureInstanceKHR), 16, instancesAt));
+        if(!things || !instances)
+            return 0;
+        for(size_t i = 0; i < sTrack.size(); ++i)
+        {
+            const Thing thing = {sTrack[i].list->vertices->address, sTrack[i].list->indices->address, sTrack[i].picture, 0, {1.0f, 1.0f, 1.0f}, 0};
+            things[i] = thing;
+        }
+        u32 count = 0;
+        for(size_t i = 0; i < sCars.size() + 2; ++i)
+        {
+            VkAccelerationStructureInstanceKHR one = {};
+            if(i < 2 && !sTrackRays[i])
+                continue;
+            const bool car = i >= 2;
+            memcpy(&one.transform, car ? sCars[i - 2].model : sTrackModel, sizeof(one.transform));
+            one.instanceCustomIndex = car ? static_cast<u32>(sTrack.size() + i - 2) : i ? ground : 0;
+            one.mask = car ? 2 : i ? 4 : 1;// as shaders/trace.comp asks for them
+            one.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+            one.accelerationStructureReference = car ? sCars[i - 2].list->rays->address : sTrackRays[i]->address;
+            instances[count++] = one;
+            if(car)
+                things[sTrack.size() + i - 2] = sCars[i - 2].thing;
+        }
+        VkAccelerationStructureGeometryKHR shape = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+        shape.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+        shape.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+        shape.geometry.instances.data.deviceAddress = frame().ring.address + instancesAt;
+        Frame& f = frame();
+        const VkAccelerationStructureKHR before = f.world.name;
+        build(commands, f.world, std::vector<VkAccelerationStructureGeometryKHR>(1, shape), std::vector<u32>(1, count), true, &f.scratch);
+        if(f.world.name != before)
+        {
+            VkWriteDescriptorSetAccelerationStructureKHR world = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, NULL, 1, &f.world.name};
+            VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &world};
+            write.dstSet = sSets[sFrame % kFrames];
+            write.dstBinding = 3;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+            vkUpdateDescriptorSets(sDevice, 1, &write, 0, NULL);
+        }
+        wait(commands);
+        return f.ring.address + thingsAt;
+    }
+
+    /////////////////////////////////////////////////////////////////////////
+    // Drawing what was written down
+
+    void beginPass(VkCommandBuffer commands, const Image& colour, const Image* resolve, const Image& depth, u32 w, u32 h, const f32 clear[4])
+    {
+        VkRenderingAttachmentInfo c = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, d = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        c.imageView = colour.view;
+        c.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        c.loadOp = d.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        c.storeOp = resolve ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        if(resolve)
+        {
+            c.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+            c.resolveImageView = resolve->view;
+            c.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
+        memcpy(c.clearValue.color.float32, clear, 16);
+        d.imageView = depth.view;
+        d.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        d.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        d.clearValue.depthStencil.depth = 1.0f;
+        VkRenderingInfo info = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+        info.renderArea.extent = {w, h};
+        info.layerCount = 1;
+        info.colorAttachmentCount = 1;
+        info.pColorAttachments = &c;
+        info.pDepthAttachment = &d;
+        vkCmdBeginRendering(commands, &info);
+    }
+
+    void setDepth(VkCommandBuffer commands, bool test, bool write, VkCompareOp compare)
+    {
+        vkCmdSetDepthTestEnable(commands, test);
+        vkCmdSetDepthWriteEnable(commands, write);
+        vkCmdSetDepthCompareOp(commands, compare);
+    }
+
+    void drawAll(VkCommandBuffer commands, bool first, u64 things)
+    {
+        const VkShaderStageFlags both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        const VkRect2D whole = {{0, 0}, {sWidth, sHeight}};
+        vkCmdSetScissor(commands, 0, 1, &whole);
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, sDrawLayout, 0, 1, &sSets[sFrame % kFrames], 0, NULL);
+        u64 push = 0;
+        VkPipeline now = VK_NULL_HANDLE;
+        for(size_t i = 0; i < sDraws.size(); ++i)
+        {
+            Draw d = sDraws[i];
+            if(first && (!d.world || d.blend || d.shade < RayShade))
+                continue;
+            if(!things && d.shade >= RayShade)
+                d.shade = NoShade;
+            const VkPipeline pipeline = first ? firstPipeline(d.lit) : pipelineFor(d);
+            if(pipeline != now)
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            now = pipeline;
+            // Upside down, as OpenGL's and the consoles' pictures are to Vulkan's.
+            const VkViewport view = {d.view[0], d.view[1] + d.view[3], d.view[2], -d.view[3], 0.0f, 1.0f};
+            vkCmdSetViewport(commands, 0, 1, &view);
+            setDepth(commands, d.depthTest, d.depthWrite, static_cast<VkCompareOp>(d.compare));// GX counts them alike
+            push = d.constants;
+            vkCmdPushConstants(commands, sDrawLayout, both, 0, sizeof(push), &push);
+            vkCmdBindVertexBuffers(commands, 0, 1, &d.vertices, &d.at);
+            if(d.indices)
+                vkCmdBindIndexBuffer(commands, d.indices->name, 0, VK_INDEX_TYPE_UINT32);
+            for(u32 r = d.firstRun; r < d.firstRun + d.runs; ++r)
+            {
+                if(d.indices)
+                    vkCmdDrawIndexed(commands, sRuns[r].count, 1, sRuns[r].first, 0, 0);
+                else
+                    vkCmdDraw(commands, sRuns[r].count, 1, sRuns[r].first, 0);
+                ++sLoad.draws;
+                sLoad.triangles += sRuns[r].count / 3u;
+            }
+        }
+    }
+
+    void traceLight(VkCommandBuffer commands, u64 things)
+    {
+        const f32 nothing[4] = {};
+        turn(commands, sFirst.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        turn(commands, sFirstDepth.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, true);
+        beginPass(commands, sFirst, NULL, sFirstDepth, sWidth, sHeight, nothing);
+        drawAll(commands, true, things);
+        vkCmdEndRendering(commands);
+        wait(commands);
+
+        struct { u64 things; f32 eye[4], sun[4]; s32 rays[4]; f32 tune[4], sky[4], up[4]; } push = {};
+        push.things = things;
+        push.eye[0] = sEye[0][0];
+        push.eye[1] = sEye[1][1];
+        push.eye[2] = sEye[0][2];
+        push.eye[3] = sEye[1][2];
+        f32 length = 0.0f;
+        for(int k = 0; k < 3; ++k)
+            length += sSun.light[2][k] * sSun.light[2][k];
+        for(int k = 0; k < 3; ++k)
+            push.sun[k] = sSun.pending && length > 0.0f ? -sSun.light[2][k] / sqrtf(length) : 0.0f;
+        push.sun[3] = 0.012f;// how large the sun is: its radius at a distance of 1
+        const bool full = sRays > 1;
+        push.rays[0] = sSun.pending && length > 0.0f ? full ? 8 : 4 : 0;
+        push.rays[1] = full ? 8 : 4;
+        push.rays[2] = full;
+        memcpy(push.sky, sClear, 12);
+        push.sky[3] = sFogSpeed;
+        for(int k = 0; k < 3; ++k)
+            push.up[k] = sTrackModel[k][1];
+        push.up[3] = full ? 70.0f : 45.0f;// how far the dark between large things reaches
+        push.tune[0] = 0.72f;// how much a car takes of the sun, and the track itself
+        push.tune[1] = 0.58f;
+        push.tune[2] = 0.75f;// how dark it gets between near things, and how near that is
+        push.tune[3] = 9.0f;
+        const VkShaderStageFlags stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        const VkDescriptorSet sets[2] = {sSets[sFrame % kFrames], sTraceSets[0]};
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sTraceLayout, 0, 2, sets, 0, NULL);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sTrace);
+        vkCmdPushConstants(commands, sTraceLayout, stage, 0, sizeof(push), &push);
+        const u32 across = (sWidth + 7) / 8, down = (sHeight + 7) / 8;
+        vkCmdDispatch(commands, across, down, 1);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sSmoothing);
+        for(s32 i = 0; i < 3; ++i)
+        {
+            wait(commands);
+            const s32 step = 1 << i;
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sTraceLayout, 1, 1, &sTraceSets[i == 1 ? 2 : 1], 0, NULL);
+            vkCmdPushConstants(commands, sTraceLayout, stage, 0, 4, &step);
+            vkCmdDispatch(commands, across, down, 1);
+        }
+        wait(commands);
+    }
+
+    // A caster into one part of the picture: its square's left edge and side, and the scale and offset onto it.
+    void drawCaster(VkCommandBuffer commands, const Caster& caster, u32 left, u32 side, f32 scale, f32 x, f32 y)
+    {
+        f32 c[4][4] = {};
+        for(int col = 0; col < 4; ++col)
+        {
+            const f32 one = col == 3 ? 1.0f : 0.0f;
+            const f32 across = (caster.light[0][col] * scale + one * x) * side + one * left;
+            const f32 down = (caster.light[1][col] * scale + one * y) * side;
+            c[col][0] = across * 2.0f / kSunWidth - one;
+            c[col][1] = down * 2.0f / kSunHeight - one;
+            c[col][2] = caster.light[2][col];
+            c[col][3] = one;
+        }
+        vkCmdPushConstants(commands, sDrawLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(c), c);
+        const VkDeviceSize none = 0;
+        vkCmdBindVertexBuffers(commands, 0, 1, &caster.list->vertices->name, &none);
+        vkCmdBindIndexBuffer(commands, caster.list->indices->name, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(commands, caster.list->count, 1, 0, 0, 0);
+    }
+
+    void drawSun(VkCommandBuffer commands)
+    {
+        const f32 nothing[4] = {};
+        turn(commands, sSun.picture.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        turn(commands, sSun.depth.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, true);
+        beginPass(commands, sSun.picture, NULL, sSun.depth, kSunWidth, kSunHeight, nothing);
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, sSunPipeline);
+        const VkViewport view = {0.0f, 0.0f, static_cast<f32>(kSunWidth), static_cast<f32>(kSunHeight), 0.0f, 1.0f};
+        vkCmdSetViewport(commands, 0, 1, &view);
+        setDepth(commands, true, true, VK_COMPARE_OP_LESS);
+        // An empty edge, as what lies outside takes its colour from there.
+        const VkRect2D wide = {{4, 4}, {kWide - 8, kWide - 8}}, fine = {{static_cast<s32>(kWide) + 4, 4}, {kFine - 8, kFine - 8}};
+        vkCmdSetScissor(commands, 0, 1, &wide);
+        for(size_t i = 0; i < sSun.casters.size(); ++i)
+            drawCaster(commands, sSun.casters[i], 0, kWide, 1.0f, 0.0f, 0.0f);
+        vkCmdSetScissor(commands, 0, 1, &fine);
+        for(size_t i = 0; i < sSun.casters.size(); ++i)
+        {
+            const f32 x = sSun.casters[i].light[0][3] * sSun.fine[0] + sSun.fine[1], y = sSun.casters[i].light[1][3] * sSun.fine[0] + sSun.fine[2];
+            if(x > -1.0f && x < 2.0f && y > -1.0f && y < 2.0f)
+                drawCaster(commands, sSun.casters[i], kWide, kFine, sSun.fine[0], sSun.fine[1], sSun.fine[2]);
+        }
+        vkCmdEndRendering(commands);
+        wait(commands);
+    }
+
+    void endFrame()
+    {
+        if(!sDrawing)
+            return;
+        flushPending();
+        finishSetup();
+        Frame& f = frame();
+        if(sChainOld || !sChain)
+            makeChain();
+        u32 image = 0;
+        bool shown = !sChainOld && sChain;
+        if(shown)
+        {
+            const VkResult got = vkAcquireNextImageKHR(sDevice, sChain, UINT64_MAX, f.shown, VK_NULL_HANDLE, &image);
+            if(got == VK_ERROR_OUT_OF_DATE_KHR)
+                shown = false;
+            else
+                check(got, "next picture");
+            if(got != VK_SUCCESS)
+                sChainOld = true;
+        }
+        const VkCommandBuffer commands = f.commands;
+        begin(commands);
+        vkCmdResetQueryPool(commands, f.times, 0, 2);
+        vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, f.times, 0);
+        wait(commands);
+        u64 things = 0;
+        if(tracing() && sHasEye)
+            things = buildWorld(commands);
+        if(things)
+            traceLight(commands, things);
+        else if(sSun.pending)
+            drawSun(commands);
+        turn(commands, sPicture.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        turn(commands, sDepth.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, true);
+        if(sSamples > 1)
+            turn(commands, sColour.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        beginPass(commands, sSamples > 1 ? sColour : sPicture, sSamples > 1 ? &sPicture : NULL, sDepth, sWidth, sHeight, sClear);
+        drawAll(commands, false, things);
+        vkCmdEndRendering(commands);
+        wait(commands);
+        const bool save = pcWantsPicture();
+        Buffer saved = {};
+        if(save)
+        {
+            saved = makeBuffer(static_cast<VkDeviceSize>(sWidth) * sHeight * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+            VkBufferImageCopy copy = {};
+            copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.imageExtent = {sWidth, sHeight, 1};
+            vkCmdCopyImageToBuffer(commands, sPicture.name, VK_IMAGE_LAYOUT_GENERAL, saved.name, 1, &copy);
+            wait(commands);
+        }
+        if(shown)
+        {
+            const VkImage screen = sChainImages[image];
+            turn(commands, screen, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue black = {{0.0f, 0.0f, 0.0f, 1.0f}};
+            const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(commands, screen, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+            wait(commands);
+            const s32 w = std::min(static_cast<s32>(sWidth), sWindowWidth), h = std::min(static_cast<s32>(sHeight), sWindowHeight), x = (sWindowWidth - w) / 2, y = (sWindowHeight - h) / 2;
+            VkImageBlit blit = {};
+            blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            blit.srcOffsets[1] = {static_cast<s32>(sWidth), static_cast<s32>(sHeight), 1};
+            blit.dstOffsets[0] = {x, y, 0};
+            blit.dstOffsets[1] = {x + w, y + h, 1};
+            vkCmdBlitImage(commands, sPicture.name, VK_IMAGE_LAYOUT_GENERAL, screen, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+            turn(commands, screen, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        }
+        vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, f.times, 1);
+        check(vkEndCommandBuffer(commands), "frame");
+        f.timed = true;
+        vkResetFences(sDevice, 1, &f.done);
+        VkCommandBufferSubmitInfo what = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        what.commandBuffer = commands;
+        VkSemaphoreSubmitInfo before = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, after = before;
+        before.semaphore = f.shown;
+        before.stageMask = after.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkSubmitInfo2 submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos = &what;
+        if(shown)
+        {
+            after.semaphore = sChainReady[image];
+            submit.waitSemaphoreInfoCount = submit.signalSemaphoreInfoCount = 1;
+            submit.pWaitSemaphoreInfos = &before;
+            submit.pSignalSemaphoreInfos = &after;
+        }
+        check(vkQueueSubmit2(sQueue, 1, &submit, f.done), "frame");
+        const u64 start = gettime();
+        if(shown)
+        {
+            VkPresentInfoKHR present = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+            present.waitSemaphoreCount = 1;
+            present.pWaitSemaphores = &sChainReady[image];
+            present.swapchainCount = 1;
+            present.pSwapchains = &sChain;
+            present.pImageIndices = &image;
+            const VkResult result = vkQueuePresentKHR(sQueue, &present);
+            if(result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+                sChainOld = true;
+            else
+                check(result, "showing");
+        }
+        if(save)
+        {
+            vkQueueWaitIdle(sQueue);
+            pcSavePicture(saved.memory.mapped, sWidth, sHeight);
+            freeBuffer(saved);
+        }
+        sSun.pending = false;
+        // The game takes one step a frame, 60 a second, whatever the screen does. With a screen that does 60 itself, this
+        // only holds back one that does not wait for it.
+        u64 now = gettime();
+        sNext60 += 16667;
+        if(now > sNext60 + 50000)
+            sNext60 = now;
+        const u64 until = sNext60 - (sInStep ? 4000 : 0);
+        while(now < until)
+        {
+            if(until - now > 2000)
+                SDL_Delay(static_cast<Uint32>((until - now - 1000) / 1000));
+            now = gettime();
+        }
+        sWaited += now - start;
+        sDrawing = false;
+    }
+
+    // Quads, fans and strips become triangles.
+    void addTriangles(std::vector<Vertex>& out)
+    {
+        const std::vector<Vertex>& in = sVertices;
+        switch(sPrimitive)
+        {
+        case GX_TRIANGLES:
+            out.insert(out.end(), in.begin(), in.end() - in.size() % 3);
+            break;
+        case GX_QUADS:
+            for(size_t i = 0; i + 3 < in.size(); i += 4)
+            {
+                const Vertex six[6] = {in[i], in[i + 1], in[i + 2], in[i], in[i + 2], in[i + 3]};
+                out.insert(out.end(), six, six + 6);
+            }
+            break;
+        case GX_TRIANGLEFAN:
+            for(size_t i = 1; i + 1 < in.size(); ++i)
+            {
+                const Vertex three[3] = {in[0], in[i], in[i + 1]};
+                out.insert(out.end(), three, three + 3);
+            }
+            break;
+        case GX_TRIANGLESTRIP:
+            for(size_t i = 0; i + 2 < in.size(); ++i)
+                out.insert(out.end(), in.begin() + i, in.begin() + i + 3);
+            break;
+        }
+    }
+
+    /////////////////////////////////////////////////////////////////////////
+    // Start
+
+    bool openCard()
+    {
+        const PFN_vkGetInstanceProcAddr find = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+        const PFN_vkCreateInstance create = find ? reinterpret_cast<PFN_vkCreateInstance>(find(NULL, "vkCreateInstance")) : NULL;
+        unsigned int count = 0;
+        if(!create || !SDL_Vulkan_GetInstanceExtensions(sWindow, &count, NULL))
+            return false;
+        std::vector<const char*> wanted(count);
+        SDL_Vulkan_GetInstanceExtensions(sWindow, &count, wanted.data());
+        VkApplicationInfo about = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+        about.pApplicationName = "Powerslide";
+        about.apiVersion = VK_API_VERSION_1_3;
+        VkInstanceCreateInfo info = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+        info.pApplicationInfo = &about;
+        info.enabledExtensionCount = count;
+        info.ppEnabledExtensionNames = wanted.data();
+        const char* const checker = "VK_LAYER_KHRONOS_validation";
+        info.ppEnabledLayerNames = &checker;
+        info.enabledLayerCount = SDL_getenv("POWERSLIDE_CHECK") ? 1 : 0;
+        if(create(&info, NULL, &sInstance) != VK_SUCCESS)
+            return false;
+#define X(name) name = reinterpret_cast<PFN_##name>(find(sInstance, #name)); if(!name) { SYS_Report("video: no %s", #name); return false; }
+        VK_OF_INSTANCE(X)
+#undef X
+        if(!SDL_Vulkan_CreateSurface(sWindow, sInstance, &sSurface))
+            return false;
+
+        // The best card that can show pictures in this window: with rays before without, a card of its own before one in the processor.
+        vkEnumeratePhysicalDevices(sInstance, &count, NULL);
+        std::vector<VkPhysicalDevice> cards(count);
+        vkEnumeratePhysicalDevices(sInstance, &count, cards.data());
+        int best = -1;
+        for(size_t c = 0; c < cards.size(); ++c)
+        {
+            VkPhysicalDeviceProperties2 about2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            vkGetPhysicalDeviceProperties2(cards[c], &about2);
+            const VkPhysicalDeviceProperties& p = about2.properties;
+            vkGetPhysicalDeviceQueueFamilyProperties(cards[c], &count, NULL);
+            std::vector<VkQueueFamilyProperties> families(count);
+            vkGetPhysicalDeviceQueueFamilyProperties(cards[c], &count, families.data());
+            int family = -1;
+            for(u32 i = count; i-- > 0;)
+            {
+                VkBool32 shows = VK_FALSE;
+                vkGetPhysicalDeviceSurfaceSupportKHR(cards[c], i, sSurface, &shows);
+                if(shows && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT))
+                    family = i;
+            }
+            vkEnumerateDeviceExtensionProperties(cards[c], NULL, &count, NULL);
+            std::vector<VkExtensionProperties> has(count);
+            vkEnumerateDeviceExtensionProperties(cards[c], NULL, &count, has.data());
+            const auto with = [&has](const char* name)
+            {
+                for(size_t i = 0; i < has.size(); ++i)
+                    if(!strcmp(has[i].extensionName, name))
+                        return true;
+                return false;
+            };
+            bool rays = with(VK_KHR_RAY_QUERY_EXTENSION_NAME) && with(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && with(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+            VkPhysicalDeviceRayQueryFeaturesKHR query = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+            VkPhysicalDeviceAccelerationStructureFeaturesKHR structure = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &query};
+            VkPhysicalDeviceFeatures2 can = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, rays ? &structure : NULL};
+            if(p.apiVersion >= VK_API_VERSION_1_1)
+                vkGetPhysicalDeviceFeatures2(cards[c], &can);
+            rays = rays && query.rayQuery && structure.accelerationStructure && structure.descriptorBindingAccelerationStructureUpdateAfterBind;
+            SYS_Report("video: found %s, Vulkan %u.%u%s", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion), rays ? ", ray tracing" : "");
+            if(family < 0 || p.apiVersion < VK_API_VERSION_1_3 || !with(VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+                continue;
+            const int score = (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 0 : 4) + (rays ? 2 : 0) + (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 1 : 0);
+            if(score <= best)
+                continue;
+            best = score;
+            sCard = cards[c];
+            sFamily = family;
+            sCanTrace = rays;
+            sMostSamples = p.limits.framebufferColorSampleCounts & p.limits.framebufferDepthSampleCounts;
+            sMostAnisotropy = can.features.samplerAnisotropy ? std::min(p.limits.maxSamplerAnisotropy, 16.0f) : 1.0f;
+            sTick = p.limits.timestampPeriod;
+        }
+        if(best < 0)
+            return false;
+        if(SDL_getenv("POWERSLIDE_NO_RAYS"))
+            sCanTrace = false;
+
+        vkGetPhysicalDeviceMemoryProperties(sCard, &sMemories);
+        if(sCanTrace)
+        {
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR rays = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+            VkPhysicalDeviceProperties2 about2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &rays};
+            vkGetPhysicalDeviceProperties2(sCard, &about2);
+            sScratchAlign = std::max(rays.minAccelerationStructureScratchOffsetAlignment, 1u);
+        }
+        const f32 one = 1.0f;
+        VkDeviceQueueCreateInfo queue = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+        queue.queueFamilyIndex = sFamily;
+        queue.queueCount = 1;
+        queue.pQueuePriorities = &one;
+        VkPhysicalDeviceRayQueryFeaturesKHR query = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, NULL, VK_TRUE};
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR structure = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &query};
+        structure.accelerationStructure = structure.descriptorBindingAccelerationStructureUpdateAfterBind = VK_TRUE;
+        VkPhysicalDeviceVulkan13Features three = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, sCanTrace ? &structure : NULL};
+        three.synchronization2 = three.dynamicRendering = VK_TRUE;
+        VkPhysicalDeviceVulkan12Features two = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &three};
+        two.descriptorIndexing = two.runtimeDescriptorArray = two.descriptorBindingPartiallyBound = two.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        two.shaderSampledImageArrayNonUniformIndexing = two.bufferDeviceAddress = two.scalarBlockLayout = VK_TRUE;
+        VkPhysicalDeviceFeatures2 features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &two};
+        features.features.samplerAnisotropy = sMostAnisotropy > 1.0f;
+        features.features.shaderInt64 = VK_TRUE;
+        const char* const extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+        VkDeviceCreateInfo device = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features};
+        device.queueCreateInfoCount = 1;
+        device.pQueueCreateInfos = &queue;
+        device.enabledExtensionCount = sCanTrace ? 4 : 1;
+        device.ppEnabledExtensionNames = extensions;
+        const VkResult made = vkCreateDevice(sCard, &device, NULL, &sDevice);
+        if(made != VK_SUCCESS)
+        {
+            SYS_Report("video: the card does not open: %d", static_cast<int>(made));
+            return false;
+        }
+#define X(name) name = reinterpret_cast<PFN_##name>(vkGetDeviceProcAddr(sDevice, #name)); if(!name) { SYS_Report("video: no %s", #name); return false; }
+        VK_OF_DEVICE(X)
+        if(sCanTrace)
+        {
+            VK_OF_RAYS(X)
+        }
+#undef X
+        vkGetDeviceQueue(sDevice, sFamily, 0, &sQueue);
+
+        if(!sInStep)
+        {
+            vkGetPhysicalDeviceSurfacePresentModesKHR(sCard, sSurface, &count, NULL);
+            std::vector<VkPresentModeKHR> modes(count);
+            vkGetPhysicalDeviceSurfacePresentModesKHR(sCard, sSurface, &count, modes.data());
+            for(u32 i = 0; i < count; ++i)
+                if(modes[i] == VK_PRESENT_MODE_MAILBOX_KHR || (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR && sPresentMode != VK_PRESENT_MODE_MAILBOX_KHR))
+                    sPresentMode = modes[i];
+        }
+        return true;
+    }
+
+    VkSampler makeSampler(VkFilter filter, bool mipmaps, bool repeatS, bool repeatT)
+    {
+        VkSamplerCreateInfo info = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        info.magFilter = info.minFilter = filter;
+        info.mipmapMode = mipmaps ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        info.addressModeU = repeatS ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        info.addressModeV = repeatT ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        info.maxLod = mipmaps ? VK_LOD_CLAMP_NONE : 0.0f;
+        // The road is seen at a flat angle. The Wii could not afford this.
+        info.anisotropyEnable = mipmaps && sMostAnisotropy > 1.0f;
+        info.maxAnisotropy = sMostAnisotropy;
+        VkSampler made;
+        check(vkCreateSampler(sDevice, &info, NULL, &made), "sampler");
+        return made;
+    }
+
+    void makeEverything()
+    {
+        for(int kind = 0; kind < 3; ++kind)
+            for(int s = 0; s < 2; ++s)
+                for(int t = 0; t < 2; ++t)
+                    sSamplers[kind][s][t] = makeSampler(kind == 2 ? VK_FILTER_NEAREST : VK_FILTER_LINEAR, kind == 1, s != 0, t != 0);
+        sSmooth = sSamplers[0][0][0];
+        sNearest = sSamplers[2][0][0];
+
+        const VkShaderStageFlags all = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+        const VkDescriptorSetLayoutBinding bindings[5] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxPictures, all, NULL}, {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, all, NULL},
+            {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, all, NULL}, {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, all, NULL}, {3, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, all, NULL}};
+        const VkDescriptorBindingFlags flag = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT, flags[5] = {flag, flag, flag, flag, flag};
+        VkDescriptorSetLayoutBindingFlagsCreateInfo extra = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, NULL, sCanTrace ? 5u : 4u, flags};
+        VkDescriptorSetLayoutCreateInfo layout = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &extra, VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT, extra.bindingCount, bindings};
+        check(vkCreateDescriptorSetLayout(sDevice, &layout, NULL, &sLayout), "layout");
+        const VkDescriptorSetLayoutBinding images[4] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL},
+            {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}};
+        VkDescriptorSetLayoutCreateInfo compute = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 4, images};
+        check(vkCreateDescriptorSetLayout(sDevice, &compute, NULL, &sComputeLayout), "layout");
+        const VkDescriptorSetLayout layouts[2] = {sLayout, sComputeLayout};
+        const VkPushConstantRange drawn = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64}, traced = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 120};
+        VkPipelineLayoutCreateInfo info = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, layouts, 1, &drawn};
+        check(vkCreatePipelineLayout(sDevice, &info, NULL, &sDrawLayout), "layout");
+        info.setLayoutCount = 2;
+        info.pPushConstantRanges = &traced;
+        check(vkCreatePipelineLayout(sDevice, &info, NULL, &sTraceLayout), "layout");
+
+        const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (kMaxPictures + 3) * kFrames}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 12}, {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kFrames}};
+        VkDescriptorPoolCreateInfo pool = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT, kFrames + 3, sCanTrace ? 3u : 2u, sizes};
+        check(vkCreateDescriptorPool(sDevice, &pool, NULL, &sPool), "pool");
+        for(u32 i = 0; i < kFrames + 3; ++i)
+        {
+            VkDescriptorSetAllocateInfo one = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, sPool, 1, i < kFrames ? &sLayout : &sComputeLayout};
+            check(vkAllocateDescriptorSets(sDevice, &one, i < kFrames ? &sSets[i] : &sTraceSets[i - kFrames]), "set");
+        }
+        for(u32 i = kMaxPictures; i-- > 0;)
+            sFreeSlots.push_back(i);
+
+        const VkCommandPoolCreateInfo commands = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, sFamily};
+        check(vkCreateCommandPool(sDevice, &commands, NULL, &sCommands), "commands");
+        const VkCommandBufferAllocateInfo buffer = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, sCommands, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+        const VkFenceCreateInfo done = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, VK_FENCE_CREATE_SIGNALED_BIT}, open = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        const VkSemaphoreCreateInfo semaphore = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        const VkQueryPoolCreateInfo times = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2, 0};
+        check(vkAllocateCommandBuffers(sDevice, &buffer, &sSetup.commands), "commands");
+        check(vkCreateFence(sDevice, &open, NULL, &sSetup.done), "fence");
+        for(u32 i = 0; i < kFrames; ++i)
+        {
+            Frame& f = sFrames[i];
+            check(vkAllocateCommandBuffers(sDevice, &buffer, &f.commands), "commands");
+            check(vkCreateFence(sDevice, &done, NULL, &f.done), "fence");
+            check(vkCreateSemaphore(sDevice, &semaphore, NULL, &f.shown), "semaphore");
+            check(vkCreateQueryPool(sDevice, &times, NULL, &f.times), "times");
+            f.ring = makeBuffer(kRingBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                (sCanTrace ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0), true, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        }
+
+#define MODULE(name) module(name, sizeof(name))
+        sSceneVertex = MODULE(scene_vert);
+        sScenePixel = MODULE(scene_frag);
+        sSunVertex = MODULE(sun_vert);
+        sSunPixel = MODULE(sun_frag);
+        if(sCanTrace)
+        {
+            sFirstPixel = MODULE(first_frag);
+            sTrace = makeCompute(trace_comp, sizeof(trace_comp));
+            sSmoothing = makeCompute(smooth_comp, sizeof(smooth_comp));
+        }
+#undef MODULE
+        const u32 none[4] = {};
+        sSunPipeline = makePipeline(sSunVertex, sSunPixel, none, false, 1, VK_FORMAT_R8G8B8A8_UNORM);
+        sSun.picture = makeImage(kSunWidth, kSunHeight, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        sSun.depth = makeImage(kSunWidth, kSunHeight, 1, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+        turn(setup(), sSun.picture.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        for(u32 i = 0; i < kFrames; ++i)
+            describe(sSets[i], 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sSun.picture.view, VK_IMAGE_LAYOUT_GENERAL, sSmooth);
+    }
+
+    void describeTexture(const Texture& t, bool hard)
+    {
+        for(u32 i = 0; i < kFrames; ++i)
+            describe(sSets[i], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, t.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                sSamplers[hard ? 2 : t.mipmaps ? 1 : 0][t.repeatS][t.repeatT], t.slot);
+    }
+}
+
+namespace XenosVideo
+{
+    int width() { return static_cast<int>(sWidth); }
+    int height() { return static_cast<int>(sHeight); }
+    int antialiasing() { return sAntialiasing; }
+    void setAntialiasing(int level) { sAntialiasing = level < 0 ? 0 : level > 2 ? 2 : level; }
+
+    bool realShadows() { return sSun.on; }
+    void setRealShadows(bool on) { sSun.on = on; }
+
+    bool canTrace() { return sCanTrace; }
+    int rays() { return sRays; }
+    void setRays(int level) { sRays = level < 0 ? 0 : level > 2 ? 2 : level; }
+
+    void keepOrder(bool keep) { sKeepOrder = keep; }
+    void surface(bool sky, float gloss)
+    {
+        sBackdrop = sky;
+        sGloss = gloss;
+    }
+
+    Load load()
+    {
+        const Load all = sLoad;
+        sLoad = Load();
+        return all;
+    }
+
+    void startShadows(const f32 light[3][4], const f32 fine[3])
+    {
+        sSun.casters.clear();
+        sSun.pending = sOpen && !sDrawing;
+        memcpy(sSun.light, light, sizeof(sSun.light));
+        memcpy(sSun.fine, fine, 3 * sizeof(f32));
+    }
+
+    void castShadow(const void* data, const f32 light[3][4])
+    {
+        const List* const list = static_cast<const List*>(data);
+        if(!sSun.pending || !list || list->magic != kListMagic)
+            return;
+        Caster caster;
+        caster.list = list;
+        memcpy(caster.light, light, sizeof(caster.light));
+        sSun.casters.push_back(caster);
+    }
+
+    void shade()
+    {
+        startFrame();
+        sState.shaded = true;
+    }
+
+    bool open()
+    {
+        if(sOpen)
+            return true;
+        sWindow = pcOpenWindow(sInStep);
+        if(!sWindow || !openCard())
+            return false;
+        makeEverything();
+        sSun.on = true;
+        guMtxIdentity(sState.model);
+        sState.compare = GX_LEQUAL;
+        sState.depthTest = sState.depthWrite = true;
+        sState.farthest = 1.0f;
+        sOpen = true;
+        fit();
+        SYS_Report("video: %s", sCanTrace ? "rays" : "no rays: shadows as on the consoles");
+        return true;
+    }
+
+    void show(u8 r, u8 g, u8 b)
+    {
+        sClear[0] = r / 255.0f;
+        sClear[1] = g / 255.0f;
+        sClear[2] = b / 255.0f;
+        startFrame();
+        endFrame();
+    }
+
+    u64 waited()
+    {
+        const u64 all = sWaited;
+        sWaited = 0;
+        return all;
+    }
+
+    u32 retraces() { return static_cast<u32>(gettime() * 60u / 1000000u); }
+}
+
+extern "C" {
+
+/////////////////////////////////////////////////////////////////////////////
+// Drawing
+
+void GX_Begin(u8 primitive, u8, u16 count)
+{
+    sPrimitive = primitive;
+    sVertices.clear();
+    sVertices.reserve(count);
+    sNext = Vertex();
+}
+
+void GX_Position3f32(f32 x, f32 y, f32 z)
+{
+    // A position starts a vertex; what belongs to it comes after.
+    sNext.x = x; sNext.y = y; sNext.z = z;
+    sVertices.push_back(sNext);
+}
+void GX_Color1u32(u32 rgba) { if(!sVertices.empty()) sVertices.back().colour = rgba; }
+void GX_Normal3s8(s8 x, s8 y, s8 z)
+{
+    if(!sVertices.empty())
+        sVertices.back().normal = static_cast<u8>(x) | static_cast<u32>(static_cast<u8>(y)) << 8 | static_cast<u32>(static_cast<u8>(z)) << 16;
+}
+void GX_TexCoord2f32(f32 u, f32 v) { if(!sVertices.empty()) { sVertices.back().u = u; sVertices.back().v = v; } }
+
+void GX_End(void)
+{
+    if(sList)
+    {
+        addTriangles(sListVertices);
+        return;
+    }
+    static std::vector<Vertex> out;
+    out.clear();
+    addTriangles(out);
+    if(out.empty())
+        return;
+    if(sPending.empty() || changed())
+    {
+        if(!prepare())
+            return;
+        sPendingDraw = newDraw();
+    }
+    sPending.insert(sPending.end(), out.begin(), out.end());
+}
+
+void GX_BeginDispList(void* list, u32)
+{
+    sList = list;
+    sListVertices.clear();
+}
+
+u32 GX_EndDispList(void)
+{
+    List* const list = static_cast<List*>(sList);
+    sList = NULL;
+    const u32 bytes = static_cast<u32>(sListVertices.size() * sizeof(Vertex));
+    if(!bytes || !buildList(*list, sListVertices, sKeepOrder))
+        return 0;
+    list->magic = kListMagic;
+    std::vector<Vertex>().swap(sListVertices);
+    return bytes;
+}
+
+void GX_CallDispList(const void* data, u32)
+{
+    const List* const list = static_cast<const List*>(data);
+    if(list && list->magic == kListMagic)
+        drawList(*list);
+}
+
+void GX_FreeDispList(void* data)
+{
+    List* const list = static_cast<List*>(data);
+    if(list && list->magic == kListMagic)
+    {
+        flushPending();
+        for(size_t i = 0; i < sTrackBuilt.size(); ++i)
+            if(sTrackBuilt[i].list == list)
+            {
+                forgetTrack();
+                break;
+            }
+        const List old = *list;
+        later([old]()
+        {
+            freeBuffer(*old.vertices);
+            freeBuffer(*old.indices);
+            if(old.rays)
+                freeBuilt(*old.rays);
+            delete old.vertices;
+            delete old.indices;
+            delete old.rays;
+        });
+        free(list->pieces);
+        list->magic = 0;
+    }
+    free(data);
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// State
+
+void GX_ClearVtxDesc(void)
+{
+    // Every kind of drawing starts with this, and only the cars set their own light after it.
+    if(sState.lit || sState.shaded)
+        sMatrixChanged = true;
+    sState.lit = sState.shaded = false;
+}
+
+void GX_LoadProjectionMtx(const Mtx44 m, u8 type)
+{
+    if(sState.perspective == (type == GX_PERSPECTIVE) && !memcmp(sState.projection, m, sizeof(Mtx44)))
+        return;
+    memcpy(sState.projection, m, sizeof(Mtx44));
+    sState.perspective = type == GX_PERSPECTIVE;
+    sMatrixChanged = true;
+}
+
+void GX_LoadPosMtxImm(const Mtx m, u32)
+{
+    if(!memcmp(sState.model, m, sizeof(Mtx)))
+        return;
+    memcpy(sState.model, m, sizeof(Mtx));
+    sMatrixChanged = true;
+}
+
+void GX_SetViewport(f32 x, f32 y, f32 w, f32 h, f32 nearest, f32 farthest)
+{
+    if(sState.nearest != nearest || sState.farthest != farthest)
+    {
+        sState.nearest = nearest;
+        sState.farthest = farthest;
+        sMatrixChanged = true;
+    }
+    const f32 view[4] = {x, y, w, h};
+    if(!memcmp(sState.view, view, sizeof(view)))
+        return;
+    memcpy(sState.view, view, sizeof(view));
+    sViewportChanged = true;
+}
+
+void GX_SetZMode(u8 on, u8 compare, u8 write)
+{
+    if(sState.depthTest == (on != 0) && sState.depthWrite == (write != 0) && sState.compare == compare)
+        return;
+    sState.depthTest = on != 0;
+    sState.depthWrite = write != 0;
+    sState.compare = compare;
+    sStateChanged = true;
+}
+
+void GX_SetBlendMode(u8 type, u8, u8, u8)
+{
+    if(sState.blend == (type == GX_BM_BLEND))
+        return;
+    sState.blend = type == GX_BM_BLEND;// always by the source's alpha in this game
+    sStateChanged = true;
+}
+
+void GX_SetFog(u8 type, f32 start, f32 stop, f32, f32, GXColor colour)
+{
+    sState.fog = type != GX_FOG_NONE;
+    sState.fogStart = start;
+    sState.fogStop = stop;
+    sState.fogColour = colour;
+    sMatrixChanged = true;
+}
+
+void GX_SetTevOp(u8, u8 mode)
+{
+    sStateChanged = true;
+    sState.usesTexture = mode != GX_PASSCLR;
+    sState.colourFrom = GX_CC_TEXC;
+    sState.twice = false;
+}
+
+void GX_SetTevColorIn(u8, u8, u8 b, u8, u8)
+{
+    sStateChanged = true;
+    sState.usesTexture = true;
+    sState.colourFrom = b;// the texture, or nothing: then only the vertices' colour counts
+}
+
+void GX_SetTevColorOp(u8, u8, u8, u8 scale, u8, u8) { sState.twice = scale == GX_CS_SCALE_2; sStateChanged = true; }
+
+void GX_SetChanCtrl(s32 channel, u8 on, u8, u8, u8 lights, u8, u8)
+{
+    if(channel == GX_ALPHA0)
+        return;
+    sState.lit = on != 0;
+    sState.lights = lights;
+    sMatrixChanged = true;
+}
+
+void GX_SetChanAmbColor(s32, GXColor colour) { sState.ambient = colour; sMatrixChanged = true; }
+
+void GX_InitLightPos(GXLightObj* light, f32 x, f32 y, f32 z) { light->position[0] = x; light->position[1] = y; light->position[2] = z; }
+void GX_InitLightColor(GXLightObj* light, GXColor colour) { light->colour = colour; }
+void GX_LoadLightObj(const GXLightObj* light, u8 id)
+{
+    for(int i = 0; i < 8; ++i)
+        if(id == (1 << i))
+            sState.lamps[i] = *light;
+    sMatrixChanged = true;
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Textures
+
+void GX_InitTexObj(GXTexObj* object, const void* texels, u16 w, u16 h, u8 format, u8 wrapS, u8 wrapT, u8 mipmaps)
+{
+    GX_FreeTexObj(object);
+    if(sFreeSlots.empty())
+        return;
+    u32 levels = 1;
+    if(mipmaps)
+        for(u32 side = std::max(w, h); side > 1u; side >>= 1)
+            ++levels;
+    Texture* const made = new Texture();
+    made->mipmaps = levels > 1u;
+    made->repeatS = wrapS == GX_REPEAT;
+    made->repeatT = wrapT == GX_REPEAT;
+    made->slot = sFreeSlots.back();
+    sFreeSlots.pop_back();
+    const u32 bytes = format == GX_TF_I8 ? 1u : format == GX_TF_RGBA8 ? 4u : 2u;
+    made->image = makeImage(w, h, levels, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    std::vector<VkBufferImageCopy> copies(levels);
+    u32 all = 0, lw = w, lh = h;
+    for(u32 level = 0; level < levels; ++level)
+    {
+        copies[level] = VkBufferImageCopy();
+        copies[level].bufferOffset = all;
+        copies[level].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+        copies[level].imageExtent = {lw, lh, 1};
+        all += lw * lh * 4u;
+        lw = lw > 1u ? lw / 2u : 1u;
+        lh = lh > 1u ? lh / 2u : 1u;
+    }
+    const Buffer buffer = staging(all);
+    const u8* from = static_cast<const u8*>(texels);
+    const u32 blockW = format == GX_TF_I8 ? 8u : 4u;
+    for(u32 level = 0; level < levels; ++level)
+    {
+        u8* const rows = buffer.memory.mapped + copies[level].bufferOffset;
+        lw = copies[level].imageExtent.width;
+        lh = copies[level].imageExtent.height;
+        for(u32 by = 0; by < lh; by += 4u)
+            for(u32 bx = 0; bx < lw; bx += blockW)
+            {
+                for(u32 y = 0; y < 4u; ++y)
+                    for(u32 x = 0; x < blockW; ++x)
+                    {
+                        if(by + y >= lh || bx + x >= lw)
+                            continue;
+                        u8* const out = rows + ((by + y) * lw + bx + x) * 4u;
+                        const u32 i = y * blockW + x;
+                        if(bytes == 1u)
+                            out[0] = out[1] = out[2] = out[3] = from[i];
+                        else if(bytes == 2u)
+                        {
+                            // The console's order of bytes.
+                            const u32 v = from[i * 2u] << 8 | from[i * 2u + 1u], r = v >> 11, g = v >> 5 & 63u, b = v & 31u;
+                            out[0] = static_cast<u8>(r << 3 | r >> 2);
+                            out[1] = static_cast<u8>(g << 2 | g >> 4);
+                            out[2] = static_cast<u8>(b << 3 | b >> 2);
+                            out[3] = 255;
+                        }
+                        else
+                        {
+                            out[0] = from[i * 2u + 1u];
+                            out[1] = from[32u + i * 2u];
+                            out[2] = from[33u + i * 2u];
+                            out[3] = from[i * 2u];
+                        }
+                    }
+                from += bytes == 4u ? 64u : 32u;
+            }
+    }
+    turn(setup(), made->image.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdCopyBufferToImage(setup(), buffer.name, made->image.name, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, copies.data());
+    turn(setup(), made->image.name, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    describeTexture(*made, false);
+    sTextureChanged = true;
+    object->xenos = made;
+}
+
+void GX_InitTexObjLOD(GXTexObj* object, u8, u8 larger, f32, f32, f32, u8, u8, u8)
+{
+    Texture* const texture = static_cast<Texture*>(object->xenos);
+    if(texture && !texture->mipmaps)
+        describeTexture(*texture, larger == GX_NEAR);
+}
+
+void GX_LoadTexObj(const GXTexObj* object, u8)
+{
+    const Texture* const texture = object ? static_cast<const Texture*>(object->xenos) : NULL;
+    if(texture != sState.texture)
+        sTextureChanged = true;
+    sState.texture = texture;
+}
+
+void GX_FreeTexObj(GXTexObj* object)
+{
+    Texture* const texture = static_cast<Texture*>(object->xenos);
+    if(!texture)
+        return;
+    flushPending();
+    if(sState.texture == texture)
+        sState.texture = NULL;
+    later([texture]()
+    {
+        freeImage(texture->image);
+        sFreeSlots.push_back(texture->slot);
+        delete texture;
+    });
+    object->xenos = NULL;
+}
+
+void VIDEO_WaitVSync(void)
+{
+    const u32 now = sOpen ? XenosVideo::retraces() : 0;
+    for(int ms = 0; ms < 20 && (!sOpen || XenosVideo::retraces() == now); ++ms)
+        SDL_Delay(1);
+}
+
+u64 gettime(void)
+{
+    static const u64 rate = SDL_GetPerformanceFrequency();
+    const u64 t = SDL_GetPerformanceCounter();
+    return t / rate * 1000000u + t % rate * 1000000u / rate;
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Matrices, as libogc's
+
+void guMtxIdentity(Mtx m) { guMtxScale(m, 1.0f, 1.0f, 1.0f); }
+
+void guMtxScale(Mtx m, f32 x, f32 y, f32 z)
+{
+    memset(m, 0, sizeof(Mtx));
+    m[0][0] = x; m[1][1] = y; m[2][2] = z;
+}
+
+void guMtxConcat(const Mtx a, const Mtx b, Mtx out)
+{
+    Mtx r;
+    for(int row = 0; row < 3; ++row)
+        for(int col = 0; col < 4; ++col)
+            r[row][col] = a[row][0] * b[0][col] + a[row][1] * b[1][col] + a[row][2] * b[2][col] + (col == 3 ? a[row][3] : 0.0f);
+    memcpy(out, r, sizeof(r));
+}
+
+void guMtxTransApply(const Mtx in, Mtx out, f32 x, f32 y, f32 z)
+{
+    if(in != out)
+        memcpy(out, in, sizeof(Mtx));
+    out[0][3] += x; out[1][3] += y; out[2][3] += z;
+}
+
+void guVecMultiply(const Mtx m, const guVector* in, guVector* out)
+{
+    const guVector v = *in;
+    out->x = m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z + m[0][3];
+    out->y = m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z + m[1][3];
+    out->z = m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z + m[2][3];
+}
+
+// Only for test pictures that this version never shows.
+void guLookAt(Mtx m, const guVector* camera, const guVector*, const guVector*)
+{
+    guMtxIdentity(m);
+    m[0][3] = -camera->x; m[1][3] = -camera->y; m[2][3] = -camera->z;
+}
+
+void guPerspective(Mtx44 m, f32 fovy, f32 aspect, f32 n, f32 f)
+{
+    const f32 cot = 1.0f / tanf(fovy * 0.5f * 3.14159265f / 180.0f);
+    memset(m, 0, sizeof(Mtx44));
+    m[0][0] = cot / aspect;
+    m[1][1] = cot;
+    m[2][2] = -n / (f - n);
+    m[2][3] = -(f * n) / (f - n);
+    m[3][2] = -1.0f;
+}
+
+void guOrtho(Mtx44 m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 f)
+{
+    memset(m, 0, sizeof(Mtx44));
+    m[0][0] = 2.0f / (r - l);
+    m[0][3] = -(r + l) / (r - l);
+    m[1][1] = 2.0f / (t - b);
+    m[1][3] = -(t + b) / (t - b);
+    m[2][2] = -1.0f / (f - n);
+    m[2][3] = -f / (f - n);
+    m[3][3] = 1.0f;
+}
+
+}

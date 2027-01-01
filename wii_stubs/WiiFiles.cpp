@@ -19,6 +19,18 @@ namespace WiiFiles
         const char* const kFolders[] = {"sd:/powerslide/", "sd:/apps/powerslide/", "sd:/"};
         const size_t kNone = 0xFFFFFFFFu;
 
+#if defined(PC)
+        int openToRead(const std::string& path) { return pc::openToRead(path.c_str()); }
+        bool exists(const std::string& path) { return pc::exists(path.c_str()); }
+#else
+        int openToRead(const std::string& path) { return ::open(path.c_str(), O_RDONLY); }
+        bool exists(const std::string& path)
+        {
+            struct stat info;
+            return ::stat(path.c_str(), &info) == 0;
+        }
+#endif
+
         struct Entry
         {
             size_t name;// in sNames
@@ -173,7 +185,7 @@ namespace WiiFiles
             for(int pack = 0; pack < kPackCount; ++pack)
             {
                 for(size_t folder = 0; folder < sizeof(kFolders) / sizeof(kFolders[0]) && sPack[pack] < 0; ++folder)
-                    sPack[pack] = ::open((std::string(kFolders[folder]) + kPacks[pack]).c_str(), O_RDONLY);
+                    sPack[pack] = openToRead(std::string(kFolders[folder]) + kPacks[pack]);
                 if(sPack[pack] >= 0 && !addPack(pack))
                 {
                     WiiDebugLog("[FILES] fail: %s cannot be read\n", kPacks[pack]);
@@ -202,6 +214,9 @@ namespace WiiFiles
         // What wii_baker.py does to the files it unpacks.
         void toBigEndian(const std::string& path, unsigned char* data, size_t size)
         {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            return;
+#endif
             const std::string name = tidy(path);
             if(endsWith(name, ".vtx") || endsWith(name, ".msh"))
                 for(size_t i = 0; i + 4 <= size; i += 4)
@@ -240,7 +255,7 @@ namespace WiiFiles
         // through a small buffer of its own.
         if(sLoose)
         {
-            const int fd = ::open((kLoose + path).c_str(), O_RDONLY);
+            const int fd = openToRead(kLoose + path);
             if(fd < 0)
                 return false;
             const bool ok = readAt(fd, 0, to, size);

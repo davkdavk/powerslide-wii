@@ -26,14 +26,27 @@
 #include "../multiplayer/MultiplayerControllerSlave.h"
 #endif
 // Shown under the title, so that there is no doubt which one is running. Goes up with every one handed out.
-#if defined(X360)
+#if defined(PC)
+#define VERSION "PC RT TEST 1"
+#elif defined(X360)
 #define VERSION "TEST 10"
 #else
 #define VERSION "BUILD 11"
 #endif
 #if defined(X360)
+#if !defined(PC)
 #include <xsdk/xam.h>
+#endif
 #include "../../x360/xenos_video.h"
+#endif
+#if defined(PC)
+#include "../../pc/pc.h"
+#define PICK "ENTER: PICK"
+#define GO_BACK "ESC: BACK"
+#define TO_QUIT "PRESS ENTER TO QUIT"
+#define WHERE_1 "Put this program into the folder of the PC game, or copy these three beside it:"
+#define WHERE_2 "The game files are not complete."
+#elif defined(X360)
 #define PICK "A: PICK"
 #define GO_BACK "B: BACK"
 #define TO_QUIT "PRESS A TO QUIT"
@@ -275,6 +288,9 @@ namespace WiiFrontEnd
             fprintf(f, "%d %s\n", c.champLevel, drivers[c.champDriver].c_str());
 #if defined(X360)
             fprintf(f, "antialiasing %d\nshadows %d\n", XenosVideo::antialiasing(), XenosVideo::realShadows() ? 1 : 0);
+#if defined(PC)
+            fprintf(f, "rays %d\n", XenosVideo::rays());
+#endif
 #else
             fprintf(f, "antialiasing %d\n", WiiGX::Renderer::smooth() ? 1 : 0);
 #endif
@@ -315,6 +331,10 @@ namespace WiiFrontEnd
                     XenosVideo::setAntialiasing(v[0]);
                 if(fscanf(f, " shadows %d", &v[0]) == 1)
                     XenosVideo::setRealShadows(v[0] != 0);
+#if defined(PC)
+                if(fscanf(f, " rays %d", &v[0]) == 1)
+                    XenosVideo::setRays(v[0]);
+#endif
 #else
                 if(fscanf(f, " antialiasing %d", &v[0]) == 1)
                     WiiGX::Renderer::setSmooth(v[0] != 0);

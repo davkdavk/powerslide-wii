@@ -71,6 +71,7 @@ void WiiDebugLog(const char* fmt, ...)
     buffer[sizeof(buffer) - 1] = '\0';
 
     SYS_Report("%s", buffer);
+#if !defined(PC)// where that is the file
 
     const size_t size = std::strlen(buffer);
     if(sHeldSize + size > sizeof(sHeld))
@@ -80,6 +81,7 @@ void WiiDebugLog(const char* fmt, ...)
     // After [STOP] nothing runs any more.
     if(!sHold || std::strncmp(fmt, "[STOP]", 6) == 0)
         writeHeld();
+#endif
 #else
     (void)fmt;
 #endif

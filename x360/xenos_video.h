@@ -22,6 +22,13 @@ namespace XenosVideo
     // A display list, and what takes it to 0..1 in the wide picture.
     void castShadow(const void* list, const f32 light[3][4]);
     void shade();// what is drawn next, till the next GX_ClearVtxDesc(), lies in the cars' shadows
+#if defined(PC)
+    bool canTrace();// the card traces rays
+    int rays();// 0 none, 1 shadows, 2 all there is
+    void setRays(int level);
+    // Of the display lists recorded from now on: whether they are the sky, which no shadow falls on or from, and how much they mirror.
+    void surface(bool sky, float gloss);
+#endif
     void keepOrder(bool keep);// display lists recorded from now on: see-through triangles are drawn in the order they came
     // What the frames since the last call took: the GPU's microseconds, together and at most, for so many frames;
     // draws, triangles sent, those of them that looked for shadows, and those there would be with nothing left out.

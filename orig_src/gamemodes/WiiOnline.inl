@@ -4,7 +4,18 @@ namespace
 {
     const char* const kOnlineFile = "sd:/powerslide/wii_online.txt";
     const size_t kNameLength = 15;
-#if defined(X360)
+#if defined(PC)
+#define DONE_KEY "ENTER"
+#define DONE_SHORT "ENTER"
+#define NO_KEY "ESC"
+#else
+#define DONE_KEY "START OR DONE"
+#define DONE_SHORT "START"
+#define NO_KEY "B"
+#endif
+#if defined(PC)
+    const char* const kConsole = "PC";
+#elif defined(X360)
     const char* const kConsole = "XBOX 360";
 #else
     const char* const kConsole = "WII";
@@ -123,7 +134,7 @@ namespace
         }
         if(sServer.name.empty())
         {
-#if defined(X360)
+#if defined(X360) && !defined(PC)
             uint32_t user = 0;
             char tag[XSDK_XAM_GAMERTAG_BYTES] = "";
             if(xsdk_xam_signed_in_user(&user, tag) == 0)
@@ -137,7 +148,7 @@ namespace
                         sServer.name += static_cast<char>(nick[i]);
 #endif
             if(sServer.name.empty())
-                sServer.name = "PLAYER " + number(100 + rand() % 900);
+                sServer.name = "PLAYER " + number(100 + static_cast<int>(gettime() % 900));
         }
     }
 
@@ -163,10 +174,25 @@ namespace
         const std::vector<std::string> ends = {"SPACE", "DELETE", "DONE"};
         std::string now = upper(plain(value));
         int row = 1, col = 0;
+#if defined(PC)
+        struct Typing
+        {
+            Typing() { pcTyping(true); }
+            ~Typing() { pcTyping(false); }
+        } typing;
+#endif
         for(;;)
         {
             const WiiInput::Controls in = readControls();
             keepInTouch();
+#if defined(PC)
+            const std::string typed = upper(pcTyped());
+            for(size_t i = 0; i < typed.size(); ++i)
+                if(typed[i] == '\b')
+                    now = now.substr(0, now.empty() ? 0 : now.size() - 1);
+                else if(now.size() < longest && (isalnum(static_cast<unsigned char>(typed[i])) || strchr(" .-!?:", typed[i])))
+                    now += typed[i];
+#endif
             const int width = row == 4 ? 3 : 10;
             if(in.up || in.down)
             {
@@ -501,7 +527,7 @@ namespace
                     if(at == RoomSay && in.accept)
                     {
                         std::string words;
-                        if(type("SAY SOMETHING", "START OR DONE: SEND    B: NEVER MIND", words, 48) && !words.empty())
+                        if(type("SAY SOMETHING", DONE_KEY ": SEND    " NO_KEY ": NEVER MIND", words, 48) && !words.empty())
                             announce(gs, words);
                         continue;
                     }
@@ -657,7 +683,7 @@ namespace
                 if(row == shown + Name)
                 {
                     std::string name = sServer.name;
-                    if(type("YOUR NAME", "START OR DONE: KEEP    B: NEVER MIND", name, kNameLength) && !name.empty())
+                    if(type("YOUR NAME", DONE_KEY ": KEEP    " NO_KEY ": NEVER MIND", name, kNameLength) && !name.empty())
                     {
                         sServer.name = name;
                         saveServer();
@@ -666,7 +692,7 @@ namespace
                 else if(row == shown + Address)
                 {
                     std::string address = sServer.address;
-                    if(type("SERVER ADDRESS", "LEAVE IT EMPTY TO LOOK ON YOUR OWN NETWORK    START: KEEP    B: NEVER MIND", address, 60))
+                    if(type("SERVER ADDRESS", "LEAVE IT EMPTY TO LOOK ON YOUR OWN NETWORK    " DONE_SHORT ": KEEP    " NO_KEY ": NEVER MIND", address, 60))
                     {
                         address.erase(std::remove(address.begin(), address.end(), ' '), address.end());
                         sServer.address = lower(address);

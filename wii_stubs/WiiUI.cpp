@@ -159,6 +159,9 @@ namespace WiiUI
 
         Image* upload(const Bytes& src, int w, int h, bool alpha, bool mask)
         {
+#if defined(PC)
+            alpha = true;// all the colours there are
+#endif
             Image* image = new Image();
             image->w = w;
             image->h = h;

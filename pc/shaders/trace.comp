@@ -1,0 +1,147 @@
+#version 460
+#include "common.glsl"
+#include "rays.glsl"
+// Rays to the sun, which is no point, and out to what stands close. rays.x and .y are how many of each.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant, scalar) uniform Push { Things things; vec4 eye; vec4 sun; ivec4 rays; vec4 tune; vec4 sky; vec4 up; } push;
+layout(set = 1, binding = 0, rgba32f) uniform readonly image2D u_first;
+layout(set = 1, binding = 1, rgba16f) uniform writeonly image2D u_out;
+layout(set = 1, binding = 3, rgba16f) uniform writeonly image2D u_mirror;
+
+vec3 normalAt(vec2 o)
+{
+	vec3 n = vec3(o, 1.0 - abs(o.x) - abs(o.y));
+	if(n.z < 0.0)
+		n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+	return normalize(n);
+}
+
+void across(vec3 n, out vec3 a, out vec3 b)
+{
+	a = normalize(abs(n.x) < 0.7 ? cross(n, vec3(1.0, 0.0, 0.0)) : cross(n, vec3(0.0, 1.0, 0.0)));
+	b = cross(n, a);
+}
+
+// What paint and metal show of the surroundings. The sky is the fog's colour; sky.w is how fast things go into it.
+vec3 mirrored(vec3 from, vec3 way, float w, out float away)
+{
+	away = 1000.0;
+	rayQueryEXT q;
+	rayQueryInitializeEXT(q, u_world, gl_RayFlagsNoneEXT, 0xFF, from, 0.05, way, 900.0);
+	while(rayQueryProceedEXT(q))
+		if(rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && solid(push.things, q))
+			rayQueryConfirmIntersectionEXT(q);
+	if(rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+		return push.sky.rgb;
+	Thing t = push.things.t[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true)];
+	int p = rayQueryGetIntersectionPrimitiveIndexEXT(q, true) * 3;
+	vec2 b = rayQueryGetIntersectionBarycentricsEXT(q, true);
+	Corner a = t.corners.c[t.indices.i[p]], c = t.corners.c[t.indices.i[p + 1]], e = t.corners.c[t.indices.i[p + 2]];
+	float first = 1.0 - b.x - b.y;
+	away = rayQueryGetIntersectionTEXT(q, true);
+	vec2 at = a.place * first + c.place * b.x + e.place * b.y;
+	vec3 light = t.car != 0 ? t.light : rgba(a.colour).rgb * first + rgba(c.colour).rgb * b.x + rgba(e.colour).rgb * b.y;
+	vec3 colour = textureLod(u_pictures[nonuniformEXT(t.picture)], at, clamp(log2(away * 0.1), 0.0, 5.0)).rgb * light;
+	return mix(colour, push.sky.rgb, clamp((w + away) * push.sky.w, 0.0, 1.0));
+}
+
+void main()
+{
+	ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(u_first);
+	if(any(greaterThanEqual(at, size)))
+		return;
+	vec4 first = imageLoad(u_first, at);
+	if(first.z == 0.0)
+	{
+		imageStore(u_out, at, vec4(1.0, 1.0, 1.0, 0.0));
+		return;
+	}
+	vec2 ndc = (vec2(at) + 0.5) / vec2(size) * 2.0 - 1.0;
+	float w = first.w;
+	vec3 p = vec3((ndc.x + push.eye.z) / push.eye.x * w, (-ndc.y + push.eye.w) / push.eye.y * w, -w);
+	vec3 n = normalAt(first.xy), a, b;
+	vec3 from = p + n * (0.04 + w * 0.0008);
+	// The same pattern in every frame, smoothed afterwards.
+	float noise = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715))));
+	float noise2 = fract(noise * 7.13 + fract(dot(vec2(at), vec2(0.7548777, 0.5698403))));
+	float sun = 1.0, open = 1.0, scenery = 1.0;
+	float facing = dot(n, push.sun.xyz);
+	if(push.rays.x > 0 && facing > 0.0)
+	{
+		across(push.sun.xyz, a, b);
+		float dark = 0.0, far_ = 0.0;
+		for(int i = 0; i < push.rays.x; ++i)
+		{
+			float r = sqrt((float(i) + noise2) / float(push.rays.x)) * push.sun.w, t = 6.2831853 * fract(noise + float(i) * 0.61803399);
+			vec3 way = normalize(push.sun.xyz + a * (r * cos(t)) + b * (r * sin(t)));
+			// A car's shadow shows even where a cliff has taken the sun: without it the car would seem to float.
+			if(blocked(push.things, from, way, 0.02, 200.0, 2) < 1e9)
+				dark += push.tune.x;
+			else
+			{
+				// Far cliffs take less, as the track's own painted light has them in it already.
+				float away = blocked(push.things, from, way, 0.02, 3000.0, 1);
+				if(away < 1e9)
+					far_ += push.tune.y * mix(1.0, 0.35, smoothstep(150.0, 1200.0, away));
+			}
+		}
+		// The track's own light falls off towards the sides that look away from the sun; so does what there is to take.
+		sun = 1.0 - dark / float(push.rays.x) * smoothstep(0.0, 0.15, facing);
+		scenery = 1.0 - far_ / float(push.rays.x) * smoothstep(0.0, 0.15, facing);
+	}
+	if(push.rays.y > 0)
+	{
+		across(n, a, b);
+		// Half of them for what nearly touches, half for what stands round: canyons, tunnels, corners of houses.
+		float near = 0.0, wide = 0.0, closed = 0.0;
+		for(int i = 0; i < push.rays.y; ++i)
+		{
+			float r2 = (float(i >> 1) + noise) / float(push.rays.y >> 1), t = 6.2831853 * fract(noise2 + float(i) * 0.61803399);
+			vec3 way = a * (sqrt(r2) * cos(t)) + b * (sqrt(r2) * sin(t)) + n * sqrt(1.0 - r2);
+			bool large = (i & 1) != 0;
+			// Nearer things take more.
+			float far = large ? push.up.w : push.tune.w, away = blocked(push.things, from, way, 0.01, large ? 260.0 : far, large ? 1 : 3);
+			if(large && away < 1e9)
+				closed += 1.0;
+			if(away < far)
+			{
+				if(large)
+					wide += 1.0 - away / far * 0.8;
+				else
+					near += 1.0;
+			}
+		}
+		float half_ = float(push.rays.y >> 1);
+		// Indoors the sun never came, and the painted light is that of lamps: there is no shadow of it to draw.
+		scenery = mix(scenery, 1.0, smoothstep(0.55, 0.85, closed / half_));
+		open = (1.0 - near / half_ * push.tune.z) * (1.0 - wide / half_ * 0.4);
+	}
+	imageStore(u_out, at, vec4(sun, open, scenery, w));
+	if(push.rays.z == 0)
+		return;
+	vec3 eye = normalize(p);
+	if(first.z == 2.0)
+	{
+		vec3 way = reflect(eye, dot(n, eye) > 0.0 ? reflect(n, eye) : n);
+		float away;
+		imageStore(u_mirror, at, vec4(mirrored(from, way, w, away), 1.0));
+		return;
+	}
+	// Ice, water, and roads as far as they are smooth. The ground's corners show less if it looks more up than it does.
+	float gloss = (first.z - 1.0) / 0.9, flat_ = dot(n, push.up.xyz);
+	vec4 shown = vec4(0.0);
+	if(gloss > 0.01 && (flat_ > 0.7 || gloss > 0.5))
+	{
+		if(flat_ > 0.7)
+			n = normalize(mix(n, push.up.xyz, 0.6));
+		vec3 way = reflect(eye, n);
+		float edge = 0.14 + 0.86 * pow(1.0 - clamp(-dot(n, eye), 0.0, 1.0), 3.0), away;
+		float much = gloss * edge * (flat_ > 0.7 ? smoothstep(0.7, 0.9, flat_) : 1.0);
+		if(much > 0.004)
+		{
+			shown.rgb = mirrored(from, way, w, away);
+			shown.a = much * mix(1.0, 0.6 + 0.4 * gloss, clamp(away / 300.0, 0.0, 1.0));
+		}
+	}
+	imageStore(u_mirror, at, shown);
+}

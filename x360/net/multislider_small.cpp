@@ -2,6 +2,8 @@
 
 #if defined(__wii__)
 #include "../../wii_stubs/net/wii_sockets.h"
+#elif defined(_WIN32)
+#include "../../pc/win_sockets.h"
 #else
 #include <arpa/inet.h>
 #include <errno.h>
