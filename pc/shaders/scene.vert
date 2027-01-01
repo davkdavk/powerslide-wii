@@ -7,6 +7,7 @@ layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec4 a_colour;	// alpha, blue, green, red, as the bytes of 0xRRGGBBAA come in
 layout(location = 2) in vec2 a_place;
 layout(location = 3) in vec4 a_normal;	// 64ths, read as 127ths
+invariant gl_Position;	// it is drawn twice, the first time for the depth alone
 layout(location = 0) out vec4 v_colour;
 layout(location = 1) out vec2 v_place;
 layout(location = 2) out vec4 v_fog;

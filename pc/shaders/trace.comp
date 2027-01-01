@@ -65,31 +65,48 @@ void main()
 	float noise = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715))));
 	float noise2 = fract(noise * 7.13 + fract(dot(vec2(at), vec2(0.7548777, 0.5698403))));
 	float sun = 1.0, open = 1.0, scenery = 1.0;
+	// Every other pixel, as on a chessboard; smooth.comp fills in the rest from its neighbours.
+	bool mine = ((at.x + at.y) & 1) == 0;
+	if(!mine)
+		imageStore(u_out, at, vec4(1.0, 1.0, 1.0, -1.0));
 	float facing = dot(n, push.sun.xyz);
-	if(push.rays.x > 0 && facing > 0.0)
+	if(mine && push.rays.x > 0 && facing > 0.0)
 	{
 		across(push.sun.xyz, a, b);
 		float dark = 0.0, far_ = 0.0;
-		for(int i = 0; i < push.rays.x; ++i)
+		int done = 0, before = 0;
+		for(int k = 0; k < push.rays.x; ++k)
 		{
+			// The middle of the sun and its edge first. Where both are seen, or neither, the rest would say the same.
+			int i = k == 0 ? 0 : k == 1 ? push.rays.x - 1 : k - 1, met = 0;
 			float r = sqrt((float(i) + noise2) / float(push.rays.x)) * push.sun.w, t = 6.2831853 * fract(noise + float(i) * 0.61803399);
 			vec3 way = normalize(push.sun.xyz + a * (r * cos(t)) + b * (r * sin(t)));
 			// A car's shadow shows even where a cliff has taken the sun: without it the car would seem to float.
 			if(blocked(push.things, from, way, 0.02, 200.0, 2) < 1e9)
+			{
 				dark += push.tune.x;
+				met = 2;
+			}
 			else
 			{
 				// Far cliffs take less, as the track's own painted light has them in it already.
 				float away = blocked(push.things, from, way, 0.02, 3000.0, 1);
 				if(away < 1e9)
+				{
 					far_ += push.tune.y * mix(1.0, 0.35, smoothstep(150.0, 1200.0, away));
+					met = 1;
+				}
 			}
+			++done;
+			if(k == 1 && met == before)
+				break;
+			before = met;
 		}
 		// The track's own light falls off towards the sides that look away from the sun; so does what there is to take.
-		sun = 1.0 - dark / float(push.rays.x) * smoothstep(0.0, 0.15, facing);
-		scenery = 1.0 - far_ / float(push.rays.x) * smoothstep(0.0, 0.15, facing);
+		sun = 1.0 - dark / float(done) * smoothstep(0.0, 0.15, facing);
+		scenery = 1.0 - far_ / float(done) * smoothstep(0.0, 0.15, facing);
 	}
-	if(push.rays.y > 0)
+	if(mine && push.rays.y > 0)
 	{
 		across(n, a, b);
 		// Half of them for what nearly touches, half for what stands round: canyons, tunnels, corners of houses.
@@ -116,7 +133,8 @@ void main()
 		scenery = mix(scenery, 1.0, smoothstep(0.55, 0.85, closed / half_));
 		open = (1.0 - near / half_ * push.tune.z) * (1.0 - wide / half_ * 0.4);
 	}
-	imageStore(u_out, at, vec4(sun, open, scenery, w));
+	if(mine)
+		imageStore(u_out, at, vec4(sun, open, scenery, w));
 	if(push.rays.z == 0)
 		return;
 	vec3 eye = normalize(p);

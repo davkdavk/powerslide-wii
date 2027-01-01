@@ -34,9 +34,12 @@ void main()
 			vec4 f = imageLoad(u_first, there);
 			if((f.z == 2.0) != (here.z == 2.0) || f.z == 0.0)
 				continue;
+			vec4 light = imageLoad(u_in, there);
+			if(light.a < 0.0)
+				continue;	// no rays went from there
 			float expected = here.w + (slopeX * float(x) + slopeY * float(y)) * float(push.step_);
 			float weight = kernel[abs(x)] * kernel[abs(y)] * exp(-abs(f.w - expected) / (0.05 + here.w * 0.006)) * exp(-dot(f.xy - here.xy, f.xy - here.xy) * 24.0);
-			sum += imageLoad(u_in, there).rgb * weight;
+			sum += light.rgb * weight;
 			all += weight;
 		}
 	imageStore(u_out, at, vec4(all > 0.0 ? sum / all : mine.rgb, here.w));

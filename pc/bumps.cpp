@@ -97,7 +97,7 @@ namespace
         bool fixed;
         V3 round;
     };
-    struct Edge { bool split, fixed; };
+    struct Edge { bool split, fixed, border; };
 
     // How far the middle of an edge lies off the straight line, if the surface is round between its ends.
     V3 bulge(const V3& a, const V3& b, const V3& na, const V3& nb)
@@ -131,7 +131,7 @@ namespace
     struct Cutter
     {
         const Way& way;
-        float fine;
+        float fine, border;
         std::vector<Point>& out;
 
         // Only the edge itself decides, so that the triangle on its other side cuts it in the same place.
@@ -139,7 +139,7 @@ namespace
         {
             if(!e.split)
                 return 0.0f;
-            const float size = length(a.at - b.at);
+            const float size = length(a.at - b.at), fine = e.border ? border : this->fine;
             if(size < fine)
                 return 0.0f;
             const float away = way.away((a.at + b.at) * 0.5f);
@@ -167,7 +167,7 @@ namespace
             }
             const int a = longest, b = (a + 1) % 3, c = (a + 2) % 3;
             const Point m = between(p[a], p[b], e[a].fixed);
-            const Edge inner = {true, false};
+            const Edge inner = {true, false, false};
             const Point one[3] = {p[a], m, p[c]}, two[3] = {m, p[b], p[c]};
             const Edge oneEdges[3] = {e[a], inner, e[c]}, twoEdges[3] = {e[a], e[b], inner};
             cut(one, oneEdges, depth + 1);
@@ -264,7 +264,7 @@ namespace Bumps
         }
     }
 
-    size_t make(std::vector<Part>& parts, const std::vector<float>& path, const float sunAt[3], size_t most)
+    size_t make(std::vector<Part>& parts, const std::vector<float>& path, const float sunAt[3], float& fine, float border, size_t most)
     {
         const Way way(path);
         // The track's own corners, known by their place. Corners a hair apart are one.
@@ -290,7 +290,7 @@ namespace Bumps
             }
         }
         // Edges: one that has a single triangle is an end, or runs along the middle of a longer one, and stays where it is.
-        struct Seen { uint16_t triangles; bool split, hard; V3 first; };
+        struct Seen { uint16_t triangles; bool split, hard, border; V3 first; uint32_t group; };
         std::unordered_map<Key, Seen, HashKey> edges;
         const auto edgeOf = [](uint32_t a, uint32_t b) { const Key k = {static_cast<int32_t>(std::min(a, b)), static_cast<int32_t>(std::max(a, b)), 0}; return k; };
         for(size_t p = 0; p < parts.size(); ++p)
@@ -311,6 +311,8 @@ namespace Bumps
                     const V3 way = unit(n);
                     e.hard |= parts[p].deep <= 0.0f || (e.triangles > 1 && fabsf(dot(way, e.first)) < 0.7f);
                     e.first = way;
+                    e.border |= e.triangles > 1 && e.group != parts[p].group[i / 3];
+                    e.group = parts[p].group[i / 3];
                 }
             }
         std::vector<char> fixed(at.size(), 0);
@@ -328,14 +330,14 @@ namespace Bumps
         // Cut, a little less fine if that gives too many.
         std::vector<std::vector<Point> > points(parts.size());
         size_t triangles = 0;
-        float fine = 2.2f;
         for(int pass = 0; pass < 6; ++pass, fine *= 1.35f)
         {
             triangles = 0;
             for(size_t p = 0; p < parts.size() && triangles <= most; ++p)
             {
                 points[p].clear();
-                Cutter cutter = {way, fine, points[p]};
+                parts[p].made.clear();
+                Cutter cutter = {way, fine, border > 0.0f ? border : fine, points[p]};
                 const std::vector<Corner>& in = parts[p].corners;
                 for(size_t i = 0; i + 2 < in.size(); i += 3)
                 {
@@ -355,6 +357,7 @@ namespace Bumps
                         const Seen& seen = edges[edgeOf(id, ids[p][i + (k + 1) % 3])];
                         e[k].split = seen.split;
                         e[k].fixed = seen.triangles != 2;
+                        e[k].border = seen.border;
                     }
                     V3 round[3];
                     bool any = false;
@@ -375,6 +378,7 @@ namespace Bumps
                         Point& v = points[p][q];
                         v.round = round[0] * (4.0f * v.part[0] * v.part[1]) + round[1] * (4.0f * v.part[1] * v.part[2]) + round[2] * (4.0f * v.part[2] * v.part[0]);
                     }
+                    parts[p].made.push_back(static_cast<uint32_t>((points[p].size() - from) / 3));
                 }
                 triangles += points[p].size() / 3;
             }
@@ -398,14 +402,11 @@ namespace Bumps
             for(size_t i = 0; i < points[p].size(); i += 3)
             {
                 const Point* const t = &points[p][i];
-                // The level of the picture whose pixels are as large as half a triangle's side.
-                int level = 0;
+                // How many pixels of the picture there are to a unit of the track.
+                float pixels = 0.0f;
                 if(part.deep > 0.0f && part.relief)
-                {
-                    const float pixels = std::max(hypotf((t[1].u - t[0].u) * part.relief->w, (t[1].v - t[0].v) * part.relief->h),
-                        hypotf((t[2].u - t[0].u) * part.relief->w, (t[2].v - t[0].v) * part.relief->h));
-                    level = static_cast<int>(floorf(log2f(std::max(pixels * 0.5f, 1.0f)) + 0.5f));
-                }
+                    for(int k = 1; k < 3; ++k)
+                        pixels = std::max(pixels, hypotf((t[k].u - t[0].u) * part.relief->w, (t[k].v - t[0].v) * part.relief->h) / std::max(length(t[k].at - t[0].at), 0.01f));
                 for(int k = 0; k < 3; ++k)
                 {
                     const Point& v = t[k];
@@ -422,6 +423,10 @@ namespace Bumps
                     m.fixed |= v.fixed;
                     if(part.deep > 0.0f && part.relief)
                     {
+                        // The level whose pixels are half as large as triangles are here. The place alone says so: a coarser
+                        // version of the track has to come out the same where the two meet.
+                        const float away = std::min(way.away(v.at), 400.0f), side = 2.2f * (1.0f + std::max(away - 45.0f, 0.0f) * 0.022f);
+                        const int level = static_cast<int>(floorf(log2f(std::max(pixels * side * 0.5f, 1.0f)) + 0.5f));
                         // Wheels roll where the ground was, so what can be driven on moves little. Walls go back more than they come forward.
                         const float up = step(0.45f, 0.75f, m.normal.y), deep = part.deep + (std::min(part.deep, 0.45f) - part.deep) * up;
                         float much = deep * (height(*part.relief, v.u, v.v, level) - 0.25f * (1.0f - up));
@@ -457,10 +462,6 @@ namespace Bumps
         for(size_t p = 0; p < parts.size(); ++p)
         {
             Part& part = parts[p];
-            const bool same = points[p].size() == part.corners.size() && part.deep <= 0.0f;
-            part.corners.clear();
-            if(same)
-                continue;
             part.corners.resize(points[p].size());
             all += points[p].size() / 3;
             for(size_t i = 0; i < points[p].size(); ++i)
@@ -488,11 +489,16 @@ namespace Bumps
     {
         // The first word that fits counts.
         static const struct { const char* word; float deep; } kWords[] = {
+            {"plaza", 0.0f}, {"groundfloor", 0.0f}, {"waterfall", 0.0f}, {"raceline", 0.32f}, {"dam_cracked", 0.32f}, {"dam_top", 0.28f}, {"tx_grav.", 0.4f}, {"tx_grav_", 0.4f},
+            {"railway", 0.35f}, {"slime", 0.3f}, {"footpath", 0.18f}, {"bridge_ground", 0.14f}, {"bridge_left", 0.14f}, {"bridge_right", 0.14f}, {"bridge_blend", 0.14f}, {"tunnel_inner_wall", 0.5f},
             {"window", 0.0f}, {"sign", 0.0f}, {"_ice.", 0.02f}, {"_iced", 0.1f}, {"bridge", 0.0f}, {"wood", 0.0f}, {"steel", 0.0f}, {"sky", 0.0f}, {"walls mud", 0.0f}, {"lights", 0.0f},
             {"rubble", 1.0f}, {"snow_cliff", 1.8f}, {"cliff", 3.6f}, {"redrock", 3.6f}, {"rock_wall", 2.6f}, {"mine_wall", 1.6f}, {"dirtwall", 2.0f}, {"cave_rock", 2.6f}, {"rock", 2.6f},
             {"mud_road", 0.35f}, {"dirt_road", 0.35f}, {"road_gravel", 0.35f}, {"trashed", 0.22f}, {"swamp_road", 0.25f}, {"roadtiled", 0.2f}, {"roadsection", 0.2f}, {"roadend", 0.2f},
             {"road", 0.16f}, {"startline", 0.2f}, {"bitumen", 0.12f}, {"snow", 0.8f}, {"sand", 0.55f}, {"gravel", 0.4f}, {"grav2", 0.4f}, {"mud", 0.45f}, {"dirt", 0.4f}, {"ore", 0.5f},
-            {"ringies", 0.4f}, {"tunnel_ground", 0.25f}, {"warze", 0.4f}, {"middle_final", 0.3f}, {"outer_final", 0.3f}, {"inside2p", 0.3f}, {"grass", 0.4f}, {"bark", 0.3f}, {"ditch", 0.6f}};
+            {"ringies", 0.4f}, {"tunnel_ground", 0.25f}, {"warze", 0.4f}, {"middle_final", 0.3f}, {"outer_final", 0.3f}, {"inside2p", 0.3f}, {"grass", 0.4f}, {"bark", 0.3f}, {"ditch", 0.6f},
+            {"brick", 0.3f}, {"retainning_wall", 0.35f}, {"wall_back", 0.28f}, {"wall_left", 0.28f}, {"opensewer_wall", 0.3f}, {"divider", 0.2f}, {"feral_tunnel", 0.4f}, {"tunnel_wall", 0.2f},
+            {"concrete", 0.18f}, {"cement", 0.18f}, {"sidewalk", 0.14f}, {"pavement", 0.14f}, {"carpark", 0.14f}, {"startfinish", 0.14f}, {"loadingzone", 0.14f}, {"sewer", 0.16f}, {"ground", 0.16f},
+            {"slate", 0.2f}, {"hs_walls", 0.15f}, {"shp_wall", 0.15f}, {"supportwall", 0.2f}, {"support_wall", 0.2f}};
         std::string name;
         for(size_t i = 0; texture[i]; ++i)
             name += static_cast<char>(tolower(static_cast<unsigned char>(texture[i])));

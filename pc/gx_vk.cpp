@@ -28,6 +28,7 @@ VK_OF_INSTANCE(X) VK_OF_DEVICE(X) VK_OF_RAYS(X)
 
 namespace
 {
+    const u32 kTimes = 7;// moments of a frame that the card writes down
     const u32 kMaxPictures = 4096, kFrames = 2, kRingBytes = 24u << 20;
 
     struct Vertex
@@ -59,6 +60,7 @@ namespace
     {
         Box box;
         u32 first, count;// indices
+        u32 farFirst, farCount;// the same place with fewer triangles, for when it is far away; 0: there is no such
     };
 
     // What a display list's memory holds.
@@ -78,6 +80,7 @@ namespace
     // Smaller than this on its longest side, or of fewer triangles, a piece is not cut any further.
     const f32 kPieceSide = 100.0f;
     const u32 kPieceTriangles = 48;
+    const f32 kFarAway = 230.0f;// from here on the shaped track has its coarser triangles
     const u32 kListMagic = 0x474C5354;
 
     SDL_Window* sWindow = NULL;
@@ -228,6 +231,13 @@ namespace
         bool timed;
     } sFrames[kFrames];
     u64 sFrame = 0;// of those begun
+    f32 sSteps[kTimes] = {};
+    u32 sStepFrames = 0;
+    // The game takes a step a picture, so a picture that takes too long slows it down. Fewer rays are the lesser evil.
+    u32 sSpare = 0;// 0 all rays, 2 the fewest
+    f32 sTook = 8000.0f;// us that the card needs for a picture, on average
+    u32 sSpareWait = 0;
+    void stamp(VkCommandBuffer commands, u32 i) { vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, sFrames[sFrame % kFrames].times, i); }
     struct Gone { u64 frame; std::function<void()> free; };
     std::vector<Gone> sGone;// what may still be drawn by a frame under way
 
@@ -679,7 +689,7 @@ namespace
         colour.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
         colour.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         colour.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        colour.colorWriteMask = 15;
+        colour.colorWriteMask = pixel ? 15 : 0;
         VkPipelineColorBlendStateCreateInfo blending = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         blending.attachmentCount = 1;
         blending.pAttachments = &colour;
@@ -692,7 +702,7 @@ namespace
         rendering.pColorAttachmentFormats = &format;
         rendering.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
         VkGraphicsPipelineCreateInfo info = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering};
-        info.stageCount = 2;
+        info.stageCount = pixel ? 2 : 1;
         info.pStages = stages;
         info.pVertexInputState = &input;
         info.pInputAssemblyState = &assembly;
@@ -741,6 +751,15 @@ namespace
         return p;
     }
 
+    VkPipeline depthPipeline(bool lit)
+    {
+        VkPipeline& p = sPipelines[1u << 30 | sSamples << 10 | lit];
+        const u32 choices[4] = {lit, 0, 0, 0};
+        if(!p)
+            p = makePipeline(sSceneVertex, VK_NULL_HANDLE, choices, false, sSamples, VK_FORMAT_R8G8B8A8_UNORM);
+        return p;
+    }
+
     /////////////////////////////////////////////////////////////////////////
     // Writing a frame down
 
@@ -760,11 +779,29 @@ namespace
         sWaited += gettime() - before;
         if(f.timed)
         {
-            u64 t[2] = {};
-            if(vkGetQueryPoolResults(sDevice, f.times, 0, 2, sizeof(t), t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+            u64 t[kTimes] = {};
+            if(vkGetQueryPoolResults(sDevice, f.times, 0, kTimes, sizeof(t), t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
             {
-                const u32 took = static_cast<u32>((t[1] - t[0]) * sTick / 1000.0);
+                const u32 took = static_cast<u32>((t[kTimes - 1] - t[0]) * sTick / 1000.0);
+                for(u32 i = 0; i + 1 < kTimes; ++i)
+                    sSteps[i] += (t[i + 1] - t[i]) * sTick / 1000.0f;
+                static const u32 sEvery = SDL_getenv("POWERSLIDE_STEPS") ? 4u : 600u;
+                if(++sStepFrames == sEvery)
+                {
+                    SYS_Report("gpu: per frame, us: world %.0f, first look %.0f, rays %.0f, smoothing %.0f, picture %.0f, showing %.0f; %ux%u, %d samples, rays %d, spared %u, bumps %d",
+                        sSteps[0] / sEvery, sSteps[1] / sEvery, sSteps[2] / sEvery, sSteps[3] / sEvery, sSteps[4] / sEvery, sSteps[5] / sEvery, sWidth, sHeight, sSamples, sRays, sSpare, sBumps ? 1 : 0);
+                    memset(sSteps, 0, sizeof(sSteps));
+                    sStepFrames = 0;
+                }
                 sLoad.gpu += took;
+                sTook += (std::min(static_cast<f32>(took), 50000.0f) - sTook) * 0.1f;
+                if(sSpareWait)
+                    --sSpareWait;
+                else if((sTook > 14500.0f && sSpare < 2) || (sTook < 8500.0f && sSpare > 0))
+                {
+                    sSpare += sTook > 14500.0f ? 1 : -1;
+                    sSpareWait = sTook > 14500.0f ? 20 : 240;
+                }
                 sLoad.gpuMost = std::max(sLoad.gpuMost, took);
             }
             f.timed = false;
@@ -1009,6 +1046,10 @@ namespace
             return;
         d.indices = list.indices;
         d.vertices = list.vertices->name;
+        // Where the camera is among the list's own corners; the track is only turned and moved, never stretched.
+        f32 eye[3];
+        for(int k = 0; k < 3; ++k)
+            eye[k] = -(sState.model[0][k] * sState.model[0][3] + sState.model[1][k] * sState.model[1][3] + sState.model[2][k] * sState.model[2][3]);
         // Pieces that follow each other in memory go in one draw.
         Run run = {0, 0};
         for(u32 i = 0; i < list.pieceCount; ++i)
@@ -1016,14 +1057,29 @@ namespace
             const Piece& piece = list.pieces[i];
             if(!onScreen(piece.box))
                 continue;
-            if(run.count && piece.first != run.first + run.count)
+            u32 first = piece.first, count = piece.count;
+            if(piece.farCount)
+            {
+                f32 away = 0.0f;
+                for(int k = 0; k < 3; ++k)
+                {
+                    const f32 d = std::max(std::max(piece.box.low[k] - eye[k], eye[k] - piece.box.high[k]), 0.0f);
+                    away += d * d;
+                }
+                if(away > kFarAway * kFarAway)
+                {
+                    first = piece.farFirst;
+                    count = piece.farCount;
+                }
+            }
+            if(run.count && first != run.first + run.count)
             {
                 sRuns.push_back(run);
                 run.count = 0;
             }
             if(!run.count)
-                run.first = piece.first;
-            run.count += piece.count;
+                run.first = first;
+            run.count += count;
         }
         if(run.count)
             sRuns.push_back(run);
@@ -1038,6 +1094,7 @@ namespace
         const std::vector<Vertex>& in;
         std::vector<u32>& order;
         std::vector<u32>& ends;
+        u32 least;
 
         void cut(u32 first, u32 last)
         {
@@ -1051,7 +1108,7 @@ namespace
                 if(box.high[i] - box.low[i] > box.high[axis] - box.low[axis])
                     axis = i;
             const u32 half = first + (last - first) / 2u;
-            if(last - first > kPieceTriangles && box.high[axis] - box.low[axis] > kPieceSide)
+            if(last - first > least && box.high[axis] - box.low[axis] > kPieceSide)
             {
                 const std::vector<Vertex>& from = in;
                 const auto middle = [&from, axis](u32 t) { return (&from[t * 3u].x)[axis] + (&from[t * 3u + 1u].x)[axis] + (&from[t * 3u + 2u].x)[axis]; };
@@ -1093,7 +1150,7 @@ namespace
                 ends.push_back(std::min(i + kPieceTriangles, triangles));
         else
         {
-            Cutter cutter = {in, order, ends};
+            Cutter cutter = {in, order, ends, kPieceTriangles};
             cutter.cut(0, triangles);
         }
         // Corners that are the same in all are kept once.
@@ -1109,6 +1166,7 @@ namespace
         for(size_t p = 0; p < ends.size(); ++p)
         {
             Piece& piece = list.pieces[p];
+            piece.farFirst = piece.farCount = 0;
             emptyBox(piece.box);
             piece.first = static_cast<u32>(indices.size());
             for(u32 from = piece.first / 3u; from < ends[p]; ++from)
@@ -1136,6 +1194,53 @@ namespace
         list.pieceCount = static_cast<u32>(ends.size());
         sLoad.listVertices += out.size();
         return true;
+    }
+
+    // A list of the shaped track, in two levels of detail. ends are groups of the triangles that it was made from.
+    void buildFine(List& list, const std::vector<u32>& ends, const Bumps::Part levels[2])
+    {
+        std::vector<Vertex> out;
+        std::vector<u32> indices;
+        std::unordered_map<Vertex, u32, HashVertex, SameVertex> known;
+        known.reserve(levels[0].corners.size() / 2u);
+        emptyBox(list.box);
+        list.pieces = static_cast<Piece*>(calloc(ends.size(), sizeof(Piece)));
+        for(int level = 0; level < 2; ++level)
+        {
+            size_t from = 0, at = 0;
+            for(size_t p = 0; p < ends.size(); ++p)
+            {
+                Piece& piece = list.pieces[p];
+                if(!level)
+                    emptyBox(piece.box);
+                const u32 first = static_cast<u32>(indices.size());
+                for(; from < ends[p]; ++from)
+                    for(u32 k = 0; k < levels[level].made[from] * 3u; ++k, ++at)
+                    {
+                        Vertex v;
+                        memcpy(static_cast<void*>(&v), &levels[level].corners[at], sizeof(v));
+                        const std::pair<std::unordered_map<Vertex, u32, HashVertex, SameVertex>::iterator, bool> got = known.insert(std::make_pair(v, static_cast<u32>(out.size())));
+                        if(got.second)
+                            out.push_back(v);
+                        indices.push_back(got.first->second);
+                        grow(piece.box, v);
+                    }
+                (level ? piece.farFirst : piece.first) = first;
+                (level ? piece.farCount : piece.count) = static_cast<u32>(indices.size()) - first;
+                grow(list.box, piece.box.low, piece.box.high);
+            }
+            if(!level)
+                list.count = static_cast<u32>(indices.size());// rays meet the finer one only
+        }
+        const VkBufferUsageFlags rays = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+        list.vertices = upload(&out[0], out.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rays);
+        list.indices = upload(&indices[0], indices.size() * 4u, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rays);
+        list.rays = NULL;
+        list.backdrop = sBackdrop;
+        list.gloss = sGloss;
+        list.deep = sDeep;
+        list.corners = static_cast<u32>(out.size());
+        list.pieceCount = static_cast<u32>(ends.size());
     }
 
     /////////////////////////////////////////////////////////////////////////
@@ -1338,7 +1443,8 @@ namespace
         vkCmdSetDepthCompareOp(commands, compare);
     }
 
-    void drawAll(VkCommandBuffer commands, bool first, u64 things)
+    enum Pass { FirstPass, DepthPass, WholePass };
+    void drawAll(VkCommandBuffer commands, Pass pass, u64 things)
     {
         const VkShaderStageFlags both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         const VkRect2D whole = {{0, 0}, {sWidth, sHeight}};
@@ -1349,11 +1455,11 @@ namespace
         for(size_t i = 0; i < sDraws.size(); ++i)
         {
             Draw d = sDraws[i];
-            if(first && (!d.world || d.blend || d.shade < RayShade))
+            if(pass != WholePass && (!d.world || d.blend || d.shade < RayShade))
                 continue;
             if(!things && d.shade >= RayShade)
                 d.shade = NoShade;
-            const VkPipeline pipeline = first ? firstPipeline(d.lit) : pipelineFor(d);
+            const VkPipeline pipeline = pass == FirstPass ? firstPipeline(d.lit) : pass == DepthPass ? depthPipeline(d.lit) : pipelineFor(d);
             if(pipeline != now)
                 vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             now = pipeline;
@@ -1384,9 +1490,10 @@ namespace
         turn(commands, sFirst.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         turn(commands, sFirstDepth.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, true);
         beginPass(commands, sFirst, NULL, sFirstDepth, sWidth, sHeight, nothing);
-        drawAll(commands, true, things);
+        drawAll(commands, FirstPass, things);
         vkCmdEndRendering(commands);
         wait(commands);
+        stamp(commands, 2);
 
         struct { u64 things; f32 eye[4], sun[4]; s32 rays[4]; f32 tune[4], sky[4], up[4]; } push = {};
         push.things = things;
@@ -1401,8 +1508,8 @@ namespace
             push.sun[k] = sSun.pending && length > 0.0f ? -sSun.light[2][k] / sqrtf(length) : 0.0f;
         push.sun[3] = 0.012f;// how large the sun is: its radius at a distance of 1
         const bool full = sRays > 1;
-        push.rays[0] = sSun.pending && length > 0.0f ? full ? 8 : 4 : 0;
-        push.rays[1] = full ? 8 : 4;
+        push.rays[0] = sSun.pending && length > 0.0f ? std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, 2) : 0;
+        push.rays[1] = std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, 2);
         push.rays[2] = full;
         memcpy(push.sky, sClear, 12);
         push.sky[3] = sFogSpeed;
@@ -1420,6 +1527,7 @@ namespace
         vkCmdPushConstants(commands, sTraceLayout, stage, 0, sizeof(push), &push);
         const u32 across = (sWidth + 7) / 8, down = (sHeight + 7) / 8;
         vkCmdDispatch(commands, across, down, 1);
+        stamp(commands, 3);
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sSmoothing);
         for(s32 i = 0; i < 3; ++i)
         {
@@ -1430,6 +1538,7 @@ namespace
             vkCmdDispatch(commands, across, down, 1);
         }
         wait(commands);
+        stamp(commands, 4);
     }
 
     // A caster into one part of the picture: its square's left edge and side, and the scale and offset onto it.
@@ -1502,24 +1611,36 @@ namespace
         }
         const VkCommandBuffer commands = f.commands;
         begin(commands);
-        vkCmdResetQueryPool(commands, f.times, 0, 2);
+        vkCmdResetQueryPool(commands, f.times, 0, kTimes);
         vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, f.times, 0);
         wait(commands);
         u64 things = 0;
         if(tracing() && sHasEye)
             things = buildWorld(commands);
         if(things)
+        {
+            stamp(commands, 1);
             traceLight(commands, things);
-        else if(sSun.pending)
-            drawSun(commands);
+        }
+        else
+        {
+            if(sSun.pending)
+                drawSun(commands);
+            for(u32 i = 1; i < 5; ++i)
+                stamp(commands, i);
+        }
         turn(commands, sPicture.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         turn(commands, sDepth.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, true);
         if(sSamples > 1)
             turn(commands, sColour.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         beginPass(commands, sSamples > 1 ? sColour : sPicture, sSamples > 1 ? &sPicture : NULL, sDepth, sWidth, sHeight, sClear);
-        drawAll(commands, false, things);
+        // What lies behind something else is not worth its colour: only depth first.
+        if(things)
+            drawAll(commands, DepthPass, things);
+        drawAll(commands, WholePass, things);
         vkCmdEndRendering(commands);
         wait(commands);
+        stamp(commands, 5);
         const bool save = pcWantsPicture();
         Buffer saved = {};
         if(save)
@@ -1548,7 +1669,7 @@ namespace
             vkCmdBlitImage(commands, sPicture.name, VK_IMAGE_LAYOUT_GENERAL, screen, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
             turn(commands, screen, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         }
-        vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, f.times, 1);
+        stamp(commands, 6);
         check(vkEndCommandBuffer(commands), "frame");
         f.timed = true;
         vkResetFences(sDevice, 1, &f.done);
@@ -1842,7 +1963,7 @@ namespace
         const VkCommandBufferAllocateInfo buffer = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, sCommands, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
         const VkFenceCreateInfo done = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, VK_FENCE_CREATE_SIGNALED_BIT}, open = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         const VkSemaphoreCreateInfo semaphore = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        const VkQueryPoolCreateInfo times = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2, 0};
+        const VkQueryPoolCreateInfo times = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, kTimes, 0};
         check(vkAllocateCommandBuffers(sDevice, &buffer, &sSetup.commands), "commands");
         check(vkCreateFence(sDevice, &open, NULL, &sSetup.done), "fence");
         for(u32 i = 0; i < kFrames; ++i)
@@ -1921,36 +2042,51 @@ namespace XenosVideo
             return;
         }
         const u64 start = gettime();
+        // Each part in groups that lie together first: those are what is later left out of sight, or drawn coarser far away.
         std::vector<Bumps::Part> parts(sRaw.size());
+        std::vector<std::vector<u32> > ends(sRaw.size());
+        u32 groups = 0;
         for(size_t i = 0; i < sRaw.size(); ++i)
         {
+            const std::vector<Vertex>& in = sRaw[i].corners;
+            std::vector<u32> order(in.size() / 3u);
+            for(size_t k = 0; k < order.size(); ++k)
+                order[k] = static_cast<u32>(k);
+            Cutter cutter = {in, order, ends[i], 2u};
+            if(!order.empty())
+                cutter.cut(0, static_cast<u32>(order.size()));
+            parts[i].group.resize(order.size());
+            for(size_t e = 0, k = 0; e < ends[i].size(); ++e, ++groups)
+                for(; k < ends[i][e]; ++k)
+                    parts[i].group[k] = groups;
             parts[i].relief = sRaw[i].relief;
             parts[i].deep = sRaw[i].deep;
-            parts[i].corners.resize(sRaw[i].corners.size());
-            for(size_t k = 0; k < sRaw[i].corners.size(); ++k)
-                memcpy(&parts[i].corners[k], &sRaw[i].corners[k], sizeof(Vertex));
+            parts[i].corners.resize(order.size() * 3u);
+            for(size_t k = 0; k < parts[i].corners.size(); ++k)
+                memcpy(&parts[i].corners[k], &in[order[k / 3u] * 3u + k % 3u], sizeof(Vertex));
         }
-        const size_t triangles = Bumps::make(parts, path, sun, 1200000);
+        std::vector<Bumps::Part> coarse = parts;
+        f32 fine = 2.2f;
+        const size_t triangles = Bumps::make(parts, path, sun, fine, 0.0f, 1200000);
+        f32 rough = fine * 3.0f;
+        const size_t fewer = triangles ? Bumps::make(coarse, path, sun, rough, fine, 1200000) : 0;
         const u64 made = gettime();
-        for(size_t i = 0; i < parts.size() && triangles; ++i)
+        for(size_t i = 0; i < parts.size() && fewer; ++i)
         {
-            if(parts[i].corners.empty())
-                continue;
-            std::vector<Vertex> corners(parts[i].corners.size());
-            memcpy(static_cast<void*>(&corners[0]), &parts[i].corners[0], corners.size() * sizeof(Vertex));
+            if(parts[i].corners.size() == sRaw[i].corners.size() && parts[i].deep <= 0.0f)
+                continue;// as it was
             sBackdrop = sRaw[i].sky;
             sGloss = sRaw[i].gloss;
             sDeep = sRaw[i].deep;
+            const Bumps::Part levels[2] = {parts[i], coarse[i]};
             List* const fine = new List();
-            if(buildList(*fine, corners, true))
-                sFine[sRaw[i].vertices] = fine;
-            else
-                delete fine;
+            buildFine(*fine, ends[i], levels);
+            sFine[sRaw[i].vertices] = fine;
         }
         sBackdrop = false;
         sGloss = sDeep = 0.0f;
         sRaw.clear();
-        SYS_Report("bumps: %u triangles, %u ms to shape and %u ms to store", static_cast<unsigned int>(triangles), static_cast<unsigned int>((made - start) / 1000u), static_cast<unsigned int>((gettime() - made) / 1000u));
+        SYS_Report("bumps: %u triangles, %u far away, %u ms to shape and %u ms to store", static_cast<unsigned int>(triangles), static_cast<unsigned int>(fewer), static_cast<unsigned int>((made - start) / 1000u), static_cast<unsigned int>((gettime() - made) / 1000u));
     }
 
     Load load()

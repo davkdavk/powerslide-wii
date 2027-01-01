@@ -265,7 +265,7 @@ static bool isBackdrop(const std::string& texture)
     std::string name;
     for(size_t i = 0; i < texture.size(); ++i)
         name += static_cast<char>(tolower(static_cast<unsigned char>(texture[i])));
-    return name.find("sky") != std::string::npos || name.find("cloud") != std::string::npos || name.find("background") != std::string::npos ||
+    return name.find("sky") != std::string::npos || name.find("cloud") != std::string::npos || name.find("mountains") != std::string::npos || name.find("background") != std::string::npos ||
         name.find("_bg_") != std::string::npos || name.compare(0, 3, "bg ") == 0;
 }
 

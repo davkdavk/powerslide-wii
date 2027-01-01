@@ -1,4 +1,4 @@
-POWERSLIDE RT for Windows and Linux (test 5)
+POWERSLIDE RT for Windows and Linux (test 6)
 The console version of Powerslide Remake on the PC, drawn with Vulkan and ray tracing.
 
 You need the original game, from GOG or Steam. No part of it is in here.
@@ -24,6 +24,8 @@ RAY TRACING, in the options (the cogs) or with F10 during a race
   snow and roads a real shape and curves the ice of the luge run, or FLAT, as in
   the original. Cars drive the same on both.
   If it is slow: Shadows instead of Full, ANTIALIASING off, or a smaller window.
+  When the card falls behind, the game uses fewer rays for a while by itself.
+  powerslide.log lists how long the card needs for each step of a picture.
 
 KEYS
   Arrows or WASD   steer, accelerate, brake and reverse
