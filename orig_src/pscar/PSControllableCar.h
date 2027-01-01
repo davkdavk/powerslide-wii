@@ -84,11 +84,11 @@ private:
 
 protected:
 
-    Ogre::ParticleSystem* mWheelBackLParticle;
-    Ogre::ParticleSystem* mWheelBackRParticle;
+    Ogre::ParticleSystem* mWheelBackLParticle = NULL;// a car driven over the network has none
+    Ogre::ParticleSystem* mWheelBackRParticle = NULL;// a car driven over the network has none
 
-    Ogre::SceneNode* mParticleNodeWheelBackL;
-    Ogre::SceneNode* mParticleNodeWheelBackR;
+    Ogre::SceneNode* mParticleNodeWheelBackL = NULL;// a car driven over the network has none
+    Ogre::SceneNode* mParticleNodeWheelBackR = NULL;// a car driven over the network has none
 
 private:
 

@@ -58,15 +58,15 @@ protected:
 
 
     Ogre::SceneNode* mModelNode;
-    Ogre::Entity* mModelEntity[InitialVehicleSetup::mWheelsAmount + 1];//Cockpit, RR, RL, FR, FL
+    Ogre::Entity* mModelEntity[InitialVehicleSetup::mWheelsAmount + 1] = {};//Cockpit, RR, RL, FR, FL
 
     std::vector<std::vector<Ogre::Vector3> > mSuspensionData;
     std::vector<std::vector<size_t> > mSuspensionIndices;
     std::vector<std::vector<Ogre::Vector3> > mSuspensionPointOriginalPos;
 
 
-    Ogre::Entity * mWheelEntitys[InitialVehicleSetup::mWheelsAmount];//RR, RL, FR, FL
-    Ogre::SceneNode *mWheelNodes[InitialVehicleSetup::mWheelsAmount];//RR, RL, FR, FL
+    Ogre::Entity * mWheelEntitys[InitialVehicleSetup::mWheelsAmount] = {};//RR, RL, FR, FL
+    Ogre::SceneNode *mWheelNodes[InitialVehicleSetup::mWheelsAmount] = {};//RR, RL, FR, FL
 
 private:
 
