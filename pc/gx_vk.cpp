@@ -231,7 +231,7 @@ namespace
     VkFormat sChainFormat = VK_FORMAT_B8G8R8A8_UNORM;
     bool sChainOld = true;
 
-    Image sColour, sDepth, sPicture, sFirst, sFirstDepth, sFound[2], sBounce[2], sMirror;
+    Image sColour, sDepth, sPicture, sFirst, sFirstDepth, sFound[2], sBounce[2], sMirror, sPastFirst, sPastLight, sPastBounce;
     VkSampler sSamplers[3][2][2], sSmooth, sNearest;// none/mipmaps/hard, repeated across, repeated down
     VkDescriptorSetLayout sLayout, sComputeLayout;
     VkPipelineLayout sDrawLayout, sTraceLayout;
@@ -239,6 +239,10 @@ namespace
     VkDescriptorSet sSets[kFrames], sTraceSets[3];
     std::vector<u32> sFreeSlots;
     std::unordered_map<u32, VkPipeline> sPipelines;
+    VkPipeline sGather;
+    Mtx sPastModel;// the track's, and the camera's eye, in the last frame that was traced
+    f32 sPastEye[4];
+    bool sPastValid = false, sPastBounced = false;
     VkPipeline sTrace, sSmoothing, sSunPipeline;
     VkShaderModule sSceneVertex, sScenePixel, sFirstPixel, sSunVertex, sSunPixel;
 
@@ -578,7 +582,7 @@ namespace
         sWidth = w;
         sHeight = h;
         sSamples = samples;
-        Image* const all[] = {&sColour, &sDepth, &sPicture, &sFirst, &sFirstDepth, &sFound[0], &sFound[1], &sBounce[0], &sBounce[1], &sMirror};
+        Image* const all[] = {&sColour, &sDepth, &sPicture, &sFirst, &sFirstDepth, &sFound[0], &sFound[1], &sBounce[0], &sBounce[1], &sMirror, &sPastFirst, &sPastLight, &sPastBounce};
         for(size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i)
             freeImage(*all[i]);
         sPicture = makeImage(w, h, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -587,9 +591,9 @@ namespace
         sDepth = makeImage(w, h, 1, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, samples);
         for(int i = 0; i < 2; ++i)
         {
-            sFound[i] = makeImage(w, h, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            sFound[i] = makeImage(w, h, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
             turn(setup(), sFound[i].name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-            sBounce[i] = makeImage(w, h, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            sBounce[i] = makeImage(w, h, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
             turn(setup(), sBounce[i].name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         }
         sMirror = makeImage(w, h, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -598,11 +602,18 @@ namespace
         {
             describe(sSets[i], 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sFound[1].view, VK_IMAGE_LAYOUT_GENERAL, sNearest);
             describe(sSets[i], 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sMirror.view, VK_IMAGE_LAYOUT_GENERAL, sNearest);
-            describe(sSets[i], 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sBounce[0].view, VK_IMAGE_LAYOUT_GENERAL, sNearest);
+            describe(sSets[i], 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sBounce[1].view, VK_IMAGE_LAYOUT_GENERAL, sNearest);
         }
         if(sCanTrace)
         {
-            sFirst = makeImage(w, h, 1, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+            sFirst = makeImage(w, h, 1, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            Image* const past[3] = {&sPastFirst, &sPastLight, &sPastBounce};
+            for(int i = 0; i < 3; ++i)
+            {
+                *past[i] = makeImage(w, h, 1, i ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                turn(setup(), past[i]->name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            }
+            sPastValid = false;
             sFirstDepth = makeImage(w, h, 1, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
             // Traced into the first, smoothed into the second, the first and the second; bounced light once more into the first.
             for(int i = 0; i < 3; ++i)
@@ -610,6 +621,8 @@ namespace
                 // The rays write to where smoothing then reads from.
                 describe(sTraceSets[i], 4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sBounce[i == 1 ? 0 : 1].view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
                 describe(sTraceSets[i], 5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sBounce[i == 1 ? 1 : 0].view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
+                for(u32 k = 0; k < 3; ++k)
+                    describe(sTraceSets[i], 6 + k, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, past[k]->view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
                 describe(sTraceSets[i], 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sFirst.view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
                 describe(sTraceSets[i], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sFound[i == 2 ? 1 : 0].view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
                 describe(sTraceSets[i], 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sFound[i == 2 ? 0 : 1].view, VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE);
@@ -1561,6 +1574,7 @@ namespace
         push.rays[2] = full;
         const bool light = full;
         push.relit = light;
+        push.rays[3] = static_cast<s32>(sFrame & 63);
         if(light)
         {
             // The nearest ones, in the camera's space.
@@ -1613,13 +1627,48 @@ namespace
         const u32 across = (sWidth + 7) / 8, down = (sHeight + 7) / 8;
         vkCmdDispatch(commands, across, down, 1);
         stamp(commands, 3);
+        // Together with the frames before: out of the first picture into the second.
+        {
+            struct { f32 was[3][4], eye[4], pastEye[4]; s32 valid, bounced; } gather = {};
+            // Back into the track's space and out of it as it was then; it is only turned and moved.
+            for(int row = 0; row < 3; ++row)
+            {
+                for(int col = 0; col < 3; ++col)
+                    for(int k = 0; k < 3; ++k)
+                        gather.was[row][col] += sPastModel[row][k] * sTrackModel[col][k];
+                gather.was[row][3] = sPastModel[row][3];
+                for(int k = 0; k < 3; ++k)
+                    gather.was[row][3] -= gather.was[row][k] * sTrackModel[k][3];
+            }
+            memcpy(gather.eye, push.eye, sizeof(gather.eye));
+            memcpy(gather.pastEye, sPastEye, sizeof(gather.pastEye));
+            gather.valid = sPastValid && sPastBounced == light;
+            gather.bounced = light;
+            wait(commands);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sGather);
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sTraceLayout, 1, 1, &sTraceSets[1], 0, NULL);
+            vkCmdPushConstants(commands, sTraceLayout, stage, 0, sizeof(gather), &gather);
+            vkCmdDispatch(commands, across, down, 1);
+            wait(commands);
+            const VkImage from[3] = {sFirst.name, sFound[1].name, sBounce[1].name}, to[3] = {sPastFirst.name, sPastLight.name, sPastBounce.name};
+            VkImageCopy copy = {};
+            copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.extent = {sWidth, sHeight, 1};
+            for(int k = 0; k < (light ? 3 : 2); ++k)
+                vkCmdCopyImage(commands, from[k], VK_IMAGE_LAYOUT_GENERAL, to[k], VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+            memcpy(sPastModel, sTrackModel, sizeof(Mtx));
+            memcpy(sPastEye, push.eye, sizeof(sPastEye));
+            sPastValid = true;
+            sPastBounced = light;
+        }
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sSmoothing);
         // Every step is odd: rays went from every other pixel, and an even one would never bring the two kinds together.
-        for(s32 i = 0; i < (light ? 4 : 3); ++i)
+        // It ends in the second picture, for shadows after two turns, for light from all round after two more.
+        for(s32 i = 0; i < (light ? 4 : 2); ++i)
         {
             wait(commands);
-            struct { s32 step, bounced, only, pad; f32 eye[4]; } smooth = {2 * i + 1, light, i == 3, 0, {push.eye[0], push.eye[1], push.eye[2], push.eye[3]}};
-            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sTraceLayout, 1, 1, &sTraceSets[i & 1 ? 2 : 1], 0, NULL);
+            struct { s32 step, bounced, only, pad; f32 eye[4]; } smooth = {2 * i + 1, light, i >= 2, 0, {push.eye[0], push.eye[1], push.eye[2], push.eye[3]}};
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sTraceLayout, 1, 1, &sTraceSets[i & 1 ? 1 : 2], 0, NULL);
             vkCmdPushConstants(commands, sTraceLayout, stage, 0, sizeof(smooth), &smooth);
             vkCmdDispatch(commands, across, down, 1);
         }
@@ -2021,9 +2070,9 @@ namespace
         VkDescriptorSetLayoutBindingFlagsCreateInfo extra = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, NULL, sCanTrace ? 6u : 5u, flags};
         VkDescriptorSetLayoutCreateInfo layout = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &extra, VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT, extra.bindingCount, bindings};
         check(vkCreateDescriptorSetLayout(sDevice, &layout, NULL, &sLayout), "layout");
-        const VkDescriptorSetLayoutBinding images[6] = {{4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL},
+        const VkDescriptorSetLayoutBinding images[9] = {{6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}, {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL},
             {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, all, NULL}};
-        VkDescriptorSetLayoutCreateInfo compute = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 6, images};
+        VkDescriptorSetLayoutCreateInfo compute = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 9, images};
         check(vkCreateDescriptorSetLayout(sDevice, &compute, NULL, &sComputeLayout), "layout");
         const VkDescriptorSetLayout layouts[2] = {sLayout, sComputeLayout};
         const VkPushConstantRange drawn = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64}, traced = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 120};
@@ -2033,7 +2082,7 @@ namespace
         info.pPushConstantRanges = &traced;
         check(vkCreatePipelineLayout(sDevice, &info, NULL, &sTraceLayout), "layout");
 
-        const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (kMaxPictures + 4) * kFrames}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 18}, {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kFrames}};
+        const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (kMaxPictures + 4) * kFrames}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 27}, {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kFrames}};
         VkDescriptorPoolCreateInfo pool = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT, kFrames + 3, sCanTrace ? 3u : 2u, sizes};
         check(vkCreateDescriptorPool(sDevice, &pool, NULL, &sPool), "pool");
         for(u32 i = 0; i < kFrames + 3; ++i)
@@ -2072,6 +2121,7 @@ namespace
         {
             sFirstPixel = MODULE(first_frag);
             sTrace = makeCompute(trace_comp, sizeof(trace_comp));
+            sGather = makeCompute(gather_comp, sizeof(gather_comp));
             sSmoothing = makeCompute(smooth_comp, sizeof(smooth_comp));
         }
 #undef MODULE

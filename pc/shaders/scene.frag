@@ -69,69 +69,75 @@ float noise(vec3 p)
 }
 // The grain that the pictures of 1998 are too coarse for: fine on roads, and softly uneven where the ground is loose.
 // Each size goes before it gets smaller than a pixel.
-float grit(vec3 p, float pixel, float loose)
+float grit(vec3 p, vec3 much)
 {
-	float a = clamp(1.5 - pixel / 0.03, 0.0, 1.0), b = clamp(1.5 - pixel / 0.055, 0.0, 1.0), c = clamp(1.5 - pixel / 0.12, 0.0, 1.0);
-	float h = (noise(p * 13.0) - 0.5) * 0.022 * a + (noise(p * 7.1 + 3.7) - 0.5) * 0.030 * b;
-	if(loose > 0.0 && c > 0.0)
-		h += loose * c * ((noise(p * 3.3 + 9.1) - 0.5) * 0.045 + (noise(p.zxy * 1.7 + 1.3) - 0.5) * 0.06);
-	return h;
+	return (noise(p * 13.0) - 0.5) * 0.022 * much.x + (noise(p * 7.1 + 3.7) - 0.5) * 0.030 * much.y
+		+ ((noise(p * 3.3 + 9.1) - 0.5) * 0.045 + (noise(p.zxy * 1.7 + 1.3) - 0.5) * 0.06) * much.z;
 }
 
-// A picture's brightness. Close up, where one of its pixels covers many of the screen's, a smooth curve goes through them (a
-// cubic B-spline out of four looks, after Sigg and Hadwiger): straight lines from one to the next would show as little squares.
-float bright(vec2 at, vec2 a, vec2 b, float near)
+// A picture's brightness, no finer than level. Close up a smooth curve goes through its pixels (a cubic B-spline out of four
+// looks, after Sigg and Hadwiger): straight lines from one to the next would show as little squares.
+float bright(vec2 at, float level, vec2 size)
 {
 	const vec3 grey = vec3(0.3, 0.59, 0.11);
-	float plain = dot(textureGrad(u_pictures[push.draw.picture], at, a, b).rgb, grey);
-	if(near <= 0.0)
-		return plain;
-	vec2 size = vec2(textureSize(u_pictures[push.draw.picture], 0)), p = at * size - 0.5, f = fract(p), c = p - f;
+	size /= exp2(floor(level));
+	vec2 p = at * size - 0.5, f = fract(p), c = p - f;
 	vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = 2.0 / 3.0 - f * f * (1.0 - f * 0.5), w3 = f * f * f / 6.0, w2 = 1.0 - w0 - w1 - w3;
 	vec2 s0 = w0 + w1, s1 = w2 + w3, t0 = (c - 0.5 + w1 / s0) / size, t1 = (c + 1.5 + w3 / s1) / size;
-	float curve = (dot(textureLod(u_pictures[push.draw.picture], vec2(t0.x, t0.y), 0.0).rgb, grey) * s0.x + dot(textureLod(u_pictures[push.draw.picture], vec2(t1.x, t0.y), 0.0).rgb, grey) * s1.x) * s0.y
-		+ (dot(textureLod(u_pictures[push.draw.picture], vec2(t0.x, t1.y), 0.0).rgb, grey) * s0.x + dot(textureLod(u_pictures[push.draw.picture], vec2(t1.x, t1.y), 0.0).rgb, grey) * s1.x) * s1.y;
-	return mix(plain, curve, near);
+	return (dot(textureLod(u_pictures[push.draw.picture], vec2(t0.x, t0.y), level).rgb, grey) * s0.x + dot(textureLod(u_pictures[push.draw.picture], vec2(t1.x, t0.y), level).rgb, grey) * s1.x) * s0.y
+		+ (dot(textureLod(u_pictures[push.draw.picture], vec2(t0.x, t1.y), level).rgb, grey) * s0.x + dot(textureLod(u_pictures[push.draw.picture], vec2(t1.x, t1.y), level).rgb, grey) * s1.x) * s1.y;
 }
 
-// How much more or less light a surface gets where its picture shows a stone or a crack. Three looks at the picture give its
-// slope across the screen, and that turns the surface (M. Mikkelsen, "Bump mapping unparametrized surfaces on the GPU").
-vec3 g_turned = vec3(0.0);	// which way the surface looks once it is uneven
+// Which way the surface looks where its picture shows a stone or a crack, and its grain. The slopes are those of the surface
+// itself: differences between one pixel of the screen and the next come in blocks of four, and show as rows of dots.
+vec3 g_turned = vec3(0.0);
 float g_fine = 0.0;
-float relief()
+void uneven(float much)
 {
 	vec2 a = dFdx(v_place), b = dFdy(v_place);
-	// How many of the picture's pixels one of the screen's goes along. Steps of less than half of one would only find rounding.
-	vec2 size = vec2(textureSize(u_pictures[push.draw.picture], 0));
-	float stepA = length(a * size), stepB = length(b * size), near = clamp(2.0 - 2.0 * max(stepA, stepB), 0.0, 1.0);
-	float moreA = max(1.0, 0.5 / max(stepA, 1e-5)), moreB = max(1.0, 0.5 / max(stepB, 1e-5));
-	float here = bright(v_place, a, b, near);
-	float across = (bright(v_place + a * moreA, a, b, near) - here) / moreA;
-	float down = (bright(v_place + b * moreB, a, b, near) - here) / moreB;
 	vec3 sx = dFdx(v_at), sy = dFdy(v_at), n = dot(v_normal, v_normal) > 0.01 ? normalize(v_normal) : normalize(cross(sx, sy));
 	if(dot(n, v_at) > 0.0)
 		n = -n;
-	vec3 r1 = cross(sy, n), r2 = cross(n, sx);
-	float det = dot(sx, r1);
-	float rough = 0.8 + 1.1 * min(push.draw.deep, 1.5);
-	// Seen so flat that a pixel takes in several of the picture's, neighbours have nothing to do with each other any more.
-	rough *= clamp(1.45 - 0.45 * max(stepA, stepB), 0.0, 1.0);
-	across *= rough;
-	down *= rough;
-	vec3 px = dFdx(v_place3), py = dFdy(v_place3);
-	float pixel = max(length(px), length(py)), fine = 0.0;
-	if(pixel < 0.18)
+	vec3 slope = vec3(0.0);
+	float det = a.x * b.y - a.y * b.x;
+	if(abs(det) > 1e-14)
 	{
-		float loose = smoothstep(0.24, 0.45, push.draw.deep);
-		fine = grit(v_place3, pixel, loose);
-		across += grit(v_place3 + px, pixel, loose) - fine;
-		down += grit(v_place3 + py, pixel, loose) - fine;
+		// How the track goes on with each side of the picture. Exact, as a triangle is flat.
+		vec3 along = (sx * b.y - sy * a.y) / det, up = (sy * a.x - sx * b.x) / det;
+		vec2 size = vec2(textureSize(u_pictures[push.draw.picture], 0));
+		float level = max(log2(max(length(a * size), length(b * size))), 0.0), step_ = 0.75 * exp2(level);
+		vec2 to = vec2(step_) / size;
+		float du = (bright(v_place + vec2(to.x, 0.0), level, size) - bright(v_place - vec2(to.x, 0.0), level, size)) / (2.0 * to.x);
+		float dv = (bright(v_place + vec2(0.0, to.y), level, size) - bright(v_place - vec2(0.0, to.y), level, size)) / (2.0 * to.y);
+		vec3 over = cross(along, up);
+		float area = dot(over, over);
+		if(area > 1e-12)
+			slope = (cross(up, over) * du + cross(over, along) * dv) / area * (0.8 + 1.1 * min(push.draw.deep, 1.5)) * much;
 	}
-	vec3 slope = sign(det) * (across * r1 + down * r2);
-	vec3 turned = normalize(abs(det) * n - slope), sun = normalize(push.draw.toSun);
-	g_turned = turned;
-	g_fine = fine;
-	return (1.0 + fine * 2.0) * clamp(1.0 + 1.3 * (dot(turned, sun) - dot(n, sun)), 0.4, 1.7);
+	float pixel = max(length(dFdx(v_place3)), length(dFdy(v_place3)));
+	if(pixel < 0.2)
+	{
+		vec3 sizes = clamp(1.6 - pixel / vec3(0.032, 0.058, 0.125), 0.0, 1.0);
+		sizes.z *= smoothstep(0.24, 0.45, push.draw.deep);
+		const float e = 0.03;
+		g_fine = grit(v_place3, sizes);
+		vec3 g = (vec3(grit(v_place3 + vec3(e, 0.0, 0.0), sizes), grit(v_place3 + vec3(0.0, e, 0.0), sizes), grit(v_place3 + vec3(0.0, 0.0, e), sizes)) - g_fine) / e;
+		slope += vec3(dot(push.draw.view[0].xyz, g), dot(push.draw.view[1].xyz, g), dot(push.draw.view[2].xyz, g)) * much;
+	}
+	slope -= n * dot(n, slope);
+	// No steeper than about 40 degrees.
+	slope /= 1.0 + length(slope) * 0.7;
+	g_turned = normalize(n - slope);
+}
+
+// How much more or less light that gets than a smooth surface would.
+float relief()
+{
+	uneven(0.85);
+	vec3 n = dot(v_normal, v_normal) > 0.01 ? normalize(v_normal) : normalize(cross(dFdx(v_at), dFdy(v_at))), sun = normalize(push.draw.toSun);
+	if(dot(n, v_at) > 0.0)
+		n = -n;
+	return (1.0 + g_fine * 2.0) * clamp(1.0 + 1.3 * (dot(g_turned, sun) - dot(n, sun)), 0.4, 1.7);
 }
 
 void main()
@@ -159,20 +165,22 @@ void main()
 			return;
 		}
 		if(KIND == 1 && push.draw.deep > 0.05)
-			relief();
-		vec3 n = g_turned;
-		if(dot(n, n) < 0.5)
-			n = dot(v_normal, v_normal) > 0.01 ? normalize(v_normal) : normalize(cross(dFdx(v_at), dFdy(v_at)));
+			uneven(0.5);
+		vec3 n = dot(v_normal, v_normal) > 0.01 ? normalize(v_normal) : normalize(cross(dFdx(v_at), dFdy(v_at)));
 		if(dot(n, v_at) > 0.0 && KIND != 2)
 			n = -n;
+		vec3 turned = dot(g_turned, g_turned) > 0.5 ? g_turned : n;
 		ivec2 at = found();
 		vec3 seen = texelFetch(u_light, at, 0).rgb;
 		vec4 round = texelFetch(u_bounce, at, 0), shown = texelFetch(u_mirror, at, 0);
 		vec3 sun = push.draw.daylight.rgb * (seen.r * seen.b), toSun = normalize(push.draw.toSun), eye = normalize(v_at);
 		float indoors = smoothstep(0.35, 0.9, round.a);
 		vec3 painted = linear(min(v_colour.rgb * (KIND == 2 ? 1.4 : 1.0), vec3(1.5)));
-		vec3 light = sun * max(dot(n, toSun), 0.0) + (round.rgb + painted * mix(push.draw.painted.x, push.draw.painted.y, indoors)) * seen.g;
-		vec3 lit = albedo(bare) * (1.0 + g_fine * 2.0) * light;
+		// Every stone in full contrast would make rock look like beaten metal: it stays near what the whole face gets.
+		float facing = max(dot(n, toSun), 0.0), face = facing * smoothstep(0.0, 0.12, facing);
+		float falls = clamp(max(dot(turned, toSun), 0.0), face * 0.55, face * 1.35 + 0.05 * smoothstep(0.0, 0.05, facing));
+		vec3 light = sun * falls + (round.rgb + painted * mix(push.draw.painted.x, push.draw.painted.y, indoors)) * seen.g;
+		vec3 lit = albedo(bare) * (1.0 + g_fine * 1.5) * light;
 		if(KIND == 2)
 		{
 			float edge = pow(1.0 - clamp(abs(dot(n, eye)), 0.0, 1.0), 4.0), paint = clamp(dot(bare, vec3(0.6)) + 0.1, 0.1, 1.0);

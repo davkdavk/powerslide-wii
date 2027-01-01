@@ -166,13 +166,17 @@ void main()
 	// Rays meet the fine version of the track even where the coarse one is drawn, so they start clear of both.
 	float clear = first.z == 2.0 ? 0.0 : coarse(length(p)) * mix(4.0, 1.0, smoothstep(0.55, 0.85, dot(n, push.up.xyz)));
 	vec3 from = p + n * (0.04 + w * 0.0008 + clear);
-	// The same pattern in every frame, smoothed afterwards.
-	float noise = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715))));
-	float noise2 = fract(noise * 7.13 + fract(dot(vec2(at), vec2(0.7548777, 0.5698403))));
+	// Another pattern in every frame: gather.comp puts them together.
+	// No order in it at all: regular noise spreads better, but what is left of it looks like a fence in front of the track.
+	uvec3 dice = uvec3(at, push.rays.w) * 1664525u + 1013904223u;
+	dice.x += dice.y * dice.z; dice.y += dice.z * dice.x; dice.z += dice.x * dice.y;
+	dice ^= dice >> 16;
+	dice.x += dice.y * dice.z; dice.y += dice.z * dice.x; dice.z += dice.x * dice.y;
+	float noise = float(dice.x >> 8) / 16777216.0, noise2 = float(dice.y >> 8) / 16777216.0;
 	vec3 bounce = vec3(0.0);
 	float sun = 1.0, open = 1.0, scenery = 1.0, indoors = 0.0;
-	// Every other pixel, as on a chessboard; smooth.comp fills in the rest from its neighbours.
-	bool mine = ((at.x + at.y) & 1) == 0;
+	// Every other pixel, as on a chessboard, and the rest in the next frame.
+	bool mine = ((at.x + at.y + push.rays.w) & 1) == 0;
 	if(!mine)
 		imageStore(u_out, at, vec4(1.0, 1.0, 1.0, -1.0));
 	float facing = dot(n, push.sun.xyz);

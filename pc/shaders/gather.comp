@@ -1,0 +1,106 @@
+#version 460
+// Goes on from what the last frames found: each place is looked for where it was on the screen then. The rays take other ways in
+// every frame, so that their grain averages out instead of standing still in front of the moving track.
+layout(local_size_x = 8, local_size_y = 8) in;
+// was: from this frame's camera space into the last one's. eye, pastEye: what places are worked out with, as in trace.comp.
+layout(push_constant) uniform Push { vec4 was[3]; vec4 eye, pastEye; int valid, bounced; } push;
+layout(set = 1, binding = 0, rgba32f) uniform readonly image2D u_first;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D u_in;
+layout(set = 1, binding = 2, rgba16f) uniform writeonly image2D u_out;		// a: of how many frames; -1: nothing is known
+layout(set = 1, binding = 4, rgba16f) uniform readonly image2D u_bounce;
+layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D u_bounceOut;
+layout(set = 1, binding = 6, rgba32f) uniform readonly image2D u_pastFirst;
+layout(set = 1, binding = 7, rgba16f) uniform readonly image2D u_past;
+layout(set = 1, binding = 8, rgba16f) uniform readonly image2D u_pastBounce;
+
+vec3 normalAt(vec2 o)
+{
+	vec3 n = vec3(o, 1.0 - abs(o.x) - abs(o.y));
+	if(n.z < 0.0)
+		n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+	return normalize(n);
+}
+vec3 placeOf(vec2 at, float w, vec4 eye, vec2 size)
+{
+	vec2 ndc = (at + 0.5) / size * 2.0 - 1.0;
+	return vec3((ndc.x + eye.z) / eye.x * w, (-ndc.y + eye.w) / eye.y * w, -w);
+}
+
+void main()
+{
+	ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(u_first);
+	if(any(greaterThanEqual(at, size)))
+		return;
+	vec4 here = imageLoad(u_first, at), light = imageLoad(u_in, at), bounce = push.bounced != 0 ? imageLoad(u_bounce, at) : vec4(0.0);
+	if(here.z == 0.0)
+	{
+		imageStore(u_out, at, vec4(1.0, 1.0, 1.0, 0.0));
+		if(push.bounced != 0)
+			imageStore(u_bounceOut, at, vec4(0.0));
+		return;
+	}
+	bool mine = light.a >= 0.0, car = here.z == 2.0;
+	vec4 past = vec4(0.0), pastBounce = vec4(0.0);
+	float all = 0.0;
+	if(push.valid != 0)
+	{
+		vec3 p = placeOf(vec2(at), here.w, push.eye, vec2(size)), n = normalAt(here.xy);
+		// The cars go along with the camera more than with the track.
+		vec3 q = car ? p : vec3(dot(push.was[0], vec4(p, 1.0)), dot(push.was[1], vec4(p, 1.0)), dot(push.was[2], vec4(p, 1.0)));
+		vec3 m = car ? n : vec3(dot(push.was[0].xyz, n), dot(push.was[1].xyz, n), dot(push.was[2].xyz, n));
+		if(q.z < -0.5)
+		{
+			float w = -q.z;
+			vec2 ndc = vec2(q.x * push.pastEye.x / w - push.pastEye.z, -(q.y * push.pastEye.y / w - push.pastEye.w));
+			vec2 to = car ? vec2(at) : (ndc * 0.5 + 0.5) * vec2(size) - 0.5;
+			ivec2 corner = ivec2(floor(to));
+			vec2 f = to - vec2(corner);
+			float thick = car ? 0.6 + w * 0.02 : 0.15 + w * 0.006;
+			for(int i = 0; i < 4; ++i)
+			{
+				ivec2 there = corner + ivec2(i & 1, i >> 1);
+				float share = ((i & 1) != 0 ? f.x : 1.0 - f.x) * ((i >> 1) != 0 ? f.y : 1.0 - f.y);
+				if(share < 0.002 || any(lessThan(there, ivec2(0))) || any(greaterThanEqual(there, size)))
+					continue;
+				vec4 o = imageLoad(u_pastFirst, there), l = imageLoad(u_past, there);
+				if(o.z == 0.0 || l.a <= 0.0 || (o.z == 2.0) != car || dot(normalAt(o.xy), m) < 0.75 || abs(dot(placeOf(vec2(there), o.w, push.pastEye, vec2(size)) - q, m)) > thick)
+					continue;
+				past += l * share;
+				if(push.bounced != 0)
+					pastBounce += imageLoad(u_pastBounce, there) * share;
+				all += share;
+			}
+		}
+	}
+	if(all < 0.02)
+	{
+		imageStore(u_out, at, mine ? vec4(light.rgb, 1.0) : vec4(1.0, 1.0, 1.0, -1.0));
+		if(push.bounced != 0)
+			imageStore(u_bounceOut, at, bounce);
+		return;
+	}
+	past /= all;
+	pastBounce /= all;
+	// Shadows move: what was known may not lie far outside of what is seen round here now.
+	vec3 low = vec3(1.0), high = vec3(0.0);
+	for(int y = -2; y <= 2; ++y)
+		for(int x = -2; x <= 2; ++x)
+		{
+			vec4 l = imageLoad(u_in, clamp(at + ivec2(x, y), ivec2(0), size - 1));
+			if(l.a < 0.0)
+				continue;
+			low = min(low, l.rgb);
+			high = max(high, l.rgb);
+		}
+	past.rgb = clamp(past.rgb, low - vec3(0.02, 0.15, 0.02), high + vec3(0.02, 0.15, 0.02));
+	float count = past.a;
+	if(mine)
+	{
+		count = min(count + 1.0, car ? 8.0 : 32.0);
+		past.rgb = mix(past.rgb, light.rgb, max(1.0 / count, 0.1));
+		pastBounce = mix(pastBounce, bounce, 1.0 / count);
+	}
+	imageStore(u_out, at, vec4(past.rgb, count));
+	if(push.bounced != 0)
+		imageStore(u_bounceOut, at, pastBounce);
+}

@@ -5,7 +5,7 @@ here = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'shaders')
 def text(name):
     return re.sub(r'#include "(.+?)"\n', lambda m: text(m[1]), open(os.path.join(here, name), encoding='utf-8').read())
 print('// Made by make_shaders.py\n#include <stdint.h>')
-for name, what, defines in [('scene.vert', 'scene_vert', ''), ('scene.frag', 'scene_frag', ''), ('first.frag', 'first_frag', ''), ('trace.comp', 'trace_comp', ''), ('smooth.comp', 'smooth_comp', ''), ('sun.vert', 'sun_vert', ''), ('sun.frag', 'sun_frag', '')]:
+for name, what, defines in [('scene.vert', 'scene_vert', ''), ('scene.frag', 'scene_frag', ''), ('first.frag', 'first_frag', ''), ('trace.comp', 'trace_comp', ''), ('gather.comp', 'gather_comp', ''), ('smooth.comp', 'smooth_comp', ''), ('sun.vert', 'sun_vert', ''), ('sun.frag', 'sun_frag', '')]:
     body = re.sub(r'(#version \d+\n)', lambda m: m[1] + defines, text(name), count=1)
     with tempfile.TemporaryDirectory() as folder:
         source, out = os.path.join(folder, 's' + os.path.splitext(name)[1]), os.path.join(folder, 'o.spv')
