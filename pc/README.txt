@@ -1,4 +1,4 @@
-POWERSLIDE RT for Windows and Linux (test 3)
+POWERSLIDE RT for Windows and Linux (test 4)
 The console version of Powerslide Remake on the PC, drawn with Vulkan and ray tracing.
 
 You need the original game, from GOG or Steam. No part of it is in here.
@@ -20,6 +20,9 @@ RAY TRACING, in the options (the cogs) or with F10 during a race
   Off       as on the Xbox 360
   Shadows   the sun's shadows of cars and scenery, and soft shade between things
   Full      more of that, and cars, ice, water and polished floors that mirror
+  With either, TRACK SURFACE in the options can be BUMPY, which gives rock, dirt,
+  snow and roads a real shape and curves the ice of the luge run, or FLAT, as in
+  the original. Cars drive the same on both.
   If it is slow: Shadows instead of Full, ANTIALIASING off, or a smaller window.
 
 KEYS

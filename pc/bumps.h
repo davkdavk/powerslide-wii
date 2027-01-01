@@ -1,0 +1,40 @@
+// Gives the track a shape finer than its triangles of 1998: they are cut up where the race goes by, and moved in and out by
+// what their pictures show. Cars still drive on the track as it was, so the ground moves by centimetres; cliffs by more.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <vector>
+
+namespace Bumps
+{
+    struct Corner
+    {
+        float at[3];
+        uint32_t colour;// 0xRRGGBBAA
+        uint32_t normal;// signed bytes
+        float u, v;
+    };
+
+    // A picture's brightness, each level half the size of the last.
+    struct Relief
+    {
+        int w, h;
+        float middle, spread;
+        std::vector<std::vector<uint8_t> > levels;
+        void make(const uint8_t* bright, int width, int height);
+    };
+
+    struct Part
+    {
+        std::vector<Corner> corners;// three for each triangle; replaced by the finer ones
+        const Relief* relief;
+        float deep;// how far it goes from its lowest to its highest, in units of about 25 cm. 0: it stays as it is
+    };
+
+    // path: points that the race goes through in turn. sun: towards it, or straight up where there is none.
+    // Parts that came out as they went in are left empty. Returns how many triangles there are.
+    size_t make(std::vector<Part>& parts, const std::vector<float>& path, const float sun[3], size_t most);
+
+    // By what a texture is called; also in units of 25 cm.
+    float deepOf(const char* texture);
+}

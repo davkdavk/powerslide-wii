@@ -358,17 +358,18 @@
 
             void optionsPage(const WiiInput::Controls& in)
             {
-                enum Option { Gears, Units, Smooth, Shadows, Rays, Scores };
+                enum Option { Gears, Units, Smooth, Shadows, Rays, Bumps, Scores };
                 static const Option kRows[] = {Gears, Units, Smooth,
 #if defined(X360)
                     Shadows,
 #endif
 #if defined(PC)
                     Rays,
+                    Bumps,
 #endif
                     Scores};
                 const int count = static_cast<int>(sizeof(kRows) / sizeof(kRows[0]));
-                static const char* const kNames[] = {"TRANSMISSION", "SPEED IN", "ANTIALIASING", "CAR SHADOWS", "RAY TRACING", "HIGH SCORES"};
+                static const char* const kNames[] = {"TRANSMISSION", "SPEED IN", "ANTIALIASING", "CAR SHADOWS", "RAY TRACING", "TRACK SURFACE", "HIGH SCORES"};
                 Choice& c = sChoice;
                 int& row = sRow[IconOptions];
                 const bool scores = kRows[row] == Scores;
@@ -396,6 +397,7 @@
                     case Shadows: XenosVideo::setRealShadows(!XenosVideo::realShadows()); break;
 #if defined(PC)
                     case Rays: if(XenosVideo::canTrace()) XenosVideo::setRays(cycle(XenosVideo::rays(), by, 0, 2)); break;
+                    case Bumps: XenosVideo::setBumps(!XenosVideo::bumps()); break;
 #endif
 #else
                     case Smooth: WiiGX::Renderer::setSmooth(!WiiGX::Renderer::smooth()); break;
@@ -419,6 +421,7 @@
                     case Shadows: value = XenosVideo::realShadows() ? "REAL" : "SIMPLE"; break;
 #if defined(PC)
                     case Rays: value = !XenosVideo::canTrace() ? "NO CARD" : XenosVideo::rays() == 0 ? "OFF" : XenosVideo::rays() == 1 ? "SHADOWS" : "FULL"; break;
+                    case Bumps: value = !XenosVideo::canTrace() ? "NO CARD" : XenosVideo::bumps() ? "BUMPY" : "FLAT"; break;
 #endif
 #else
                     case Smooth: value = WiiGX::Renderer::smooth() ? "ON" : "OFF"; break;

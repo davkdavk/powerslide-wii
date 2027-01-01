@@ -13,7 +13,8 @@ layout(buffer_reference, scalar) readonly buffer Draw {
 	vec4 lamp[6], light[6];
 	vec4 sun[3], fine;
 	uint picture;
-	float gloss;
+	float gloss, deep;
+	vec3 toSun;
 };
 struct Corner { vec3 at; uint colour, normal; vec2 place; };
 layout(buffer_reference, scalar) readonly buffer Corners { Corner c[]; };

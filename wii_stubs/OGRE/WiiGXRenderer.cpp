@@ -1516,7 +1516,7 @@ namespace WiiGX
     }
 
     static const float kNear = 1.0f;
-    static const float kFar = 20000.0f;
+    static const float kFar = 200000.0f;// skies stand far out: round the luge run 29000 at their corners, round the speedway more
 
     static void loadPerspective(float fovy)
     {
@@ -1700,7 +1700,8 @@ namespace WiiGX
 #if defined(X360)
             XenosVideo::keepOrder(out.texture && out.texture->withAlpha);
 #if defined(PC)
-            XenosVideo::surface(isBackdrop(batch.textureName), glossOf(batch.textureName));
+            // Trees and fences are their picture's shape already.
+            XenosVideo::surface(isBackdrop(batch.textureName) || (out.texture && out.texture->withAlpha), glossOf(batch.textureName), batch.textureName.c_str(), out.texture ? &out.texture->object : NULL);
 #endif
             out.list.data = recordTriangles(batch.indexCount, [&](u32 i)
             {
@@ -1772,6 +1773,11 @@ namespace WiiGX
         XenosVideo::keepOrder(false);
 #if defined(PC)
         XenosVideo::surface(false, 0.0f);
+        float sun[3] = {0.0f, 1.0f, 0.0f};
+        for(size_t i = 0; i < mLights.size(); ++i)
+            if(mLights[i].rangeOut >= 20000.0f)
+                memcpy(sun, mLights[i].position, sizeof(sun));
+        XenosVideo::finishTrack(mTrackPath, sun);
 #endif
 #endif
         WiiDebugLog("[GXLIST] track: %u lists, %u vertices, %u bytes, %u without a texture, %u hidden\n",

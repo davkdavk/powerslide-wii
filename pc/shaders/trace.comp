@@ -132,14 +132,25 @@ void main()
 	vec4 shown = vec4(0.0);
 	if(gloss > 0.01 && (flat_ > 0.7 || gloss > 0.5))
 	{
-		if(flat_ > 0.7)
+		if(flat_ > 0.7 && gloss < 0.5)
 			n = normalize(mix(n, push.up.xyz, 0.6));
 		vec3 way = reflect(eye, n);
 		float edge = 0.14 + 0.86 * pow(1.0 - clamp(-dot(n, eye), 0.0, 1.0), 3.0), away;
-		float much = gloss * edge * (flat_ > 0.7 ? smoothstep(0.7, 0.9, flat_) : 1.0);
+		float much = gloss * edge * (gloss < 0.5 ? smoothstep(0.7, 0.9, flat_) : 1.0);
 		if(much > 0.004)
 		{
-			shown.rgb = mirrored(from, way, w, away);
+			// Ice is no mirror: a few rays a little apart.
+			across(way, a, b);
+			float all = 0.0;
+			for(int i = 0; i < 4; ++i)
+			{
+				float r = sqrt((float(i) + noise) / 4.0) * 0.055, t = 6.2831853 * fract(noise2 + float(i) * 0.61803399);
+				vec3 one = way + a * (r * cos(t)) + b * (r * sin(t));
+				float far;
+				shown.rgb += mirrored(from, normalize(one - n * min(dot(one, n) - 0.01, 0.0)), w, far) * 0.25;
+				all += far * 0.25;
+			}
+			away = all;
 			shown.a = much * mix(1.0, 0.6 + 0.4 * gloss, clamp(away / 300.0, 0.0, 1.0));
 		}
 	}

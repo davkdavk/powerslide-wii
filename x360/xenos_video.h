@@ -1,6 +1,9 @@
 // The Xbox 360's side of WiiGX::Renderer: opening the display and showing frames.
 #pragma once
 #include <gccore.h>
+#if defined(PC)
+#include <vector>
+#endif
 namespace XenosVideo
 {
     // The screen the Wii's coordinates are given in: the picture's own size.
@@ -27,7 +30,12 @@ namespace XenosVideo
     int rays();// 0 none, 1 shadows, 2 all there is
     void setRays(int level);
     // Of the display lists recorded from now on: whether they are the sky, which no shadow falls on or from, and how much they mirror.
-    void surface(bool sky, float gloss);
+    // name and texture are what the track is covered with there; without a name it is no track.
+    void surface(bool sky, float gloss, const char* name = 0, const GXTexObj* texture = 0);
+    // All of the track's lists are recorded: finer ones are made of them along path, whose points come in threes of numbers.
+    void finishTrack(const std::vector<float>& path, const float sun[3]);
+    bool bumps();// those are drawn, with ray tracing
+    void setBumps(bool on);
 #endif
     void keepOrder(bool keep);// display lists recorded from now on: see-through triangles are drawn in the order they came
     // What the frames since the last call took: the GPU's microseconds, together and at most, for so many frames;

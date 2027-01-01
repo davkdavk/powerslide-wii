@@ -14,6 +14,7 @@ layout(location = 3) out vec4 v_sun;	// place in the wide picture from the sun, 
 layout(location = 4) out vec2 v_near;	// place in the fine picture round the player's car
 layout(location = 5) out vec3 v_at;		// in the camera's space
 layout(location = 6) out vec3 v_normal;
+layout(location = 7) out vec3 v_place3;	// where on the track
 
 void main()
 {
@@ -22,6 +23,8 @@ void main()
 	gl_Position = d.clip * p;
 	v_at = vec3(dot(d.view[0], p), dot(d.view[1], p), dot(d.view[2], p));
 	v_normal = vec3(0.0);
+	if(!LIT && a_normal.xyz != vec3(0.0))	// the track's, where it has been given a shape
+		v_normal = vec3(dot(d.view[0].xyz, a_normal.xyz), dot(d.view[1].xyz, a_normal.xyz), dot(d.view[2].xyz, a_normal.xyz));
 	v_colour = a_colour.wzyx;
 	if(LIT)
 	{
@@ -33,6 +36,7 @@ void main()
 		v_colour = vec4(sum, 1.0);
 	}
 	v_place = a_place;
+	v_place3 = a_position;
 	v_fog = vec4(d.fog_colour.rgb, gl_Position.w * d.fog.x + d.fog.y);
 	v_sun = vec4(dot(d.sun[0], p), dot(d.sun[1], p), dot(d.sun[2], p), gl_Position.w);
 	v_near = v_sun.xy * d.fine.x + d.fine.yz;

@@ -10,7 +10,7 @@ layout(location = 0) out vec4 o_first;
 
 void main()
 {
-	vec3 n = LIT ? normalize(v_normal) : normalize(cross(dFdx(v_at), dFdy(v_at)));	// cars are round where the track is flat
+	vec3 n = dot(v_normal, v_normal) > 0.01 ? normalize(v_normal) : normalize(cross(dFdx(v_at), dFdy(v_at)));	// cars are round where the track is flat
 	if(dot(n, v_at) > 0.0)
 		n = -n;
 	n /= abs(n.x) + abs(n.y) + abs(n.z);

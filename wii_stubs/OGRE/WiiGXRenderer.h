@@ -290,6 +290,12 @@ namespace WiiGX
 
         GXTexture* getTexture(const std::string& name, bool clamp);
         void buildTerrainLists();
+#if defined(PC)
+        std::vector<float> mTrackPath;
+    public:
+        void setTrackPath(const std::vector<float>& path) { mTrackPath = path; }// before the track is first drawn
+    private:
+#endif
         void freeTerrainLists();
         void renderTerrainLists();
         void drawTerrainLists(bool seeThrough);

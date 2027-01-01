@@ -27,11 +27,11 @@
 #endif
 // Shown under the title, so that there is no doubt which one is running. Goes up with every one handed out.
 #if defined(PC)
-#define VERSION "PC RT TEST 3"
+#define VERSION "PC RT TEST 4"
 #elif defined(X360)
-#define VERSION "TEST 10"
+#define VERSION "TEST 11"
 #else
-#define VERSION "BUILD 11"
+#define VERSION "BUILD 12"
 #endif
 #if defined(X360)
 #if !defined(PC)
@@ -289,7 +289,7 @@ namespace WiiFrontEnd
 #if defined(X360)
             fprintf(f, "antialiasing %d\nshadows %d\n", XenosVideo::antialiasing(), XenosVideo::realShadows() ? 1 : 0);
 #if defined(PC)
-            fprintf(f, "rays %d\n", XenosVideo::rays());
+            fprintf(f, "rays %d\nbumps %d\n", XenosVideo::rays(), XenosVideo::bumps() ? 1 : 0);
 #endif
 #else
             fprintf(f, "antialiasing %d\n", WiiGX::Renderer::smooth() ? 1 : 0);
@@ -334,6 +334,8 @@ namespace WiiFrontEnd
 #if defined(PC)
                 if(fscanf(f, " rays %d", &v[0]) == 1)
                     XenosVideo::setRays(v[0]);
+                if(fscanf(f, " bumps %d", &v[0]) == 1)
+                    XenosVideo::setBumps(v[0] != 0);
 #endif
 #else
                 if(fscanf(f, " antialiasing %d", &v[0]) == 1)

@@ -1530,6 +1530,18 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
 #if defined(PC)
         if(XenosVideo::canTrace() && XenosVideo::rays() && XenosVideo::realShadows())
             flatShadows = false;
+        if(haveCar)
+        {
+            const std::vector<Ogre::Vector3>& points = mModeContext.mGameState.getPlayerCar().getLapUtils().getTrackPositionsDebug();
+            std::vector<float> path;
+            for(size_t i = 0; i < points.size(); ++i)
+            {
+                path.push_back(points[i].x);
+                path.push_back(points[i].y);
+                path.push_back(points[i].z);
+            }
+            gx.setTrackPath(path);
+        }
 #endif
         gx.beginFrame();
         gx.renderTerrainBuffer();

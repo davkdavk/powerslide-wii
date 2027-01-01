@@ -4,6 +4,7 @@
 // shaders/trace.comp (the sun's shadows and the dark between near things) and shaders/scene.frag (what cars mirror).
 #include "../x360/xenos_video.h"
 #include "pc.h"
+#include "bumps.h"
 
 #include <algorithm>
 #include <float.h>
@@ -48,6 +49,7 @@ namespace
         Image image;
         u32 slot;
         bool mipmaps, repeatS, repeatT;
+        Bumps::Relief* relief;// of what the track may be covered with
     };
 
     struct Box { f32 low[3], high[3]; };
@@ -71,7 +73,7 @@ namespace
         Buffer* indices;
         Built* rays;
         bool backdrop;
-        f32 gloss;
+        f32 gloss, deep;
     };
     // Smaller than this on its longest side, or of fewer triangles, a piece is not cut any further.
     const f32 kPieceSide = 100.0f;
@@ -130,7 +132,7 @@ namespace
     {
         f32 clip[4][4], fog[4], fogColour[4], view[3][4], ambient[4], lamp[6][4], light[6][4], sun[3][4], fine[4];
         u32 picture;
-        f32 gloss;
+        f32 gloss, deep, toSun[3];
     };
     struct Thing { u64 corners, indices; u32 picture, car; f32 light[3]; u32 pad; };
 
@@ -169,6 +171,13 @@ namespace
     void* sList = NULL;
     std::vector<Vertex> sListVertices;
     bool sKeepOrder = false, sBackdrop = false;
+    // The track's lists as they were recorded, until finishTrack() has made finer ones of them; those belong to the vertices of the first.
+    struct Raw { const Buffer* vertices; std::vector<Vertex> corners; const Bumps::Relief* relief; f32 deep, gloss; bool sky; };
+    std::vector<Raw> sRaw;
+    std::unordered_map<const Buffer*, List*> sFine;
+    bool sTracking = false, sBumps = true;
+    const Texture* sCover = NULL;
+    f32 sDeep = 0.0f, sDeepNow = 0.0f;
     f32 sGloss = 0.0f, sGlossNow = 0.0f;// of the lists being recorded, and of the one being drawn
     std::vector<Vertex> sPending;// drawn straight from the game, and still open for more of the same kind
 
@@ -838,6 +847,9 @@ namespace
         if(sState.perspective && sState.fog)
             sFogSpeed = c->fog[0];
         c->gloss = sGlossNow;
+        c->deep = sDeepNow;
+        for(int k = 0; k < 3; ++k)
+            c->toSun[k] = sSun.pending ? -sSun.light[2][k] * 200.0f : sState.model[k][1];
         c->picture = sState.texture ? sState.texture->slot : 0;
     }
 
@@ -929,11 +941,21 @@ namespace
         sPending.clear();
     }
 
-    void drawList(const List& list)
+    void drawList(const List& asked)
     {
-        if(sGlossNow != list.gloss)
+        const List* chosen = &asked;
+        if(sBumps && tracing() && !sFine.empty())
+        {
+            const std::unordered_map<const Buffer*, List*>::const_iterator fine = sFine.find(asked.vertices);
+            if(fine != sFine.end())
+                chosen = fine->second;
+        }
+        const List& list = *chosen;
+        const f32 deep = sBumps ? list.deep : 0.0f;
+        if(sGlossNow != list.gloss || sDeepNow != deep)
         {
             sGlossNow = list.gloss;
+            sDeepNow = deep;
             sMatrixChanged = true;
         }
         if(!prepare())
@@ -1108,6 +1130,7 @@ namespace
         list.rays = NULL;
         list.backdrop = sBackdrop;
         list.gloss = sGloss;
+        list.deep = sDeep;
         list.corners = static_cast<u32>(out.size());
         list.count = static_cast<u32>(in.size());
         list.pieceCount = static_cast<u32>(ends.size());
@@ -1877,10 +1900,57 @@ namespace XenosVideo
     void setRays(int level) { sRays = level < 0 ? 0 : level > 2 ? 2 : level; }
 
     void keepOrder(bool keep) { sKeepOrder = keep; }
-    void surface(bool sky, float gloss)
+    void surface(bool sky, float gloss, const char* name, const GXTexObj* texture)
     {
         sBackdrop = sky;
         sGloss = gloss;
+        sTracking = name != NULL;
+        sCover = texture ? static_cast<const Texture*>(texture->xenos) : NULL;
+        sDeep = name && !sky && sCover && sCover->relief ? Bumps::deepOf(name) : 0.0f;
+    }
+
+    bool bumps() { return sBumps; }
+    void setBumps(bool on) { sBumps = on; }
+
+    void finishTrack(const std::vector<f32>& path, const f32 sun[3])
+    {
+        sTracking = false;
+        if(!sCanTrace || path.size() < 9)
+        {
+            sRaw.clear();
+            return;
+        }
+        const u64 start = gettime();
+        std::vector<Bumps::Part> parts(sRaw.size());
+        for(size_t i = 0; i < sRaw.size(); ++i)
+        {
+            parts[i].relief = sRaw[i].relief;
+            parts[i].deep = sRaw[i].deep;
+            parts[i].corners.resize(sRaw[i].corners.size());
+            for(size_t k = 0; k < sRaw[i].corners.size(); ++k)
+                memcpy(&parts[i].corners[k], &sRaw[i].corners[k], sizeof(Vertex));
+        }
+        const size_t triangles = Bumps::make(parts, path, sun, 1200000);
+        const u64 made = gettime();
+        for(size_t i = 0; i < parts.size() && triangles; ++i)
+        {
+            if(parts[i].corners.empty())
+                continue;
+            std::vector<Vertex> corners(parts[i].corners.size());
+            memcpy(static_cast<void*>(&corners[0]), &parts[i].corners[0], corners.size() * sizeof(Vertex));
+            sBackdrop = sRaw[i].sky;
+            sGloss = sRaw[i].gloss;
+            sDeep = sRaw[i].deep;
+            List* const fine = new List();
+            if(buildList(*fine, corners, true))
+                sFine[sRaw[i].vertices] = fine;
+            else
+                delete fine;
+        }
+        sBackdrop = false;
+        sGloss = sDeep = 0.0f;
+        sRaw.clear();
+        SYS_Report("bumps: %u triangles, %u ms to shape and %u ms to store", static_cast<unsigned int>(triangles), static_cast<unsigned int>((made - start) / 1000u), static_cast<unsigned int>((gettime() - made) / 1000u));
     }
 
     Load load()
@@ -2015,6 +2085,12 @@ u32 GX_EndDispList(void)
     if(!bytes || !buildList(*list, sListVertices, sKeepOrder))
         return 0;
     list->magic = kListMagic;
+    if(sTracking && sCanTrace)
+    {
+        Raw raw = {list->vertices, std::vector<Vertex>(), sCover ? sCover->relief : NULL, sDeep, sGloss, sBackdrop};
+        raw.corners.swap(sListVertices);
+        sRaw.push_back(raw);
+    }
     std::vector<Vertex>().swap(sListVertices);
     return bytes;
 }
@@ -2026,30 +2102,42 @@ void GX_CallDispList(const void* data, u32)
         drawList(*list);
 }
 
+static void dropList(List* list)
+{
+    for(size_t i = 0; i < sTrackBuilt.size(); ++i)
+        if(sTrackBuilt[i].list == list)
+        {
+            forgetTrack();
+            break;
+        }
+    const List old = *list;
+    later([old]()
+    {
+        freeBuffer(*old.vertices);
+        freeBuffer(*old.indices);
+        if(old.rays)
+            freeBuilt(*old.rays);
+        delete old.vertices;
+        delete old.indices;
+        delete old.rays;
+    });
+    free(list->pieces);
+}
+
 void GX_FreeDispList(void* data)
 {
     List* const list = static_cast<List*>(data);
     if(list && list->magic == kListMagic)
     {
         flushPending();
-        for(size_t i = 0; i < sTrackBuilt.size(); ++i)
-            if(sTrackBuilt[i].list == list)
-            {
-                forgetTrack();
-                break;
-            }
-        const List old = *list;
-        later([old]()
+        const std::unordered_map<const Buffer*, List*>::iterator fine = sFine.find(list->vertices);
+        if(fine != sFine.end())
         {
-            freeBuffer(*old.vertices);
-            freeBuffer(*old.indices);
-            if(old.rays)
-                freeBuilt(*old.rays);
-            delete old.vertices;
-            delete old.indices;
-            delete old.rays;
-        });
-        free(list->pieces);
+            dropList(fine->second);
+            delete fine->second;
+            sFine.erase(fine);
+        }
+        dropList(list);
         list->magic = 0;
     }
     free(data);
@@ -2235,6 +2323,14 @@ void GX_InitTexObj(GXTexObj* object, const void* texels, u16 w, u16 h, u8 format
                 from += bytes == 4u ? 64u : 32u;
             }
     }
+    if(sCanTrace && made->mipmaps && bytes != 1u && w >= 16u && h >= 16u)
+    {
+        std::vector<u8> bright(static_cast<size_t>(w) * h);
+        for(size_t i = 0; i < bright.size(); ++i)
+            bright[i] = static_cast<u8>((buffer.memory.mapped[i * 4u] * 77u + buffer.memory.mapped[i * 4u + 1u] * 150u + buffer.memory.mapped[i * 4u + 2u] * 29u) >> 8);
+        made->relief = new Bumps::Relief();
+        made->relief->make(&bright[0], w, h);
+    }
     turn(setup(), made->image.name, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     vkCmdCopyBufferToImage(setup(), buffer.name, made->image.name, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, copies.data());
     turn(setup(), made->image.name, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -2270,6 +2366,7 @@ void GX_FreeTexObj(GXTexObj* object)
     {
         freeImage(texture->image);
         sFreeSlots.push_back(texture->slot);
+        delete texture->relief;
         delete texture;
     });
     object->xenos = NULL;
