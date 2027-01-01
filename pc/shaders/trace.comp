@@ -60,7 +60,9 @@ void main()
 	float w = first.w;
 	vec3 p = vec3((ndc.x + push.eye.z) / push.eye.x * w, (-ndc.y + push.eye.w) / push.eye.y * w, -w);
 	vec3 n = normalAt(first.xy), a, b;
-	vec3 from = p + n * (0.04 + w * 0.0008);
+	// Rays meet the fine version of the track even where the coarse one is drawn, so they start clear of both.
+	float clear = first.z == 2.0 ? 0.0 : coarse(length(p)) * mix(4.0, 1.0, smoothstep(0.55, 0.85, dot(n, push.up.xyz)));
+	vec3 from = p + n * (0.04 + w * 0.0008 + clear);
 	// The same pattern in every frame, smoothed afterwards.
 	float noise = fract(52.9829189 * fract(dot(vec2(at), vec2(0.06711056, 0.00583715))));
 	float noise2 = fract(noise * 7.13 + fract(dot(vec2(at), vec2(0.7548777, 0.5698403))));
@@ -148,12 +150,12 @@ void main()
 	// Ice, water, and roads as far as they are smooth. The ground's corners show less if it looks more up than it does.
 	float gloss = (first.z - 1.0) / 0.9, flat_ = dot(n, push.up.xyz);
 	vec4 shown = vec4(0.0);
-	if(gloss > 0.01 && (flat_ > 0.7 || gloss > 0.5))
+	if(gloss > 0.01 && (flat_ > 0.7 || gloss > 0.3))
 	{
 		n = normalize(mix(n, push.up.xyz, 0.5 * smoothstep(0.7, 0.95, flat_)));
 		vec3 way = reflect(eye, n);
 		float edge = 0.14 + 0.86 * pow(1.0 - clamp(-dot(n, eye), 0.0, 1.0), 3.0), away;
-		float much = gloss * edge * (gloss < 0.5 ? smoothstep(0.7, 0.9, flat_) : 1.0);
+		float much = gloss * edge * mix(smoothstep(0.7, 0.9, flat_), 1.0, smoothstep(0.3, 0.5, gloss));
 		if(much > 0.004)
 		{
 			shown.rgb = mirrored(from, way, w, away);

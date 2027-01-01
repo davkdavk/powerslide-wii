@@ -27,7 +27,7 @@
 #endif
 // Shown under the title, so that there is no doubt which one is running. Goes up with every one handed out.
 #if defined(PC)
-#define VERSION "PC RT TEST 6"
+#define VERSION "PC RT TEST 7"
 #elif defined(X360)
 #define VERSION "TEST 11"
 #else

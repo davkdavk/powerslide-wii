@@ -1,4 +1,4 @@
-POWERSLIDE RT for Windows and Linux (test 6)
+POWERSLIDE RT for Windows and Linux (test 7)
 The console version of Powerslide Remake on the PC, drawn with Vulkan and ray tracing.
 
 You need the original game, from GOG or Steam. No part of it is in here.

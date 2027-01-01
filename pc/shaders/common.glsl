@@ -5,6 +5,12 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
 
+// Where the corners of the shaped track go far away, and what they get there, until they lie on its coarse version.
+struct Far { vec3 at; uint colour, normal; };
+layout(buffer_reference, scalar) readonly buffer Fars { Far f[]; };
+// How far along that is, by the distance from the camera. gx_vk.cpp draws the coarse version from 230 on.
+float coarse(float away) { return smoothstep(120.0, 225.0, away); }
+
 layout(buffer_reference, scalar) readonly buffer Draw {
 	mat4 clip;
 	vec4 fog, fog_colour;
@@ -15,6 +21,7 @@ layout(buffer_reference, scalar) readonly buffer Draw {
 	uint picture;
 	float gloss, deep;
 	vec3 toSun;
+	uint64_t far;	// Fars, or 0
 };
 struct Corner { vec3 at; uint colour, normal; vec2 place; };
 layout(buffer_reference, scalar) readonly buffer Corners { Corner c[]; };

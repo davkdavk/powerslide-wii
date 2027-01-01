@@ -73,6 +73,7 @@ namespace
         Box box;
         Buffer* vertices;
         Buffer* indices;
+        Buffer* far;// Bumps::Far for each of the vertices, or none
         Built* rays;
         bool backdrop;
         f32 gloss, deep;
@@ -80,7 +81,7 @@ namespace
     // Smaller than this on its longest side, or of fewer triangles, a piece is not cut any further.
     const f32 kPieceSide = 100.0f;
     const u32 kPieceTriangles = 48;
-    const f32 kFarAway = 230.0f;// from here on the shaped track has its coarser triangles
+    const f32 kFarAway = 230.0f;// from here on the shaped track has its coarser triangles; shaders/common.glsl has turned the finer ones into them by then
     const u32 kListMagic = 0x474C5354;
 
     SDL_Window* sWindow = NULL;
@@ -136,6 +137,7 @@ namespace
         f32 clip[4][4], fog[4], fogColour[4], view[3][4], ambient[4], lamp[6][4], light[6][4], sun[3][4], fine[4];
         u32 picture;
         f32 gloss, deep, toSun[3];
+        u64 far;
     };
     struct Thing { u64 corners, indices; u32 picture, car; f32 light[3]; u32 pad; };
 
@@ -182,6 +184,7 @@ namespace
     const Texture* sCover = NULL;
     f32 sDeep = 0.0f, sDeepNow = 0.0f;
     f32 sGloss = 0.0f, sGlossNow = 0.0f;// of the lists being recorded, and of the one being drawn
+    u64 sFarNow = 0;
     std::vector<Vertex> sPending;// drawn straight from the game, and still open for more of the same kind
 
     XenosVideo::Load sLoad;
@@ -885,6 +888,7 @@ namespace
             sFogSpeed = c->fog[0];
         c->gloss = sGlossNow;
         c->deep = sDeepNow;
+        c->far = sFarNow;
         for(int k = 0; k < 3; ++k)
             c->toSun[k] = sSun.pending ? -sSun.light[2][k] * 200.0f : sState.model[k][1];
         c->picture = sState.texture ? sState.texture->slot : 0;
@@ -989,8 +993,10 @@ namespace
         }
         const List& list = *chosen;
         const f32 deep = sBumps ? list.deep : 0.0f;
-        if(sGlossNow != list.gloss || sDeepNow != deep)
+        const u64 far = list.far ? list.far->address : 0;
+        if(sGlossNow != list.gloss || sDeepNow != deep || sFarNow != far)
         {
+            sFarNow = far;
             sGlossNow = list.gloss;
             sDeepNow = deep;
             sMatrixChanged = true;
@@ -1185,6 +1191,7 @@ namespace
         const VkBufferUsageFlags rays = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | (sCanTrace ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0);
         list.vertices = upload(&out[0], out.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rays);
         list.indices = upload(&indices[0], indices.size() * 4u, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rays);
+        list.far = NULL;
         list.rays = NULL;
         list.backdrop = sBackdrop;
         list.gloss = sGloss;
@@ -1197,16 +1204,19 @@ namespace
     }
 
     // A list of the shaped track, in two levels of detail. ends are groups of the triangles that it was made from.
-    void buildFine(List& list, const std::vector<u32>& ends, const Bumps::Part levels[2])
+    void buildFine(List& list, const std::vector<u32>& ends, const Bumps::Part& part)
     {
         std::vector<Vertex> out;
         std::vector<u32> indices;
+        std::vector<Bumps::Far> far;
         std::unordered_map<Vertex, u32, HashVertex, SameVertex> known;
-        known.reserve(levels[0].corners.size() / 2u);
+        known.reserve(part.corners.size() / 2u);
         emptyBox(list.box);
         list.pieces = static_cast<Piece*>(calloc(ends.size(), sizeof(Piece)));
         for(int level = 0; level < 2; ++level)
         {
+            const std::vector<Bumps::Corner>& corners = level ? part.coarse : part.corners;
+            const std::vector<u32>& made = level ? part.coarseMade : part.made;
             size_t from = 0, at = 0;
             for(size_t p = 0; p < ends.size(); ++p)
             {
@@ -1215,13 +1225,17 @@ namespace
                     emptyBox(piece.box);
                 const u32 first = static_cast<u32>(indices.size());
                 for(; from < ends[p]; ++from)
-                    for(u32 k = 0; k < levels[level].made[from] * 3u; ++k, ++at)
+                    for(u32 k = 0; k < made[from] * 3u; ++k, ++at)
                     {
                         Vertex v;
-                        memcpy(static_cast<void*>(&v), &levels[level].corners[at], sizeof(v));
+                        memcpy(static_cast<void*>(&v), &corners[at], sizeof(v));
                         const std::pair<std::unordered_map<Vertex, u32, HashVertex, SameVertex>::iterator, bool> got = known.insert(std::make_pair(v, static_cast<u32>(out.size())));
                         if(got.second)
+                        {
                             out.push_back(v);
+                            const Bumps::Far same = {{v.x, v.y, v.z}, v.colour, v.normal};
+                            far.push_back(level ? same : part.far[at]);
+                        }
                         indices.push_back(got.first->second);
                         grow(piece.box, v);
                     }
@@ -1235,6 +1249,7 @@ namespace
         const VkBufferUsageFlags rays = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
         list.vertices = upload(&out[0], out.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rays);
         list.indices = upload(&indices[0], indices.size() * 4u, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rays);
+        list.far = upload(&far[0], far.size() * sizeof(Bumps::Far), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         list.rays = NULL;
         list.backdrop = sBackdrop;
         list.gloss = sGloss;
@@ -1509,7 +1524,7 @@ namespace
         push.sun[3] = 0.012f;// how large the sun is: its radius at a distance of 1
         const bool full = sRays > 1;
         push.rays[0] = sSun.pending && length > 0.0f ? std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, 2) : 0;
-        push.rays[1] = std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, 2);
+        push.rays[1] = full && !sSpare ? 6 : 4;// with fewer, what counts as indoors would change
         push.rays[2] = full;
         memcpy(push.sky, sClear, 12);
         push.sky[3] = sFogSpeed;
@@ -2065,11 +2080,26 @@ namespace XenosVideo
             for(size_t k = 0; k < parts[i].corners.size(); ++k)
                 memcpy(&parts[i].corners[k], &in[order[k / 3u] * 3u + k % 3u], sizeof(Vertex));
         }
-        std::vector<Bumps::Part> coarse = parts;
-        f32 fine = 2.2f;
-        const size_t triangles = Bumps::make(parts, path, sun, fine, 0.0f, 1200000);
-        f32 rough = fine * 3.0f;
-        const size_t fewer = triangles ? Bumps::make(coarse, path, sun, rough, fine, 1200000) : 0;
+        size_t fewer = 0;
+        const size_t triangles = Bumps::make(parts, path, sun, 2.2f, 1200000, fewer);
+        if(SDL_getenv("POWERSLIDE_STEPS") && triangles)
+        {
+            // How far the two versions lie apart, on ground and on walls: shaders/trace.comp has to allow for it.
+            std::vector<f32> off[2];
+            for(size_t i = 0; i < parts.size(); ++i)
+                for(size_t k = 0; k < parts[i].far.size(); ++k)
+                {
+                    const Bumps::Corner& c = parts[i].corners[k];
+                    const Bumps::Far& f = parts[i].far[k];
+                    off[abs(static_cast<s8>(c.normal >> 8)) > 90 ? 0 : 1].push_back(sqrtf((c.at[0] - f.at[0]) * (c.at[0] - f.at[0]) + (c.at[1] - f.at[1]) * (c.at[1] - f.at[1]) + (c.at[2] - f.at[2]) * (c.at[2] - f.at[2])));
+                }
+            for(int k = 0; k < 2; ++k)
+                if(!off[k].empty())
+                {
+                    std::sort(off[k].begin(), off[k].end());
+                    SYS_Report("bumps: %s apart %.2f %.2f %.2f %.2f", k ? "walls" : "ground", off[k][off[k].size() / 2], off[k][off[k].size() * 9 / 10], off[k][off[k].size() * 99 / 100], off[k].back());
+                }
+        }
         const u64 made = gettime();
         for(size_t i = 0; i < parts.size() && fewer; ++i)
         {
@@ -2078,9 +2108,8 @@ namespace XenosVideo
             sBackdrop = sRaw[i].sky;
             sGloss = sRaw[i].gloss;
             sDeep = sRaw[i].deep;
-            const Bumps::Part levels[2] = {parts[i], coarse[i]};
             List* const fine = new List();
-            buildFine(*fine, ends[i], levels);
+            buildFine(*fine, ends[i], parts[i]);
             sFine[sRaw[i].vertices] = fine;
         }
         sBackdrop = false;
@@ -2253,6 +2282,9 @@ static void dropList(List* list)
         freeBuffer(*old.indices);
         if(old.rays)
             freeBuilt(*old.rays);
+        if(old.far)
+            freeBuffer(*old.far);
+        delete old.far;
         delete old.vertices;
         delete old.indices;
         delete old.rays;
