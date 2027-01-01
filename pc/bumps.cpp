@@ -225,8 +225,8 @@ namespace
     uint32_t packed(const V3& n)
     {
         const V3 u = unit(n);
-        const uint32_t x = static_cast<uint8_t>(static_cast<int8_t>(lrintf(u.x * 64.0f))), y = static_cast<uint8_t>(static_cast<int8_t>(lrintf(u.y * 64.0f))),
-            z = static_cast<uint8_t>(static_cast<int8_t>(lrintf(u.z * 64.0f)));
+        const uint32_t x = static_cast<uint8_t>(static_cast<int8_t>(lrintf(u.x * 127.0f))), y = static_cast<uint8_t>(static_cast<int8_t>(lrintf(u.y * 127.0f))),
+            z = static_cast<uint8_t>(static_cast<int8_t>(lrintf(u.z * 127.0f)));
         return x | y << 8 | z << 16;
     }
 }
@@ -429,6 +429,8 @@ namespace Bumps
                             much += part.deep * 2.2f * (1.0f - up) * (crag(v.at) - 0.1f);
                         else if(part.deep >= 0.25f)
                             much += std::min(part.deep, 0.6f) * 0.9f * ((noise(v.at, 9.0f) - 0.5f) + 0.5f * (noise(v.at, 4.0f) - 0.5f));
+                        else if(part.deep < 0.05f)// ice: water that froze as it ran
+                            much += 0.55f * (noise(v.at, 17.0f) - 0.5f) + 0.22f * (noise(v.at, 7.5f) - 0.5f);
                         m.sum += much;
                     }
                 }
