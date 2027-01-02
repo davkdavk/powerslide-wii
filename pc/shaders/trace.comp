@@ -24,7 +24,8 @@ void across(vec3 n, out vec3 a, out vec3 b)
 }
 
 // What a ray has met, as bright as the sun and the sky make it. All in linear light.
-vec3 litAt(rayQueryEXT q, vec3 from, vec3 way, out float away, out bool sky)
+// few: 0, or a number up to 1 by which only half of them look for the sun, and count double for it.
+vec3 litAt(rayQueryEXT q, vec3 from, vec3 way, float few, out float away, out bool sky)
 {
 	Thing t = push.things.t[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true)];
 	sky = t.car == 0 && rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) != 0;
@@ -45,8 +46,8 @@ vec3 litAt(rayQueryEXT q, vec3 from, vec3 way, out float away, out bool sky)
 	// Its own surroundings are not looked at again: some sky from above, and what was painted.
 	vec3 light = linear(painted) * mix(push.lamps.painted.x, push.lamps.painted.y, 0.4) + skylight(push.sky.rgb) * push.lamps.sky * (0.12 + 0.12 * dot(n, push.up.xyz));
 	float facing = dot(n, push.sun.xyz);
-	if(facing > 0.0 && push.lamps.sun.r > 0.0 && !shut(push.things, from + way * away + n * 0.2, push.sun.xyz, 0.02, 3000.0, 1))
-		light += push.lamps.sun * facing;
+	if(facing > 0.0 && push.lamps.sun.r > 0.0 && few <= 0.5 && !shut(push.things, from + way * away + n * 0.2, push.sun.xyz, 0.02, 3000.0, 1))
+		light += push.lamps.sun * facing * (few > 0.0 ? 2.0 : 1.0);
 	return colour * light;
 }
 
@@ -64,7 +65,7 @@ vec3 mirrored(vec3 from, vec3 way, float w, out float away)
 	if(push.relit != 0)
 	{
 		bool sky;
-		vec3 seen = litAt(q, from, way, away, sky);
+		vec3 seen = litAt(q, from, way, 0.0, away, sky);
 		return mix(seen, linear(push.sky.rgb), sky ? 0.0 : clamp((w + away) * push.sky.w, 0.0, 1.0));
 	}
 	Thing t = push.things.t[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true)];
@@ -98,6 +99,9 @@ vec3 lamps(vec3 from, vec3 p, vec3 n, float noise, float noise2)
 	int which[3] = int[3](-1, -1, -1);
 	for(int i = 0; i < push.lampCount; ++i)
 	{
+		vec3 off = push.lamps.l[i].at - p;
+		if(dot(off, off) > 190.0 * 190.0)
+			continue;
 		vec3 light = pool(push.lamps.l[i], p, n);
 		float much = light.r + light.g + light.b;
 		if(much <= 0.004)
@@ -110,6 +114,16 @@ vec3 lamps(vec3 from, vec3 p, vec3 n, float noise, float noise2)
 				light = l; much = m;	// what it pushed out goes on to the next place
 			}
 		sum += light * 0.3;
+	}
+	// Unless there are rays to spare, the first is always asked whether anything stands before it, and of the other two one, which then
+	// counts for both: as often as it is bright. The frames before and the pixels round it even that out.
+	if((push.rays.z & 4) != 0 && which[2] >= 0)
+	{
+		float one = most[1] / (most[1] + most[2]);
+		int k = fract(noise * 3.7 + noise2 * 7.9) < one ? 1 : 2;
+		best[1] = best[k] / (k == 1 ? one : 1.0 - one);
+		which[1] = which[k];
+		which[2] = -1;
 	}
 	for(int k = 0; k < 3; ++k)
 		if(which[k] >= 0)
@@ -167,7 +181,7 @@ float shaded(vec3 from, vec3 p, vec3 n, float noise, float noise2)
 }
 
 // The light that comes from one direction: what the track there throws back, or the sky. away is 1e10 for the sky.
-vec3 arriving(vec3 from, vec3 way, out float away)
+vec3 arriving(vec3 from, vec3 way, float few, out float away)
 {
 	away = 1e10;
 	rayQueryEXT q;
@@ -179,7 +193,7 @@ vec3 arriving(vec3 from, vec3 way, out float away)
 		return skylight(push.sky.rgb) * push.lamps.sky;
 	bool sky;
 	float far;
-	vec3 light = litAt(q, from, way, far, sky);
+	vec3 light = litAt(q, from, way, few, far, sky);
 	if(sky)
 		return light * push.lamps.sky;
 	away = far;
@@ -288,7 +302,7 @@ void main()
 			// Nearer things take more.
 			float far = large ? push.up.w : push.tune.w, away;
 			if(large && push.relit != 0)
-				bounce += arriving(from, way, away);
+				bounce += arriving(from, way, (push.rays.z & 4) != 0 ? max(fract(noise * 5.3 + noise2 * 3.1 + float(i >> 1) * 0.5), 0.001) : 0.0, away);
 			else
 				away = blocked(push.things, from, way, 0.01, large ? 260.0 : far, large ? 1 : 3);
 			if(large && away < 260.0)

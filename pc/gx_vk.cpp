@@ -201,7 +201,7 @@ namespace
         {"", {2.4f, 2.2f, 1.8f}, 1.1f, 0.6f, {0.1f, 0.6f}, 1.0f},
     };
     f32 sTune[XenosVideo::TuneCount] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
-    int sRayQuality = 0;
+    int sRayQuality = 0;// 1 to 4 stay as they are; 0 goes by the card's speed, but never down to 1
     // Nothing of this may change while a picture is being drawn: it is asked for here, and startFrame() sees to it.
     struct Look { int rays; bool bumps, shadows; };
     Look sAsked = {2, true, true}, sChosen = {2, true, true};
@@ -271,11 +271,11 @@ namespace
     } sFrames[kFrames];
     u64 sFrame = 0;// of those begun
     f32 sSteps[kTimes] = {};
-    u32 sStepFrames = 0;
-    // The game takes a step a picture, so a picture that takes too long slows it down. Fewer rays are the lesser evil.
-    u32 sSpare = 2;// 0 all rays, 3 the fewest. It hardly shows, so a card has to prove first that it can do more
-    f32 sTook = 8000.0f;// us that the card needs for a picture, on average
     u32 sSpareWait = 0;
+    u32 sStepFrames = 0, sSlowSaid = 0;
+    // The game takes a step a picture, so a picture that takes too long slows it down. Fewer rays are the lesser evil.
+    u32 sSpare = 1;// 0 all rays, 3 the fewest
+    f32 sTook = 8000.0f;// us that the card needs for a picture, on average
     void stamp(VkCommandBuffer commands, u32 i) { vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, sFrames[sFrame % kFrames].times, i); }
     struct Gone { u64 frame; std::function<void()> free; };
     std::vector<Gone> sGone;// what may still be drawn by a frame under way
@@ -853,15 +853,30 @@ namespace
                     sStepFrames = 0;
                 }
                 sLoad.gpu += took;
-                sTook += (std::min(static_cast<f32>(took), 50000.0f) - sTook) * 0.2f;
                 if(sRayQuality)
                     sSpare = 4 - sRayQuality;
                 else if(sSpareWait)
                     --sSpareWait;
-                else if((sTook > 13800.0f && sSpare < 3) || (sTook < 7800.0f && sSpare > 0))
+                else if(sSpare > 2)
+                    sSpare = 2;
+                else if((sTook > 13800.0f && sSpare < 2) || (sTook < 7800.0f && sSpare > 0))
                 {
                     sSpare += sTook > 13800.0f ? 1 : -1;
-                    sSpareWait = sTook > 13800.0f ? 8 : 240;
+                    sSpareWait = sTook > 13800.0f ? 30 : 240;
+                }
+                // Where the card does not keep up with 60 pictures a second, and with what: the log is there to find out why.
+                sTook += (std::min(static_cast<f32>(took), 50000.0f) - sTook) * 0.2f;
+                if(sTook > 15000.0f && SDL_GetTicks() - sSlowSaid > 500u && !sTrack.empty())
+                {
+                    sSlowSaid = SDL_GetTicks();
+                    f32 at[3];
+                    for(int c = 0; c < 3; ++c)
+                        at[c] = -(sTrackModel[0][c] * sTrackModel[0][3] + sTrackModel[1][c] * sTrackModel[1][3] + sTrackModel[2][c] * sTrackModel[2][3]) /
+                            std::max(sTrackModel[0][c] * sTrackModel[0][c] + sTrackModel[1][c] * sTrackModel[1][c] + sTrackModel[2][c] * sTrackModel[2][c], 1e-6f);
+                    const f32 ms = sTick / 1000000.0f;
+                    SYS_Report("slow: %s at %.0f %.0f %.0f: %.1f ms; world %.1f, first look %.1f, rays %.1f, smoothing %.1f, picture %.1f, showing %.1f; lamps %u, cars %u, quality %d",
+                        sDay.track, at[0], at[1], at[2], took / 1000.0f, (t[1] - t[0]) * ms, (t[2] - t[1]) * ms, (t[3] - t[2]) * ms, (t[4] - t[3]) * ms, (t[5] - t[4]) * ms, (t[6] - t[5]) * ms,
+                        static_cast<u32>(sLamps.size()), static_cast<u32>(sCars.size()), sRayQuality);
                 }
                 sLoad.gpuMost = std::max(sLoad.gpuMost, took);
             }
@@ -1604,9 +1619,10 @@ namespace
         const bool shines = findSun(push.sun);
         push.sun[3] = 0.012f;// how large the sun is: its radius at a distance of 1
         const bool full = sRays > 1;
-        push.rays[0] = shines && (!full || sDay.sun[0] > 0.0f) ? std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, sSpare > 2 ? 1 : 2) : 0;
-        push.rays[1] = sSpare > 2 && full ? 2 : full && !sSpare ? 6 : 4;
-        push.rays[2] = (full ? 1 : 0) | (sSpare > 1 ? 2 : 0);// 2: only every fourth pixel sends rays in a frame, instead of every other
+        // Shadows keep enough rays at every level: a second one only goes out where the first two disagree, so they cost little.
+        push.rays[0] = shines && (!full || sDay.sun[0] > 0.0f) ? (sSpare > 1 ? 4 : 6) : 0;
+        push.rays[1] = !full ? 4 : sSpare > 1 ? 2 : sSpare ? 4 : 6;
+        push.rays[2] = (full ? 1 : 0) | (sSpare > 2 ? 2 : 0) | (sSpare ? 4 : 0);// 2: only every fourth pixel sends rays in a frame, instead of every other; 4: fewer rays to the lamps
         const bool light = full;
         push.relit = light ? sGain > 1.7f ? 1 : 2 : 0;// 2: what the lamps give is in the painted light, and they are only for the cars' shadows
         push.rays[3] = static_cast<s32>(sFrame & 63);
@@ -2215,7 +2231,7 @@ namespace XenosVideo
     float tune(int which) { return sTune[which]; }
     void setTune(int which, float value) { sTune[which] = std::min(std::max(value, 0.0f), 2.0f); }
     int rayQuality() { return sRayQuality; }
-    void setRayQuality(int level) { sRayQuality = std::min(std::max(level, 0), 4); }
+    void setRayQuality(int level) { sRayQuality = level < 0 || level > 4 ? 0 : level; }
 
     // What was chosen waits in here while the classic look is on. Choosing something else ends that.
     bool realShadows() { return sAsked.shadows; }

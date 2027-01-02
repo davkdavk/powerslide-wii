@@ -1,11 +1,8 @@
-# Powerslide RT for Macs with Apple silicon. Started by hand, or by a change to this file.
+# Powerslide RT for Macs with Apple silicon. Not finished, and only started by hand.
 # Ray tracing needs a MoltenVK that is still being worked on (pull request 2771 there), so that is built here as well.
 name: mac
 on:
   workflow_dispatch:
-  push:
-    branches: [x360]
-    paths: ['.github/workflows/mac.yml', 'pc/mac/**']
 permissions:
   contents: read
 env:

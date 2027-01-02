@@ -1614,13 +1614,28 @@ namespace WiiGX
         GX_SetCullMode(GX_CULL_NONE);
         GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
         GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_CLEAR);
-        const int kAround = 40, rings = sizeof(kRings) / sizeof(kRings[0]);
+        // A curve goes through them: with straight steps between so few, the eye sees each one as a ring in the glow.
+        const int kAround = 60, kKnown = sizeof(kRings) / sizeof(kRings[0]), kFine = 6, rings = (kKnown - 2) * kFine + 2;
+        static float fine[rings][3];
+        for(int i = 0; i < rings && fine[1][0] == 0.0f; ++i)
+        {
+            const int at = i == 0 ? 0 : std::min((i - 1) / kFine + 1, kKnown - 2);
+            const float t = i == 0 ? 0.0f : ((i - 1) - (at - 1) * kFine) / static_cast<float>(kFine);
+            const float* const before = kRings[std::max(at - 1, 1)], * const a = kRings[at], * const b = kRings[at + 1], * const after = kRings[std::min(at + 2, kKnown - 1)];
+            for(int k = 0; k < 3; ++k)
+            {
+                // The disc itself keeps its hard edge.
+                const float from = at < 3 ? b[k] - a[k] : (b[k] - before[k]) * 0.5f, to1 = at < 2 ? b[k] - a[k] : (after[k] - a[k]) * 0.5f;
+                const float t2 = t * t, t3 = t2 * t;
+                fine[i][k] = std::max(a[k] * (2.0f * t3 - 3.0f * t2 + 1.0f) + from * (t3 - 2.0f * t2 + t) + b[k] * (3.0f * t2 - 2.0f * t3) + to1 * (t3 - t2), 0.0f);
+            }
+        }
         GX_Begin(GX_TRIANGLES, GX_VTXFMT4, static_cast<u16>((rings - 1) * kAround * 6));
         for(int r = 0; r + 1 < rings; ++r)
             for(int i = 0; i < kAround * 6; ++i)
             {
                 static const int kOut[6] = {0, 1, 1, 0, 1, 0}, kNext[6] = {0, 0, 1, 0, 1, 1};
-                const float* const ring = kRings[r + kOut[i % 6]];
+                const float* const ring = fine[r + kOut[i % 6]];
                 const float turn = (i / 6 + kNext[i % 6]) * 6.2831853f / kAround, out = tanf(ring[0] * 0.0174533f) * kAway;
                 const Ogre::Vector3 p = eye + to * kAway + across * (cosf(turn) * out) + up * (sinf(turn) * out);
                 GX_Position3f32(p.x, p.y, p.z);
