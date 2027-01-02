@@ -337,6 +337,10 @@ namespace WiiGX
         };
         std::map<std::string, CarModel> mCars;
 #if defined(X360)
+#if defined(PC)
+        void sunWay(float to[3]) const;// towards the sun, wherever one stands
+        void drawSun();
+#endif
         float mSunView[3][4];// from the world to what the sun sees, 0 to 1 across, down and deep
 #endif
     };

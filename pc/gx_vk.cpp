@@ -184,21 +184,21 @@ namespace
     struct Lamp { f32 at[3], size, colour[3], pad; };
     std::vector<Lamp> sLamps;
     // What full rays light a track with, instead of what was painted in 1998.
-    // painted: what is left of that, in the open and under roofs. at: towards the sun, where the sky shows it
-    // somewhere else than the game's own light comes from; all 0: as that.
-    struct Day { const char* track; f32 sun[3], sky, exposure, painted[2], at[3]; };
+    // painted: what is left of that, in the open and under roofs.
+    // shown: how clearly the sun itself is seen in the sky. at: towards it, where the game's own stands too high for its sky; or all 0.
+    struct Day { const char* track; f32 sun[3], sky, exposure, painted[2], shown, at[3]; };
     const Day kDays[] =
     {
-        {"desert", {2.4f, 2.15f, 1.75f}, 1.1f, 0.5f, {0.08f, 0.5f}},
-        {"dam", {2.6f, 2.3f, 1.85f}, 1.9f, 0.85f, {0.16f, 0.7f}},
-        {"alpine", {1.1f, 1.04f, 0.95f}, 1.7f, 0.62f, {0.1f, 0.6f}},
-        {"luge", {1.6f, 1.5f, 1.35f}, 0.8f, 0.42f, {0.08f, 0.5f}},
-        {"city", {1.6f, 1.48f, 1.25f}, 1.7f, 0.72f, {0.1f, 0.9f}},
-        {"mountain forest", {2.0f, 0.84f, 0.31f}, 5.5f, 0.95f, {0.5f, 0.9f}, {0.2f, 0.23f, 0.95f}},
-        {"mineshaft", {2.4f, 1.9f, 1.3f}, 1.5f, 1.3f, {0.3f, 0.4f}},
-        {"nutopia", {0.0f, 0.0f, 0.0f}, 0.5f, 1.5f, {1.0f, 1.0f}},
-        {"stunt", {2.1f, 1.15f, 0.6f}, 2.2f, 1.0f, {0.2f, 0.8f}},
-        {"", {2.4f, 2.2f, 1.8f}, 1.1f, 0.6f, {0.1f, 0.6f}},
+        {"desert", {2.4f, 2.15f, 1.75f}, 1.1f, 0.5f, {0.08f, 0.5f}, 1.0f},
+        {"dam", {2.6f, 2.3f, 1.85f}, 1.9f, 0.85f, {0.16f, 0.7f}, 1.0f},
+        {"alpine", {1.1f, 1.04f, 0.95f}, 1.7f, 0.62f, {0.1f, 0.6f}, 0.35f},
+        {"luge", {1.6f, 1.5f, 1.35f}, 0.8f, 0.42f, {0.08f, 0.5f}, 0.5f},
+        {"city", {1.6f, 1.48f, 1.25f}, 1.7f, 0.72f, {0.1f, 0.9f}, 0.5f},
+        {"mountain forest", {0.0f, 0.0f, 0.0f}, 12.0f, 1.4f, {0.8f, 0.9f}, 0.0f},// the sunset goes all the way round its sky: there is no one sun
+        {"mineshaft", {2.5f, 1.75f, 1.0f}, 1.5f, 1.3f, {0.3f, 0.4f}, 1.0f},
+        {"nutopia", {0.0f, 0.0f, 0.0f}, 0.5f, 1.5f, {1.0f, 1.0f}, 0.0f},
+        {"stunt", {2.1f, 1.15f, 0.6f}, 2.2f, 1.0f, {0.2f, 0.8f}, 1.0f},
+        {"", {2.4f, 2.2f, 1.8f}, 1.1f, 0.6f, {0.1f, 0.6f}, 1.0f},
     };
     Day sDay = kDays[sizeof(kDays) / sizeof(kDays[0]) - 1];
     f32 sGain = 1.0f;// of bounced light: more where the track was painted dark
@@ -264,7 +264,7 @@ namespace
     f32 sSteps[kTimes] = {};
     u32 sStepFrames = 0;
     // The game takes a step a picture, so a picture that takes too long slows it down. Fewer rays are the lesser evil.
-    u32 sSpare = 0;// 0 all rays, 2 the fewest
+    u32 sSpare = 0;// 0 all rays, 3 the fewest
     f32 sTook = 8000.0f;// us that the card needs for a picture, on average
     u32 sSpareWait = 0;
     void stamp(VkCommandBuffer commands, u32 i) { vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, sFrames[sFrame % kFrames].times, i); }
@@ -839,13 +839,13 @@ namespace
                     sStepFrames = 0;
                 }
                 sLoad.gpu += took;
-                sTook += (std::min(static_cast<f32>(took), 50000.0f) - sTook) * 0.1f;
+                sTook += (std::min(static_cast<f32>(took), 50000.0f) - sTook) * 0.2f;
                 if(sSpareWait)
                     --sSpareWait;
-                else if((sTook > 14500.0f && sSpare < 2) || (sTook < 8500.0f && sSpare > 0))
+                else if((sTook > 13800.0f && sSpare < 3) || (sTook < 7800.0f && sSpare > 0))
                 {
-                    sSpare += sTook > 14500.0f ? 1 : -1;
-                    sSpareWait = sTook > 14500.0f ? 20 : 240;
+                    sSpare += sTook > 13800.0f ? 1 : -1;
+                    sSpareWait = sTook > 13800.0f ? 8 : 240;
                 }
                 sLoad.gpuMost = std::max(sLoad.gpuMost, took);
             }
@@ -876,9 +876,8 @@ namespace
             to[0] = to[1] = to[2] = 0.0f;
             return false;
         }
-        const bool shown = sRays > 1 && sDay.at[1] > 0.0f;
         for(int k = 0; k < 3; ++k)
-            to[k] = shown ? sTrackModel[k][0] * sDay.at[0] + sTrackModel[k][1] * sDay.at[1] + sTrackModel[k][2] * sDay.at[2] : -sSun.light[2][k] / sqrtf(length);
+            to[k] = -sSun.light[2][k] / sqrtf(length);
         return true;
     }
 
@@ -1585,8 +1584,8 @@ namespace
         const bool shines = findSun(push.sun);
         push.sun[3] = 0.012f;// how large the sun is: its radius at a distance of 1
         const bool full = sRays > 1;
-        push.rays[0] = shines ? std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, 2) : 0;
-        push.rays[1] = full && !sSpare ? 6 : 4;// with fewer, what counts as indoors would change
+        push.rays[0] = shines && (!full || sDay.sun[0] > 0.0f) ? std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, sSpare > 2 ? 1 : 2) : 0;
+        push.rays[1] = sSpare > 2 && full ? 2 : full && !sSpare ? 6 : 4;
         push.rays[2] = full;
         const bool light = full;
         push.relit = light ? sGain > 1.7f ? 1 : 2 : 0;// 2: what the lamps give is in the painted light, and they are only for the cars' shadows
@@ -2184,6 +2183,21 @@ namespace XenosVideo
     bool bumps() { return sBumps; }
     void setBumps(bool on) { sBumps = on; }
 
+    void sunShown(float to[3])
+    {
+        if(sDay.at[1] > 0.0f)
+            memcpy(to, sDay.at, sizeof(sDay.at));
+    }
+    bool sunLook(float colour[4])
+    {
+        const f32 most = std::max(sDay.sun[0], std::max(sDay.sun[1], sDay.sun[2]));
+        if(!sRays || !sCanTrace || sDay.shown <= 0.0f || most <= 0.0f)
+            return false;
+        for(int k = 0; k < 3; ++k)
+            colour[k] = sqrtf(sDay.sun[k] / most);
+        colour[3] = sDay.shown;
+        return true;
+    }
     void setDaylight(const char* track)
     {
         for(size_t i = 0; i < sizeof(kDays) / sizeof(kDays[0]); ++i)

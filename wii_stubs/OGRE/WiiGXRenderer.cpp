@@ -1550,8 +1550,95 @@ namespace WiiGX
             GX_SetFog(GX_FOG_PERSP_LIN, mFogStart, mFogStop, kNear, kFar, mFogColor);
     }
 
+#if defined(PC)
+    // The game has its suns as lamps a few kilometres off. Seen from a car that drives about they would wander across the sky, so
+    // they are taken to stand where they do from the middle of the track. Some tracks have weaker lamps of that kind too.
+    void Renderer::sunWay(float to[3]) const
+    {
+        float middle[3] = {0.0f, 0.0f, 0.0f}, most = 0.0f;
+        for(size_t i = 0; i + 2u < mTrackPath.size(); i += 3u)
+            for(int k = 0; k < 3; ++k)
+                middle[k] += mTrackPath[i + k] * 3.0f / mTrackPath.size();
+        to[0] = to[2] = 0.0f;
+        to[1] = 1.0f;
+        for(size_t i = 0; i < mLights.size(); ++i)
+        {
+            const Light& l = mLights[i];
+            if(l.rangeOut < 20000.0f)
+                continue;
+            const float d[3] = {l.position[0] - middle[0], l.position[1] - middle[1], l.position[2] - middle[2]};
+            const float away = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), much = away * (l.rgb[0] + l.rgb[1] + l.rgb[2]);
+            if(much <= most)
+                continue;
+            most = much;
+            for(int k = 0; k < 3; ++k)
+                to[k] = d[k] / away;
+        }
+        XenosVideo::sunShown(to);
+    }
+
+    // So that one sees where the light comes from: the sun and its glow, over the sky and behind all else.
+    void Renderer::drawSun()
+    {
+        float look[4], way[3];// colour, and how clearly it shows through the clouds
+        if(!XenosVideo::sunLook(look))
+            return;
+        sunWay(way);
+        const float kAway = 9000.0f;
+        const Ogre::Vector3 to(way[0], way[1], way[2]);
+        Ogre::Vector3 across = to.crossProduct(Ogre::Vector3::UNIT_Y);
+        across.normalise();
+        const Ogre::Vector3 up = across.crossProduct(to);
+        const Ogre::Vector3 eye(-(mGameView[0][0] * mGameView[0][3] + mGameView[1][0] * mGameView[1][3] + mGameView[2][0] * mGameView[2][3]),
+            -(mGameView[0][1] * mGameView[0][3] + mGameView[1][1] * mGameView[1][3] + mGameView[2][1] * mGameView[2][3]),
+            -(mGameView[0][2] * mGameView[0][3] + mGameView[1][2] * mGameView[1][3] + mGameView[2][2] * mGameView[2][3]));
+        // Rings from the middle out, in degrees: how bright each is, and how much of the sun's white heat is in it.
+        static const float kRings[][3] = {{0.0f, 1.0f, 1.0f}, {1.25f, 1.0f, 1.0f}, {1.5f, 0.62f, 0.35f}, {2.2f, 0.46f, 0.15f}, {3.5f, 0.32f, 0.05f}, {6.0f, 0.18f, 0.0f}, {10.0f, 0.08f, 0.0f},
+            {16.0f, 0.025f, 0.0f}, {24.0f, 0.0f, 0.0f}};
+        const GXColor none = {0, 0, 0, 0};
+        GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, kNear, kFar, none);
+        loadPerspective(mGameFovy);
+        GX_LoadPosMtxImm(mGameView, GX_PNMTX0);
+        GX_SetCurrentMtx(GX_PNMTX0);
+        GX_ClearVtxDesc();
+        GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+        GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+        GX_SetVtxAttrFmt(GX_VTXFMT4, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+        GX_SetVtxAttrFmt(GX_VTXFMT4, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+        GX_SetNumChans(1);
+        GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+        GX_SetNumTexGens(0);
+        GX_SetNumTevStages(1);
+        GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+        GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+        GX_SetCullMode(GX_CULL_NONE);
+        GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+        GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_ONE, GX_LO_CLEAR);
+        const int kAround = 40, rings = sizeof(kRings) / sizeof(kRings[0]);
+        GX_Begin(GX_TRIANGLES, GX_VTXFMT4, static_cast<u16>((rings - 1) * kAround * 6));
+        for(int r = 0; r + 1 < rings; ++r)
+            for(int i = 0; i < kAround * 6; ++i)
+            {
+                static const int kOut[6] = {0, 1, 1, 0, 1, 0}, kNext[6] = {0, 0, 1, 0, 1, 1};
+                const float* const ring = kRings[r + kOut[i % 6]];
+                const float turn = (i / 6 + kNext[i % 6]) * 6.2831853f / kAround, out = tanf(ring[0] * 0.0174533f) * kAway;
+                const Ogre::Vector3 p = eye + to * kAway + across * (cosf(turn) * out) + up * (sinf(turn) * out);
+                GX_Position3f32(p.x, p.y, p.z);
+                u32 colour = static_cast<u32>(std::min(ring[1] * look[3], 1.0f) * 255.0f);
+                for(int k = 0; k < 3; ++k)
+                    colour |= static_cast<u32>((look[k] + (1.0f - look[k]) * ring[2] * 0.75f) * 255.0f) << (24 - k * 8);
+                GX_Color1u32(colour);
+            }
+        GX_End();
+    }
+#endif
+
     void Renderer::endScene()
     {
+#if defined(PC)
+        if(mGameCameraValid && mTerrainListsBuilt)
+            drawSun();
+#endif
         if(mGameCameraValid)
         {
             // See-through parts of the track go over the cars behind them.
@@ -1779,10 +1866,8 @@ namespace WiiGX
         XenosVideo::keepOrder(false);
 #if defined(PC)
         XenosVideo::surface(false, 0.0f);
-        float sun[3] = {0.0f, 1.0f, 0.0f};
-        for(size_t i = 0; i < mLights.size(); ++i)
-            if(mLights[i].rangeOut >= 20000.0f)
-                memcpy(sun, mLights[i].position, sizeof(sun));
+        float sun[3];
+        sunWay(sun);
         XenosVideo::finishTrack(mTrackPath, sun);
 #endif
 #endif
@@ -2157,6 +2242,11 @@ namespace WiiGX
         const Ogre::Vector3 g(ground[0], ground[1], ground[2]);
         const Ogre::Vector3 at(position[0], position[1], position[2]);
         Ogre::Vector3 rays = at - Ogre::Vector3(sun->position[0], sun->position[1], sun->position[2]);
+#if defined(PC)
+        float way[3];
+        sunWay(way);
+        rays = Ogre::Vector3(-way[0], -way[1], -way[2]);
+#endif
         rays.normalise();
         // A sun very low over this slope would stretch the shadow without end.
         if(rays.dotProduct(n) > -0.35f)
@@ -2256,6 +2346,11 @@ namespace WiiGX
             return false;
         const Ogre::Vector3 at(position[0], position[1], position[2]);
         Ogre::Vector3 rays = at - Ogre::Vector3(sun->position[0], sun->position[1], sun->position[2]);
+#if defined(PC)
+        float way[3];
+        sunWay(way);
+        rays = Ogre::Vector3(-way[0], -way[1], -way[2]);
+#endif
         rays.normalise();
         Ogre::Vector3 across = rays.crossProduct(fabsf(rays.x) < 0.9f ? Ogre::Vector3::UNIT_X : Ogre::Vector3::UNIT_Z);
         across.normalise();
