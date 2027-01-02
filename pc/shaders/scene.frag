@@ -11,13 +11,14 @@ layout(set = 0, binding = 1) uniform sampler2D u_sun;
 layout(set = 0, binding = 2) uniform sampler2D u_light;
 layout(set = 0, binding = 4) uniform sampler2D u_mirror;
 layout(set = 0, binding = 5) uniform sampler2D u_bounce;
-layout(location = 0) in vec4 v_colour;
-layout(location = 1) in vec2 v_place;
-layout(location = 2) in vec4 v_fog;
+// centroid: at the edge of a triangle, smoothed edges would otherwise read the picture from beyond its border, and dots of it show.
+layout(location = 0) centroid in vec4 v_colour;
+layout(location = 1) centroid in vec2 v_place;
+layout(location = 2) centroid in vec4 v_fog;
 layout(location = 3) in vec4 v_sun;
 layout(location = 4) in vec2 v_near;
 layout(location = 5) in vec3 v_at;
-layout(location = 6) in vec3 v_normal;
+layout(location = 6) centroid in vec3 v_normal;
 layout(location = 7) in vec3 v_place3;
 layout(location = 0) out vec4 o_colour;
 
@@ -35,15 +36,21 @@ float shadow(float least)
 }
 
 // The rays' result, from whichever of the nearest pixels lies as far away as this one, so that edges stay clean.
+// 1 where a pixel's rays went out from a car and this is none, or the other way round: trace.comp adds 2 for cars. A wheel's edge must
+// not take the light of the road behind it.
+float other(ivec2 at)
+{
+	return SHADE == 3 && (texelFetch(u_bounce, at, 0).a > 1.5) != (KIND == 2) ? 1e6 : 0.0;
+}
 ivec2 found()
 {
 	ivec2 at = ivec2(gl_FragCoord.xy), most = textureSize(u_light, 0) - 1, best = at;
-	float away = abs(texelFetch(u_light, at, 0).a - v_sun.w);
+	float away = abs(texelFetch(u_light, at, 0).a - v_sun.w) + other(at);
 	if(away > 0.02 * v_sun.w)
-		for(int i = 0; i < 4; ++i)
+		for(int i = 0; i < 9; ++i)
 		{
-			ivec2 there = clamp(at + ivec2(i == 0 ? -1 : i == 1 ? 1 : 0, i == 2 ? -1 : i == 3 ? 1 : 0), ivec2(0), most);
-			float off = abs(texelFetch(u_light, there, 0).a - v_sun.w);
+			ivec2 there = clamp(at + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), most);
+			float off = abs(texelFetch(u_light, there, 0).a - v_sun.w) + other(there);
 			if(off < away)
 			{
 				away = off;
@@ -189,12 +196,12 @@ void main()
 		vec3 seen = texelFetch(u_light, at, 0).rgb;
 		vec4 round = texelFetch(u_bounce, at, 0), shown = texelFetch(u_mirror, at, 0);
 		vec3 sun = push.draw.daylight.rgb * seen.r, toSun = normalize(push.draw.toSun), eye = normalize(v_at);
-		float indoors = smoothstep(0.35, 0.9, round.a);
+		float indoors = smoothstep(0.35, 0.9, round.a > 1.5 ? round.a - 2.0 : round.a);
 		vec3 painted = linear(min(v_colour.rgb * (KIND == 2 ? 1.4 : 1.0), vec3(1.5)));
 		// Every stone in full contrast would make rock look like beaten metal: it stays near what the whole face gets.
 		float facing = max(dot(n, toSun), 0.0), face = facing * smoothstep(0.0, 0.12, facing);
 		float falls = clamp(max(dot(turned, toSun), 0.0), face * 0.55, face * 1.35 + 0.05 * smoothstep(0.0, 0.05, facing));
-		vec3 light = sun * falls + (round.rgb + painted * mix(push.draw.painted.x, push.draw.painted.y, indoors) * seen.b) * seen.g;
+		vec3 light = sun * falls + (round.rgb + painted * mix(push.draw.painted.x, push.draw.painted.y, indoors)) * seen.b * seen.g;
 		vec3 lit = albedo(bare) * (1.0 + g_fine * 1.5) * light;
 		if(KIND == 2 && push.draw.gloss <= 0.0)	// not the wheels
 		{

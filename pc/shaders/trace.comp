@@ -91,10 +91,29 @@ vec3 pool(Lamp l, vec3 p, vec3 n)
 	return l.colour * 2.6 * down * turned * edge * edge / (1.0 + away * away / (36.0 * 36.0));
 }
 
-// The light of all lamps. The three that matter most are looked for; the others count for a little.
-vec3 lamps(vec3 from, vec3 p, vec3 n, float noise, float noise2)
+// What stands in the way: 0 nothing, 1 the track, 2 a car.
+int between(vec3 from, vec3 way, float far)
 {
-	vec3 sum = vec3(0.0), best[3] = vec3[3](vec3(0.0), vec3(0.0), vec3(0.0));
+	rayQueryEXT q;
+	rayQueryInitializeEXT(q, u_world, gl_RayFlagsTerminateOnFirstHitEXT, 3, from, 0.02, way, far);
+	while(rayQueryProceedEXT(q))
+		if(rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && solid(push.things, q))
+			rayQueryConfirmIntersectionEXT(q);
+	if(rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+		return 0;
+	return push.things.t[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) + rayQueryGetIntersectionGeometryIndexEXT(q, true)].car != 0 ? 2 : 1;
+}
+
+vec3 together(vec3 sum)
+{
+	return sum / (1.0 + 0.45 * max(sum.r, max(sum.g, sum.b)));	// where many shine it does not get that much brighter
+}
+
+// The light of all lamps. The three that matter most are looked for; the others count for a little.
+// It is what there would be without the cars; left is what those leave of it.
+vec3 lamps(vec3 from, vec3 p, vec3 n, float noise, float noise2, out vec3 left)
+{
+	vec3 sum = vec3(0.0), taken = vec3(0.0), best[3] = vec3[3](vec3(0.0), vec3(0.0), vec3(0.0));
 	float most[3] = float[3](0.0, 0.0, 0.0);
 	int which[3] = int[3](-1, -1, -1);
 	for(int i = 0; i < push.lampCount; ++i)
@@ -136,10 +155,14 @@ vec3 lamps(vec3 from, vec3 p, vec3 n, float noise, float noise2)
 			float t = 6.2831853 * fract(noise + float(k) * 0.37), r = sqrt(noise2) * 4.0;
 			vec3 aim = to + (a * cos(t) + b * sin(t)) * r;
 			float far = length(aim);
-			if(away < 9.0 || blocked(push.things, from, aim / far, 0.02, far - 8.0, 3) > 1e9)
+			int met = away < 9.0 ? 0 : between(from, aim / far, far - 8.0);
+			if(met != 1)
 				sum += best[k];
+			if(met == 2)
+				taken += best[k];
 		}
-	return sum / (1.0 + 0.45 * max(sum.r, max(sum.g, sum.b)));	// where many shine it does not get that much brighter
+	left = together(sum - taken);
+	return together(sum);
 }
 
 // How much of the light of a place without sun the cars keep from it: that of the lamps, and some from above, where tunnels are
@@ -164,7 +187,7 @@ float shaded(vec3 from, vec3 p, vec3 n, float noise, float noise2)
 	vec3 a, b;
 	float t = 6.2831853 * noise, r = sqrt(noise2);
 	across(push.up.xyz, a, b);
-	if(blocked(push.things, from, normalize(push.up.xyz + (a * cos(t) + b * sin(t)) * r * 0.7), 0.02, 14.0, 2) < 1e9)
+	if(blocked(push.things, from, normalize(push.up.xyz + (a * cos(t) + b * sin(t)) * r * (push.relit != 0 ? 0.35 : 0.7)), 0.02, 14.0, 2) < 1e9)
 		taken += all;
 	for(int k = 0; k < 3; ++k)
 		if(which[k] >= 0 && most[k] > 0.004)
@@ -243,6 +266,9 @@ void main()
 	if(!mine)
 		imageStore(u_out, at, vec4(1.0, 1.0, 1.0, -1.0));
 	float facing = dot(n, push.sun.xyz);
+	// What looks away from the sun has none. It has to say so: at an edge the surface next to it may take its word, and would shine.
+	if(push.relit != 0 && facing <= 0.0)
+		sun = 0.0;
 	if(mine && push.rays.x > 0 && facing > 0.0)
 	{
 		across(push.sun.xyz, a, b);
@@ -335,8 +361,17 @@ void main()
 	float kept = mine && without > 0.0 && w < 250.0 ? shaded(from, p, n, noise, noise2) * without : 0.0;
 	if(push.relit != 0)
 	{
-		scenery = 1.0 - min(0.8 * kept * push.tune.y, 1.0);	// there the sun has the track's shadow in it, and this is for all the other light
-		bounce *= scenery;
+		scenery = 1.0 - min(0.35 * kept * push.tune.y, 1.0);	// not much: what nearly touches is dark by itself already. And there the sun has the track's shadow in it, and this is for all the other light
+		// What the cars take goes with them, and so it must not get into the light: that is put together from many frames, and
+		// a shadow in it stays lying on the road behind a car that moves.
+		vec3 left = bounce * scenery;
+		if(mine && push.relit == 1)
+		{
+			vec3 lampsLeft;
+			bounce += lamps(from, p, n, noise, noise2, lampsLeft);
+			left += lampsLeft;
+			scenery = clamp(dot(left, vec3(0.3, 0.5, 0.2)) / max(dot(bounce, vec3(0.3, 0.5, 0.2)), 0.0001), 0.0, 1.0);
+		}
 	}
 	else
 		sun *= 1.0 - min(0.9 * push.tune.x * kept, 1.0);
@@ -345,7 +380,7 @@ void main()
 	if((push.rays.z & 1) == 0)
 		return;
 	if(mine && push.relit != 0)
-		imageStore(u_bounce, at, vec4(bounce + (push.relit == 1 ? lamps(from, p, n, noise, noise2) : vec3(0.0)), indoors));
+		imageStore(u_bounce, at, vec4(bounce, indoors + (first.z == 2.0 ? 2.0 : 0.0)));
 	vec3 eye = normalize(p);
 	if(first.z == 2.0)
 	{

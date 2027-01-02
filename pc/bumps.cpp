@@ -90,6 +90,54 @@ namespace
         std::unordered_map<Key, std::vector<V3>, HashKey> mCells;
     };
 
+    // Where surfaces end. Often that is right on another one that knows nothing of it, a wall on the ground or a beam at the rock:
+    // if that one moved there, one could look through between them.
+    class Ends
+    {
+    public:
+        void add(const V3& a, const V3& b)
+        {
+            const float l = length(b - a);
+            const int n = std::min(static_cast<int>(l / kCell) * 2 + 2, 4000);
+            const Key none = {1 << 30, 0, 0};
+            Key last = none;
+            const uint32_t id = static_cast<uint32_t>(mLines.size());
+            mLines.push_back(Line{a, b - a, std::max(dot(b - a, b - a), 1e-6f)});
+            for(int i = 0; i <= n; ++i)
+            {
+                const Key k = cell(a + (b - a) * (static_cast<float>(i) / n));
+                if(!(k == last))
+                    mCells[k].push_back(id);
+                last = k;
+            }
+        }
+        // 0 at such an end, 1 away from all of them. Only the place decides, so that whatever meets there agrees.
+        float free(const V3& p) const
+        {
+            const Key c = cell(p);
+            float best = kFar * kFar;
+            for(int x = -1; x <= 1; ++x)
+                for(int y = -1; y <= 1; ++y)
+                    for(int z = -1; z <= 1; ++z)
+                    {
+                        const std::unordered_map<Key, std::vector<uint32_t>, HashKey>::const_iterator at = mCells.find(Key{c.a + x, c.b + y, c.c + z});
+                        for(size_t i = 0; at != mCells.end() && i < at->second.size(); ++i)
+                        {
+                            const Line& l = mLines[at->second[i]];
+                            const V3 off = p - l.from - l.way * std::min(std::max(dot(p - l.from, l.way) / l.square, 0.0f), 1.0f);
+                            best = std::min(best, dot(off, off));
+                        }
+                    }
+            return step(0.8f, kFar, sqrtf(best));
+        }
+    private:
+        struct Line { V3 from, way; float square; };
+        static constexpr float kCell = 12.0f, kFar = 7.0f;
+        static Key cell(const V3& p) { return Key{static_cast<int32_t>(floorf(p.x / kCell)), static_cast<int32_t>(floorf(p.y / kCell)), static_cast<int32_t>(floorf(p.z / kCell))}; }
+        std::vector<Line> mLines;
+        std::unordered_map<Key, std::vector<uint32_t>, HashKey> mCells;
+    };
+
     struct Point
     {
         V3 at, normal;
@@ -387,9 +435,14 @@ namespace Bumps
                 }
             }
         std::vector<char> fixed(at.size(), 0);
+        Ends ends;
         for(std::unordered_map<Key, Seen, HashKey>::const_iterator e = edges.begin(); e != edges.end(); ++e)
             if(e->second.triangles != 2)
+            {
                 fixed[e->first.a] = fixed[e->first.b] = 1;
+                if(way.away((at[e->first.a] + at[e->first.b]) * 0.5f) < 390.0f || length(at[e->first.a] - at[e->first.b]) > 200.0f)
+                    ends.add(at[e->first.a], at[e->first.b]);
+            }
         for(size_t i = 0; i < normals.size(); ++i)
             normals[i] = unit(normals[i]);
         // The ground's is to look up, or "higher" would be lower, and from there each place follows its neighbour, the most
@@ -519,7 +572,7 @@ namespace Bumps
         {
             const std::vector<std::vector<Point> >& points = level ? rougher : finer;
             // How far each place moves: what all the surfaces that meet there want, on average, so that no gap opens.
-            struct Move { float sum; uint32_t count; bool fixed; V3 normal, flat, to; };
+            struct Move { float sum; uint32_t count; bool fixed; V3 normal, flat, to, from; };
             std::unordered_map<Key, uint32_t, HashKey> known;
             known.reserve(level ? triangles / 3 : triangles);
             std::vector<Move> moves;
@@ -544,7 +597,7 @@ namespace Bumps
                         if(got.second)
                         {
                             const V3 none = {0.0f, 0.0f, 0.0f};
-                            const Move fresh = {0.0f, 0, false, unit(v.normal), none, v.at + v.round};
+                            const Move fresh = {0.0f, 0, false, unit(v.normal), none, v.at + v.round, v.at};
                             moves.push_back(fresh);
                         }
                         Move& m = moves[got.first->second];
@@ -573,7 +626,10 @@ namespace Bumps
             }
             for(size_t i = 0; i < moves.size(); ++i)
                 if(!moves[i].fixed)
-                    moves[i].to = moves[i].to + moves[i].normal * (moves[i].sum / moves[i].count);
+                {
+                    const float free = ends.free(moves[i].from);
+                    moves[i].to = moves[i].from + (moves[i].to - moves[i].from + moves[i].normal * (moves[i].sum / moves[i].count)) * free;
+                }
 
             // The new surface's own direction, and how much more or less light that catches than the old one did.
             for(size_t p = 0; p < parts.size(); ++p)

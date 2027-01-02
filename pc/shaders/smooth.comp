@@ -43,6 +43,9 @@ void main()
 	vec4 bounce = vec4(0.0);
 	vec3 round = vec3(0.0);
 	float all = 0.0, count = 0.0;
+	// What is nearest in depth, for a sliver at an edge that has nothing of its own round it: the chessboard may have left it out.
+	vec4 nearest = vec4(0.5, 1.0, 1.0, -1.0), nearestBounce = vec4(0.0);
+	float least = 1e9;
 	// The wide steps at the end have little left to do, and take nine looks where the others take 25.
 	int reach = push.only != 0 ? 1 : 2;
 	for(int y = -reach; y <= reach; ++y)
@@ -64,17 +67,24 @@ void main()
 				continue;	// no rays went from there
 			float off = abs(dot(placeOf(there, f.w, vec2(size)) - p, n));
 			float weight = kernel[abs(x)] * kernel[abs(y)] * exp(-off / thick) * exp(-dot(f.xy - here.xy, f.xy - here.xy) * 24.0);
+			vec4 from = push.bounced != 0 ? imageLoad(u_bounce, there) : vec4(0.0);
 			sum += light.rgb * weight;
-			if(push.bounced != 0)
-				bounce += imageLoad(u_bounce, there) * weight;
+			bounce += from * weight;
+			float apart = abs(f.w - here.w) + 0.01 * here.w * float(abs(x) + abs(y));
+			if(apart < least)
+			{
+				least = apart;
+				nearest = light;
+				nearestBounce = from;
+			}
 			all += weight;
 		}
 	// Light that comes from all round has more grain than shadows do, and gets another turn of its own.
 	if(push.only == 0)
-		imageStore(u_out, at, vec4(all > 0.0 ? sum / all : mine.rgb, here.w));
+		imageStore(u_out, at, all > 1e-4 ? vec4(sum / all, here.w) : vec4(nearest.rgb, nearest.a < 0.0 ? -1.0 : here.w));
 	if(push.bounced != 0)
 	{
-		bounce = all > 0.0 ? bounce / all : vec4(0.0);
+		bounce = all > 1e-4 ? bounce / all : nearestBounce;
 		// A sliver of ground that reaches out under a wall sees the sky out there and would glow. Nothing small is that much
 		// brighter than all that is round it.
 		if(push.only != 0 && count > 0.0)
