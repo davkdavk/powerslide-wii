@@ -377,22 +377,41 @@
 
             void optionsPage(const WiiInput::Controls& in)
             {
-                enum Option { Gears, Units, Smooth, Shadows, Rays, Bumps, Scores };
-                static const Option kRows[] = {Gears, Units, Smooth,
+                enum Option { Gears, Units, Video, Smooth, Shadows, Scores };
+                static const Option kRows[] = {Gears, Units,
+#if defined(PC)
+                    Video,
+#else
+                    Smooth,
 #if defined(X360)
                     Shadows,
 #endif
-#if defined(PC)
-                    Rays,
-                    Bumps,
 #endif
                     Scores};
                 const int count = static_cast<int>(sizeof(kRows) / sizeof(kRows[0]));
-                static const char* const kNames[] = {"TRANSMISSION", "SPEED IN", "ANTIALIASING", "CAR SHADOWS", "RAY TRACING", "TRACK SURFACE", "HIGH SCORES"};
+                static const char* const kNames[] = {"TRANSMISSION", "SPEED IN", "VIDEO", "ANTIALIASING", "CAR SHADOWS", "HIGH SCORES"};
                 Choice& c = sChoice;
                 int& row = sRow[IconOptions];
+#if defined(PC)
+                if(mDeep)
+                {
+                    if(sPointPage >= 0)
+                    {
+                        saveVideo();
+                        WiiSound::play(WiiSound::MenuPick);
+                        return go(sPointPage);
+                    }
+                    open("VIDEO");
+                    modePicture();
+                    const bool done = drawVideo(in, false);
+                    close("UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    " GO_BACK);
+                    if(done)
+                        mDeep = 0;
+                    return;
+                }
+#endif
                 pointed(row, count);
-                const bool scores = kRows[row] == Scores;
+                const bool scores = kRows[row] == Scores || kRows[row] == Video;
                 bool picked = move(in, row, count, scores);
                 if(mPage != IconOptions)
                     return;
@@ -405,7 +424,15 @@
                     recordsScreen(mGs);
                     return;
                 }
-                const int by = kRows[row] == Scores || scores ? 0 : in.right || picked ? 1 : in.left ? -1 : 0;
+#if defined(PC)
+                if(picked && kRows[row] == Video)
+                {
+                    mDeep = 1;
+                    sVideoRow = 0;
+                    return;
+                }
+#endif
+                const int by = scores ? 0 : in.right || picked ? 1 : in.left ? -1 : 0;
                 if(by)
                 {
                     switch(kRows[row])
@@ -415,10 +442,6 @@
 #if defined(X360)
                     case Smooth: XenosVideo::setAntialiasing(cycle(XenosVideo::antialiasing(), by, 0, 2)); break;
                     case Shadows: XenosVideo::setRealShadows(!XenosVideo::realShadows()); break;
-#if defined(PC)
-                    case Rays: if(XenosVideo::canTrace()) XenosVideo::setRays(cycle(XenosVideo::rays(), by, 0, 2)); break;
-                    case Bumps: XenosVideo::setBumps(!XenosVideo::bumps()); break;
-#endif
 #else
                     case Smooth: WiiGX::Renderer::setSmooth(!WiiGX::Renderer::smooth()); break;
 #endif
@@ -439,20 +462,16 @@
 #if defined(X360)
                     case Smooth: value = XenosVideo::antialiasing() == 0 ? "OFF" : XenosVideo::antialiasing() == 1 ? "2X" : "4X"; break;
                     case Shadows: value = XenosVideo::realShadows() ? "REAL" : "SIMPLE"; break;
-#if defined(PC)
-                    case Rays: value = !XenosVideo::canTrace() ? "NO CARD" : XenosVideo::rays() == 0 ? "OFF" : XenosVideo::rays() == 1 ? "SHADOWS" : "FULL"; break;
-                    case Bumps: value = !XenosVideo::canTrace() ? "NO CARD" : XenosVideo::bumps() ? "BUMPY" : "FLAT"; break;
-#endif
 #else
                     case Smooth: value = WiiGX::Renderer::smooth() ? "ON" : "OFF"; break;
 #endif
                     default: break;
                     }
-                    const float y = 72 + i * 40.0f;
+                    const float y = 72 + i * (count > 7 ? 35.0f : 40.0f);
                     entry(333, y, 27, kNames[kRows[i]], i == row, true, 160, i);
-                    setting(505, 610, y, value == "KM/H" || value == "MPH" ? value : proper(value), i == row && kRows[i] != Scores, i);
+                    setting(505, 610, y, value == "KM/H" || value == "MPH" ? value : proper(value), i == row && kRows[i] != Scores && kRows[i] != Video, i);
                 }
-                close(kRows[row] == Scores ? "UP/DOWN: CHOOSE    LEFT/RIGHT: OTHER PAGES    " PICK "    " GO_BACK :
+                close(scores ? "UP/DOWN: CHOOSE    LEFT/RIGHT: OTHER PAGES    " PICK "    " GO_BACK :
                     "UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    " GO_BACK);
             }
 

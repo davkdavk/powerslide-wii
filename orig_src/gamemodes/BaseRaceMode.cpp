@@ -1503,7 +1503,12 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         WiiProfile::Scope profile(WiiProfile::Render);
         bool flatShadows = true;
 #if defined(X360)
-        if(haveCar && mCamera && XenosVideo::realShadows())
+#if defined(PC)
+        const bool sunWanted = XenosVideo::realShadows() || (XenosVideo::canTrace() && XenosVideo::rays());
+#else
+        const bool sunWanted = XenosVideo::realShadows();
+#endif
+        if(haveCar && mCamera && sunWanted)
         {
             const Ogre::Vector3 pp = carPos;
             const float playerAt[3] = {pp.x, pp.y, pp.z};
@@ -1529,7 +1534,7 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         }
 #endif
 #if defined(PC)
-        if(XenosVideo::canTrace() && XenosVideo::rays() && XenosVideo::realShadows())
+        if(XenosVideo::canTrace() && XenosVideo::rays())
             flatShadows = false;
         if(haveCar)
         {

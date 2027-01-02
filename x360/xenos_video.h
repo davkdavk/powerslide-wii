@@ -33,6 +33,16 @@ namespace XenosVideo
     // name and texture are what the track is covered with there; without a name it is no track.
     void surface(bool sky, float gloss, const char* name = 0, const GXTexObj* texture = 0);
     // All of the track's lists are recorded: finer ones are made of them along path, whose points come in threes of numbers.
+    // What the player has set, 1 being as it is meant: 0 to 2.
+    enum Tune { Bright, Sunlight, Skylight, Lamplight, Shade, Mirrors, Detail, Colour, TuneCount };
+    float tune(int which);
+    void setTune(int which, float value);
+    int rayQuality();// 0: by how fast the card is, 1 the fewest to 4 the most
+    void setRayQuality(int level);
+    bool classic();// as it looked in 1998: no rays, flat ground and simple shadows, whatever is chosen for the rest of the time
+    void setClassic(bool on);
+    int chosenRays();
+    bool chosenBumps(), chosenShadows();
     void sunShown(float to[3]);// puts that where the sky has it, on tracks where the game's own sun stands elsewhere
     bool sunLook(float colour[4]);
     void setDaylight(const char* track);// by the track's name: how strong and what colour its sun is

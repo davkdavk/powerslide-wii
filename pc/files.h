@@ -17,8 +17,8 @@ namespace std { inline FILE* pcOpenFile(const char* path, const char* mode) { re
 using std::pcOpenFile;
 #define fopen pcOpenFile
 #endif
-#if defined(_WIN32)
-#include <malloc.h>
+#if defined(_WIN32) || defined(__APPLE__)
+#include <malloc.h>// on a Mac the one in pc/mac
 static inline void* memalign(size_t, size_t bytes) { return malloc(bytes); }// nothing here needs more than 16
 struct mallinfo { int uordblks; };// only written to the log
 static inline struct mallinfo mallinfo(void) { struct mallinfo none = {0}; return none; }

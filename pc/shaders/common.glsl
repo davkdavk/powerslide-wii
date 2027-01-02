@@ -24,6 +24,7 @@ layout(buffer_reference, scalar) readonly buffer Draw {
 	uint64_t far;	// Fars, or 0
 	vec4 daylight;	// with full rays: the sun's colour and strength, and how far the eye opens; 0: the light is as painted
 	vec2 painted;	// how much of the painted light is left then, in the open and under roofs
+	vec3 look;	// the player's own settings, 1 being as it is meant: surface detail, colour, and how bright
 };
 struct Corner { vec3 at; uint colour, normal; vec2 place; };
 layout(buffer_reference, scalar) readonly buffer Corners { Corner c[]; };

@@ -1,4 +1,4 @@
-POWERSLIDE RT for Windows and Linux (test 12)
+POWERSLIDE RT for Windows and Linux (test 13)
 The console version of Powerslide Remake on the PC, drawn with Vulkan and ray tracing.
 
 You need the original game, from GOG or Steam. No part of it is in here.
@@ -35,13 +35,14 @@ KEYS
   Enter, Esc       pick, go back or pause
   Mouse            in the menus: point and click, wheel up and down, right button
                    goes back
-  F10              ray tracing: off, shadows, full
+  F10              between the classic look of 1998 and the remastered one, at any time
   F11              full screen on or off
   F12              save a picture
 An Xbox pad, or any other that SDL knows, works too.
 
 If something goes wrong, powerslide.log beside the program says what happened.
-Settings are in wii_settings.txt and window.txt.
+How the picture looks can be set under Options, Video, or under Video while a race is paused.
+Settings are in wii_settings.txt, video.txt and window.txt.
 
 Powerslide is by Ratbag Games. This comes from Dmitry Polubotko's (dm999)
 Powerslide Remake, https://github.com/dm999/powerslideremake.

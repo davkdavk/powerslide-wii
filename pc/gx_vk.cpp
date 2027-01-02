@@ -138,7 +138,7 @@ namespace
         u32 picture;
         f32 gloss, deep, toSun[3];
         u64 far;
-        f32 daylight[4], painted[2];
+        f32 daylight[4], painted[2], look[3];
     };
     struct Thing { u64 corners, indices; u32 picture, car; f32 light[3]; u32 pad; };
 
@@ -200,6 +200,13 @@ namespace
         {"stunt", {2.1f, 1.15f, 0.6f}, 2.2f, 1.0f, {0.2f, 0.8f}, 1.0f},
         {"", {2.4f, 2.2f, 1.8f}, 1.1f, 0.6f, {0.1f, 0.6f}, 1.0f},
     };
+    f32 sTune[XenosVideo::TuneCount] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    int sRayQuality = 0;
+    // Nothing of this may change while a picture is being drawn: it is asked for here, and startFrame() sees to it.
+    struct Look { int rays; bool bumps, shadows; };
+    Look sAsked = {2, true, true}, sChosen = {2, true, true};
+    bool sClassic = false;
+    f32 exposed() { return powf(4.0f, sTune[XenosVideo::Bright] - 1.0f); }
     Day sDay = kDays[sizeof(kDays) / sizeof(kDays[0]) - 1];
     f32 sGain = 1.0f;// of bounced light: more where the track was painted dark
     std::unordered_map<const Buffer*, List*> sFine;
@@ -220,6 +227,7 @@ namespace
     VkDevice sDevice;
     VkQueue sQueue;
     u32 sFamily = 0;
+    bool sPartly = false;// Vulkan on top of something else, which wants to be told that we know
     VkSurfaceKHR sSurface;
     VkPhysicalDeviceMemoryProperties sMemories;
     VkSampleCountFlags sMostSamples = 1;
@@ -264,7 +272,7 @@ namespace
     f32 sSteps[kTimes] = {};
     u32 sStepFrames = 0;
     // The game takes a step a picture, so a picture that takes too long slows it down. Fewer rays are the lesser evil.
-    u32 sSpare = 0;// 0 all rays, 3 the fewest
+    u32 sSpare = 2;// 0 all rays, 3 the fewest. It hardly shows, so a card has to prove first that it can do more
     f32 sTook = 8000.0f;// us that the card needs for a picture, on average
     u32 sSpareWait = 0;
     void stamp(VkCommandBuffer commands, u32 i) { vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, sFrames[sFrame % kFrames].times, i); }
@@ -816,6 +824,11 @@ namespace
     {
         if(!sOpen || sDrawing)
             return;
+        if(sAsked.rays != sRays)
+            sPastValid = false;
+        sRays = sAsked.rays;
+        sBumps = sAsked.bumps;
+        sSun.on = sAsked.shadows;
         fit();
         ++sFrame;
         Frame& f = frame();
@@ -840,7 +853,9 @@ namespace
                 }
                 sLoad.gpu += took;
                 sTook += (std::min(static_cast<f32>(took), 50000.0f) - sTook) * 0.2f;
-                if(sSpareWait)
+                if(sRayQuality)
+                    sSpare = 4 - sRayQuality;
+                else if(sSpareWait)
                     --sSpareWait;
                 else if((sTook > 13800.0f && sSpare < 3) || (sTook < 7800.0f && sSpare > 0))
                 {
@@ -949,10 +964,14 @@ namespace
         c->far = sFarNow;
         if(sRays > 1)
         {
-            memcpy(c->daylight, sDay.sun, sizeof(sDay.sun));
-            c->daylight[3] = sDay.exposure;
+            for(int k = 0; k < 3; ++k)
+                c->daylight[k] = sDay.sun[k] * sTune[XenosVideo::Sunlight];
+            c->daylight[3] = sDay.exposure * exposed();
             memcpy(c->painted, sDay.painted, sizeof(sDay.painted));
         }
+        c->look[0] = sTune[XenosVideo::Detail];
+        c->look[1] = sTune[XenosVideo::Colour];
+        c->look[2] = exposed();
         if(!findSun(c->toSun))
             for(int k = 0; k < 3; ++k)
                 c->toSun[k] = sState.model[k][1];
@@ -980,7 +999,7 @@ namespace
         d.kind = !texture ? Plain : sState.colourFrom == GX_CC_ZERO ? Mask : sState.twice ? Twice : Picture;
         d.lit = sState.lit;
         d.world = sState.shaded && sState.perspective && texture && sState.colourFrom != GX_CC_ZERO;
-        d.shade = !d.world || !sSun.on ? NoShade : tracing() ? sRays > 1 ? ShineShade : RayShade : sSun.pending ? MapShade : NoShade;
+        d.shade = !d.world ? NoShade : tracing() ? sRays > 1 ? ShineShade : RayShade : sSun.on && sSun.pending ? MapShade : NoShade;
         d.blend = sState.blend;
         d.depthTest = sState.depthTest;
         d.depthWrite = sState.depthTest && sState.depthWrite;
@@ -1586,7 +1605,7 @@ namespace
         const bool full = sRays > 1;
         push.rays[0] = shines && (!full || sDay.sun[0] > 0.0f) ? std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, sSpare > 2 ? 1 : 2) : 0;
         push.rays[1] = sSpare > 2 && full ? 2 : full && !sSpare ? 6 : 4;
-        push.rays[2] = full;
+        push.rays[2] = (full ? 1 : 0) | (sSpare > 1 ? 2 : 0);// 2: only every fourth pixel sends rays in a frame, instead of every other
         const bool light = full;
         push.relit = light ? sGain > 1.7f ? 1 : 2 : 0;// 2: what the lamps give is in the painted light, and they are only for the cars' shadows
         push.rays[3] = static_cast<s32>(sFrame & 63);
@@ -1613,11 +1632,17 @@ namespace
             if(u8* const to = room(sizeof(Head) + most * sizeof(Lamp), 16, lampsAt))
             {
                 Head& head = *reinterpret_cast<Head*>(to);
-                memcpy(head.sun, sDay.sun, sizeof(head.sun));
-                head.sky = sDay.sky;
+                for(int k = 0; k < 3; ++k)
+                    head.sun[k] = sDay.sun[k] * sTune[XenosVideo::Sunlight];
+                head.sky = sDay.sky * sTune[XenosVideo::Skylight];
                 memcpy(head.painted, sDay.painted, sizeof(head.painted));
                 for(size_t i = 0; i < most; ++i)
-                    reinterpret_cast<Lamp*>(to + sizeof(Head))[i] = near[i].second;
+                {
+                    Lamp& l = reinterpret_cast<Lamp*>(to + sizeof(Head))[i];
+                    l = near[i].second;
+                    for(int k = 0; k < 3 && light; ++k)
+                        l.colour[k] *= sTune[XenosVideo::Lamplight];
+                }
                 push.lamps = frame().ring.address + lampsAt;
                 push.lampCount = static_cast<s32>(most);
             }
@@ -1633,6 +1658,13 @@ namespace
         push.tune[1] = 0.58f;
         push.tune[2] = 0.75f;// how dark it gets between near things, and how near that is
         push.tune[3] = 9.0f;
+        for(int k = 0; k < 3; ++k)
+            push.tune[k] = std::min(push.tune[k] * sTune[XenosVideo::Shade], 1.0f);
+        if(push.relit)
+        {
+            push.tune[0] = sTune[XenosVideo::Mirrors];// other things there: see trace.comp
+            push.tune[1] = sTune[XenosVideo::Shade];
+        }
         const VkShaderStageFlags stage = VK_SHADER_STAGE_COMPUTE_BIT;
         const VkDescriptorSet sets[2] = {sSets[sFrame % kFrames], sTraceSets[0]};
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, sTraceLayout, 0, 2, sets, 0, NULL);
@@ -1985,6 +2017,7 @@ namespace
             sCard = cards[c];
             sFamily = family;
             sCanTrace = rays;
+            sPartly = with("VK_KHR_portability_subset");
             sMostSamples = p.limits.framebufferColorSampleCounts & p.limits.framebufferDepthSampleCounts;
             sMostAnisotropy = can.features.samplerAnisotropy ? std::min(p.limits.maxSamplerAnisotropy, 16.0f) : 1.0f;
             sTick = p.limits.timestampPeriod;
@@ -2018,12 +2051,20 @@ namespace
         VkPhysicalDeviceFeatures2 features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &two};
         features.features.samplerAnisotropy = sMostAnisotropy > 1.0f;
         features.features.shaderInt64 = VK_TRUE;
-        const char* const extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+        std::vector<const char*> extensions(1, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        if(sCanTrace)
+        {
+            extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+            extensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+            extensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        }
+        if(sPartly)
+            extensions.push_back("VK_KHR_portability_subset");
         VkDeviceCreateInfo device = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features};
         device.queueCreateInfoCount = 1;
         device.pQueueCreateInfos = &queue;
-        device.enabledExtensionCount = sCanTrace ? 4 : 1;
-        device.ppEnabledExtensionNames = extensions;
+        device.enabledExtensionCount = static_cast<u32>(extensions.size());
+        device.ppEnabledExtensionNames = extensions.data();
         const VkResult made = vkCreateDevice(sCard, &device, NULL, &sDevice);
         if(made != VK_SUCCESS)
         {
@@ -2163,12 +2204,32 @@ namespace XenosVideo
     int antialiasing() { return sAntialiasing; }
     void setAntialiasing(int level) { sAntialiasing = level < 0 ? 0 : level > 2 ? 2 : level; }
 
-    bool realShadows() { return sSun.on; }
-    void setRealShadows(bool on) { sSun.on = on; }
+    float tune(int which) { return sTune[which]; }
+    void setTune(int which, float value) { sTune[which] = std::min(std::max(value, 0.0f), 2.0f); }
+    int rayQuality() { return sRayQuality; }
+    void setRayQuality(int level) { sRayQuality = std::min(std::max(level, 0), 4); }
+
+    // What was chosen waits in here while the classic look is on. Choosing something else ends that.
+    bool realShadows() { return sAsked.shadows; }
+    void setRealShadows(bool on) { setClassic(false); sAsked.shadows = on; }
+    bool classic() { return sClassic; }
+    int chosenRays() { return sClassic ? sChosen.rays : sAsked.rays; }
+    bool chosenBumps() { return sClassic ? sChosen.bumps : sAsked.bumps; }
+    bool chosenShadows() { return sClassic ? sChosen.shadows : sAsked.shadows; }
+    void setClassic(bool on)
+    {
+        if(on == sClassic)
+            return;
+        sClassic = on;
+        if(on)
+            sChosen = sAsked;
+        const Look old = {0, false, false};
+        sAsked = on ? old : sChosen;
+    }
 
     bool canTrace() { return sCanTrace; }
-    int rays() { return sRays; }
-    void setRays(int level) { sRays = level < 0 ? 0 : level > 2 ? 2 : level; }
+    int rays() { return sAsked.rays; }
+    void setRays(int level) { setClassic(false); sAsked.rays = level < 0 ? 0 : level > 2 ? 2 : level; }
 
     void keepOrder(bool keep) { sKeepOrder = keep; }
     void surface(bool sky, float gloss, const char* name, const GXTexObj* texture)
@@ -2180,8 +2241,8 @@ namespace XenosVideo
         sDeep = name && !sky && sCover && sCover->relief ? Bumps::deepOf(name) : 0.0f;
     }
 
-    bool bumps() { return sBumps; }
-    void setBumps(bool on) { sBumps = on; }
+    bool bumps() { return sAsked.bumps; }
+    void setBumps(bool on) { setClassic(false); sAsked.bumps = on; }
 
     void sunShown(float to[3])
     {
@@ -2373,7 +2434,6 @@ namespace XenosVideo
         if(!sWindow || !openCard())
             return false;
         makeEverything();
-        sSun.on = true;
         guMtxIdentity(sState.model);
         sState.compare = GX_LEQUAL;
         sState.depthTest = sState.depthWrite = true;

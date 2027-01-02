@@ -84,10 +84,15 @@ void pcInputEvent(const SDL_Event& event)
         if(event.type == SDL_MOUSEBUTTONDOWN)
         {
             sMouseNext.click |= event.button.button == SDL_BUTTON_LEFT;
+            sMouseNext.held |= event.button.button == SDL_BUTTON_LEFT;
             sMouseNext.back |= event.button.button == SDL_BUTTON_RIGHT;
         }
         break;
     }
+    case SDL_MOUSEBUTTONUP:
+        if(event.button.button == SDL_BUTTON_LEFT)
+            sMouseNext.held = false;
+        break;
     case SDL_MOUSEWHEEL:
         sMouseNext.wheel += event.wheel.y;
         break;

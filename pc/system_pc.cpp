@@ -1,4 +1,4 @@
-// Start up, the window, files, log and messages for Windows and Linux.
+// Start up, the window, files, log and messages for Windows, Linux and macOS.
 #include "../x360/xenos_video.h"
 #include "pc.h"
 
@@ -114,6 +114,7 @@ namespace
     int sWidth = 1280, sHeight = 720;
 
     bool sOwnPointer = false;
+    int sLookNote = 0;// for how many more pictures the name of the look is shown
     void showPointer() { SDL_ShowCursor(sFull || sOwnPointer ? SDL_DISABLE : SDL_ENABLE); }
 
     void saveWindow()
@@ -183,14 +184,19 @@ void pcEvents()
                 setFull(!sFull);
                 continue;
             }
-            if(key == SDLK_F10 && XenosVideo::canTrace())
-                XenosVideo::setRays((XenosVideo::rays() + 1) % 3);
+            if(key == SDLK_F10)
+            {
+                XenosVideo::setClassic(!XenosVideo::classic());
+                sLookNote = 120;
+            }
             if(key == SDLK_F12)
                 sSavePicture = true;
         }
         pcInputEvent(event);
     }
 }
+
+bool pcLookNote() { return sLookNote > 0 && sLookNote-- > 0; }
 
 bool pcWantsPicture() { return sSavePicture; }
 
@@ -235,6 +241,44 @@ namespace XenosVideo
 
 /////////////////////////////////////////////////////////////////////////////
 
+#if defined(__APPLE__)
+// The program is a folder of its own here, PowerslideRT.app. The game's files lie beside it, or in a folder called Powerslide
+// at home: a downloaded program is started from a copy somewhere else until it has been moved, and then sees nothing beside it.
+static void goToGame()
+{
+    std::string inside, beside;
+    if(char* const base = SDL_GetBasePath())
+    {
+        inside = base;
+        SDL_free(base);
+    }
+    const size_t app = inside.rfind(".app/");
+    if(app != std::string::npos)
+    {
+        beside = inside.substr(0, inside.rfind('/', app) + 1);
+        // Vulkan on a Mac is MoltenVK, which comes with the program. Ray tracing is still an experiment there, if it has it at all.
+        setenv("MVK_CONFIG_ENABLE_EXPERIMENTAL_RAY_TRACING", "1", 0);
+        setenv("MVK_CONFIG_LOG_LEVEL", "1", 0);
+        const std::string vulkan = inside.substr(0, app + 5) + "Contents/Frameworks/libMoltenVK.dylib";
+        if(SDL_Vulkan_LoadLibrary(vulkan.c_str()) != 0)
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Powerslide", SDL_GetError(), NULL);
+    }
+    else
+        beside = inside;
+    const std::string home = std::string(getenv("HOME") ? getenv("HOME") : "") + "/Powerslide/";
+    const std::string all[] = {beside, beside + "Powerslide/", home};
+    struct stat info;
+    for(size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i)
+        if(stat((all[i] + "data.pf").c_str(), &info) == 0 && chdir(all[i].c_str()) == 0)
+            return;
+    mkdir(home.c_str(), 0755);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Powerslide",
+        "Copy the files of your Powerslide game (data.pf and the other .pf files) into the folder \"Powerslide\" in your home folder, then start this again. The folder opens now.", NULL);
+    system("open \"$HOME/Powerslide\"");
+    exit(0);
+}
+#endif
+
 extern int powerslide_main();
 
 int main(int count, char** words)
@@ -245,6 +289,9 @@ int main(int count, char** words)
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Powerslide", SDL_GetError(), NULL);
         return 1;
     }
+#if defined(__APPLE__)
+    goToGame();
+#else
     if(char* const base = SDL_GetBasePath())
     {
 #if defined(_WIN32)
@@ -257,6 +304,7 @@ int main(int count, char** words)
 #endif
         SDL_free(base);
     }
+#endif
 #if !defined(_WIN32)
     signal(SIGPIPE, SIG_IGN);// a server that goes away is no reason to stop
 #endif

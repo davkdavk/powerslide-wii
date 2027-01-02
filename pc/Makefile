@@ -1,6 +1,7 @@
 # Powerslide for Linux and Windows. Needs a C++ compiler, python3 and SDL2:
 #   make -C pc                                                                    Linux, with the system's SDL2
 #   make -C pc CXX=x86_64-w64-mingw32-g++ OUT=win_build NAME=PowerslideRT.exe SDL="$(...)" SDL_LIBS="..."
+#   make -C pc CXX="zig c++ -target aarch64-macos.14.0" OUT=mac_build EXTRA=-Imac SDL="-F... -DSDL_..." SDL_LIBS="-F... -framework SDL2"    macOS, with pc/mac/Info.plist
 # It needs glslangValidator and the headers of Vulkan 1.3 too (glslang-tools and libvulkan-dev, or -I in SDL).
 # SDL is what the compiler needs to find its headers, SDL_LIBS what the linker needs.
 SDL      ?= $(shell sdl2-config --cflags)

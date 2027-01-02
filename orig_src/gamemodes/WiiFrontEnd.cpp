@@ -27,7 +27,7 @@
 #endif
 // Shown under the title, so that there is no doubt which one is running. Goes up with every one handed out.
 #if defined(PC)
-#define VERSION "PC RT TEST 12"
+#define VERSION "PC RT TEST 13"
 #elif defined(X360)
 #define VERSION "TEST 11"
 #else
@@ -131,6 +131,12 @@ namespace WiiFrontEnd
         // The original's own.
         void drawPointer()
         {
+            if(pcLookNote())
+            {
+                const char* const look = XenosVideo::classic() ? "CLASSIC" : "REMASTERED";
+                text(Big, 322, 34, 20, look, 0x000000C0, Center);
+                text(Big, 320, 32, 20, look, kOrange, Center);
+            }
             Image* const arrow = pcMouse().shown && !sSpots.empty() ? load("gameshell/cursor.bmp", CornerKey) : NULL;
             pcPointer(arrow != NULL);
             if(!arrow)
@@ -355,6 +361,10 @@ namespace WiiFrontEnd
         };
         Running sRunning = {false, 0, 0, ""};
 
+#if defined(PC)
+        void loadVideo();
+        void saveVideo();
+#endif
         void saveChoice(const Choice& c, const std::vector<std::string>& drivers)
         {
             FILE* f = fopen(kSettingsFile, "wb");
@@ -363,9 +373,14 @@ namespace WiiFrontEnd
             fprintf(f, "%s\n%s\n%d %d %d %d %d\n", kTracks[c.track].name, drivers[c.driver].c_str(), c.level, c.opponents, c.laps, c.gears, c.units);
             fprintf(f, "%d %s\n", c.champLevel, drivers[c.champDriver].c_str());
 #if defined(X360)
-            fprintf(f, "antialiasing %d\nshadows %d\n", XenosVideo::antialiasing(), XenosVideo::realShadows() ? 1 : 0);
 #if defined(PC)
-            fprintf(f, "rays %d\nbumps %d\n", XenosVideo::rays(), XenosVideo::bumps() ? 1 : 0);
+            const bool kShadowsNow = XenosVideo::chosenShadows();
+#else
+            const bool kShadowsNow = XenosVideo::realShadows();
+#endif
+            fprintf(f, "antialiasing %d\nshadows %d\n", XenosVideo::antialiasing(), kShadowsNow ? 1 : 0);
+#if defined(PC)
+            fprintf(f, "rays %d\nbumps %d\nclassic %d\n", XenosVideo::chosenRays(), XenosVideo::chosenBumps() ? 1 : 0, XenosVideo::classic() ? 1 : 0);
 #endif
 #else
             fprintf(f, "antialiasing %d\n", WiiGX::Renderer::smooth() ? 1 : 0);
@@ -412,6 +427,9 @@ namespace WiiFrontEnd
                     XenosVideo::setRays(v[0]);
                 if(fscanf(f, " bumps %d", &v[0]) == 1)
                     XenosVideo::setBumps(v[0] != 0);
+                if(fscanf(f, " classic %d", &v[0]) == 1)
+                    XenosVideo::setClassic(v[0] != 0);
+                loadVideo();
 #endif
 #else
                 if(fscanf(f, " antialiasing %d", &v[0]) == 1)
@@ -716,6 +734,145 @@ namespace WiiFrontEnd
             part(l[2], x + 248 * s, 0, 120 * s, 128 * s, 1 / 255.0f, 0, 240 / 255.0f, 1);
         }
 
+#if defined(PC)
+        // How the picture looks, with the track behind it while a race stands still. True when the player is done.
+        bool sVideo = false;
+        int sVideoRow = 0;
+        const char* const kVideoFile = "sd:/video.txt";
+        const char* const kTunes[XenosVideo::TuneCount] = {"BRIGHTNESS", "SUNLIGHT", "SKY LIGHT", "LAMPS", "SHADOWS", "REFLECTIONS", "SURFACE DETAIL", "COLOUR"};
+
+        void saveVideo()
+        {
+            FILE* const f = fopen(kVideoFile, "wb");
+            if(!f)
+                return;
+            fprintf(f, "antialiasing %d\nshadows %d\nrays %d\nbumps %d\nclassic %d\nquality %d\ntune", XenosVideo::antialiasing(), XenosVideo::chosenShadows() ? 1 : 0,
+                XenosVideo::chosenRays(), XenosVideo::chosenBumps() ? 1 : 0, XenosVideo::classic() ? 1 : 0, XenosVideo::rayQuality());
+            for(int i = 0; i < XenosVideo::TuneCount; ++i)
+                fprintf(f, " %d", static_cast<int>(XenosVideo::tune(i) * 100.0f + 0.5f));
+            fprintf(f, "\n");
+            fclose(f);
+        }
+
+        void loadVideo()
+        {
+            FILE* const f = fopen(kVideoFile, "rb");
+            if(!f)
+                return;
+            int v[6];
+            if(fscanf(f, " antialiasing %d shadows %d rays %d bumps %d classic %d quality %d tune", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6)
+            {
+                XenosVideo::setAntialiasing(v[0]);
+                XenosVideo::setRealShadows(v[1] != 0);
+                XenosVideo::setRays(v[2]);
+                XenosVideo::setBumps(v[3] != 0);
+                XenosVideo::setClassic(v[4] != 0);
+                XenosVideo::setRayQuality(v[5]);
+                for(int i = 0; i < XenosVideo::TuneCount && fscanf(f, "%d", &v[0]) == 1; ++i)
+                    XenosVideo::setTune(i, v[0] / 100.0f);
+            }
+            fclose(f);
+        }
+
+        bool drawVideo(const WiiInput::Controls& c, bool title = true)
+        {
+            enum Row { Look, Rays, Quality, Smooth, Shadows, Surface, Tunes, Reset = Tunes + XenosVideo::TuneCount, Done, Rows };
+            const float left = 338.0f, right = 630.0f, top = 34.0f, step = 21.5f, barLeft = 478.0f, barWidth = 112.0f;
+            const bool held = pcMouse().held;
+            static int sDragged = -1;
+            pointed(sVideoRow, Rows);
+            if(c.up || c.down)
+            {
+                sVideoRow = cycle(sVideoRow, c.down ? 1 : -1, 0, Rows - 1);
+                WiiSound::play(WiiSound::MenuMove);
+            }
+            const int tune = sVideoRow - Tunes;
+            const bool slider = tune >= 0 && tune < XenosVideo::TuneCount;
+            // The bar follows the mouse for as long as the button is down, wherever it goes.
+            if(!held)
+                sDragged = -1;
+            else if(pcMouse().click && slider && mouseIn(barLeft - 6, top + sVideoRow * step - 3, barWidth + 12, step))
+                sDragged = tune;
+            int by = c.right ? 1 : c.left ? -1 : 0;
+            bool done = c.back || c.pause;
+            if(sDragged >= 0)
+                XenosVideo::setTune(sDragged, floorf((pcMouse().x * 640.0f - barLeft) / barWidth * 40.0f + 0.5f) / 20.0f);
+            else if(c.accept && sVideoRow == Done)
+                done = true;
+            else if(c.accept && sVideoRow == Reset)
+            {
+                for(int i = 0; i < XenosVideo::TuneCount; ++i)
+                    XenosVideo::setTune(i, 1.0f);
+                WiiSound::play(WiiSound::MenuPick);
+            }
+            else if(slider && by)
+                XenosVideo::setTune(tune, floorf(XenosVideo::tune(tune) * 20.0f + 0.5f + by) / 20.0f);
+            else if(!slider && sVideoRow < Tunes && (by || c.accept))
+            {
+                by = by ? by : 1;
+                switch(sVideoRow)
+                {
+                case Look: XenosVideo::setClassic(!XenosVideo::classic()); break;
+                case Rays: if(XenosVideo::canTrace()) XenosVideo::setRays(cycle(XenosVideo::rays(), by, 0, 2)); break;
+                case Quality: XenosVideo::setRayQuality(cycle(XenosVideo::rayQuality(), by, 0, 4)); break;
+                case Smooth: XenosVideo::setAntialiasing(cycle(XenosVideo::antialiasing(), by, 0, 2)); break;
+                case Shadows: if(!XenosVideo::rays()) XenosVideo::setRealShadows(!XenosVideo::realShadows()); break;
+                case Surface: XenosVideo::setBumps(!XenosVideo::bumps()); break;
+                }
+                WiiSound::play(WiiSound::MenuMove);
+            }
+
+            rect(left - 10, title ? top - 28 : top - 6, right - left + 18, Rows * step + (title ? 30 : 8), 0x000000B0);
+            if(title)
+                text(Big, left, top - 22, 17, "VIDEO", kOrange);
+            static const char* const kQualities[] = {"AUTO", "LOW", "MEDIUM", "HIGH", "BEST"};
+            const int rays = XenosVideo::rays();
+            for(int i = 0; i < Rows; ++i)
+            {
+                const float y = top + i * step;
+                const bool over = i == sVideoRow;
+                // What has nothing to work on without rays, or without all of them.
+                const int which = i - Tunes;
+                const bool able = i == Quality ? rays > 0 : i == Shadows ? rays == 0 : which < 0 || i >= Reset ? true : which == XenosVideo::Sunlight || which == XenosVideo::Skylight ||
+                    which == XenosVideo::Lamplight || which == XenosVideo::Mirrors ? rays > 1 : rays > 0;
+                const u32 colour = over ? kOrange : able ? kWhite : 0x807870FFu;
+                spot(left - 8, y - 3, right - left + 14, step, i, which >= 0 && i < Reset ? SpotOnly : SpotRow);
+                if(i == Reset || i == Done)
+                {
+                    text(Big, left, y, 14, i == Reset ? "ALL SLIDERS TO 100" : "DONE", colour);
+                    continue;
+                }
+                text(Small, left, y + 1, 13, which >= 0 ? kTunes[which] : i == Look ? "GRAPHICS" : i == Rays ? "RAY TRACING" : i == Quality ? "RAY QUALITY" : i == Smooth ? "ANTIALIASING" :
+                    i == Shadows ? "CAR SHADOWS" : "TRACK SURFACE", colour);
+                if(which < 0)
+                {
+                    const std::string value = i == Look ? XenosVideo::classic() ? "CLASSIC" : "REMASTERED" : i == Rays ? !XenosVideo::canTrace() ? "NO CARD" : rays == 0 ? "OFF" : rays == 1 ? "SHADOWS" : "FULL" :
+                        i == Quality ? kQualities[XenosVideo::rayQuality()] : i == Smooth ? XenosVideo::antialiasing() == 0 ? "OFF" : XenosVideo::antialiasing() == 1 ? "2X" : "4X" :
+                        i == Shadows ? rays ? "RAY TRACED" : XenosVideo::realShadows() ? "REAL" : "SIMPLE" : XenosVideo::bumps() ? "BUMPY" : "FLAT";
+                    text(Big, (barLeft + right) / 2, y, 14, value, colour, Center);
+                    if(over)
+                    {
+                        text(Big, barLeft, y, 14, "<", kOrange, Left);
+                        text(Big, right, y, 14, ">", kOrange, Right);
+                    }
+                    continue;
+                }
+                const float value = XenosVideo::tune(which);
+                rect(barLeft, y + 5, barWidth, 5, 0x00000080u | 0x60606000u);
+                rect(barLeft, y + 5, barWidth * value / 2.0f, 5, colour);
+                rect(barLeft + barWidth / 2 - 0.5f, y + 2, 1, 11, 0xFFFFFF60);
+                rect(barLeft + barWidth * value / 2.0f - 2.5f, y + 1, 5, 13, colour);
+                text(Small, right, y + 1, 12, number(static_cast<int>(value * 100.0f + 0.5f)), colour, Right);
+            }
+            if(done)
+            {
+                WiiSound::play(WiiSound::MenuPick);
+                saveVideo();
+            }
+            return done;
+        }
+#endif
+
         bool drawPause(GameState& gs, const WiiInput::Controls& c)
         {
             // A trial ends when the player says so. A championship race left early counts as last place.
@@ -730,29 +887,47 @@ namespace WiiFrontEnd
                 {Nothing, Restart, LeaveRace, GiveUp},
                 {Nothing, LeaveRace, BackToMenu, QuitGame}};
             const int kind = sMode == ModeRaceTimetrial ? 1 : sMode == ModeRaceChampionship ? 2 : sMode == ModeRaceMulti ? 3 : 0;
+#if defined(PC)
+            if(sVideo)
+            {
+                sVideo = !drawVideo(c);
+                return false;
+            }
+            const char* const rows[] = {allRows[kind][0], allRows[kind][1], allRows[kind][2], allRows[kind][3], "VIDEO"};
+            const Action actions[] = {allActions[kind][0], allActions[kind][1], allActions[kind][2], allActions[kind][3], Nothing};
+            const int count = 5;
+            const float step = 35.0f;
+#else
             const char* const* rows = allRows[kind];
+            const Action* const actions = allActions[kind];
+            const int count = 4;
+            const float step = 42.0f;
+#endif
             rect(0, 0, 640, 480, 0x00000080);
             image(load("misc/paused_bg.tga"), 215, 78, 210, 250);
             text(Big, 320, 96, 26, kind == 3 ? "RACE ON" : "PAUSED", 0x1A1208FF, Center);
-            for(int i = 0; i < 4; ++i)
+            for(int i = 0; i < count; ++i)
             {
-                const float y = 146 + i * 42.0f;
+                const float y = (count > 4 ? 138 : 146) + i * step;
                 if(i == sPauseRow)
                     rect(231, y - 8, 178, 36, 0x1A1208FF);
-                spot(231, y - 11, 178, 42, i);
+                spot(231, y - 11, 178, step, i);
                 text(Big, 320, y, 19, rows[i], i == sPauseRow ? kOrange : 0x3A2A10FF, Center);
             }
-            drawPointer();
-            pointed(sPauseRow, 4);
+            pointed(sPauseRow, count);
             if(c.up || c.down)
             {
-                sPauseRow = cycle(sPauseRow, c.down ? 1 : -1, 0, 3);
+                sPauseRow = cycle(sPauseRow, c.down ? 1 : -1, 0, count - 1);
                 WiiSound::play(WiiSound::MenuMove);
             }
             if(c.accept)
             {
                 WiiSound::play(WiiSound::MenuPick);
-                sAction = allActions[kind][sPauseRow];
+                sAction = actions[sPauseRow];
+#if defined(PC)
+                sVideo = sPauseRow == 4;
+                sVideoRow = 0;
+#endif
             }
             return c.pause || c.back || (c.accept && sPauseRow == 0);
         }
@@ -1225,7 +1400,10 @@ namespace WiiFrontEnd
         WiiUI::begin();
 #if defined(PC)
         if(!gs.isGamePaused() && !sOnline.menu)
+        {
             pcPointer(false);
+            sVideo = false;
+        }
 #endif
 #if defined(POWERSLIDE_ONLINE)
         if(online)
@@ -1301,6 +1479,9 @@ namespace WiiFrontEnd
                 sPauseRow = 0;
             }
         }
+#if defined(PC)
+        drawPointer();
+#endif
     }
 
     Action takeAction()

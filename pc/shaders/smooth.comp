@@ -43,8 +43,10 @@ void main()
 	vec4 bounce = vec4(0.0);
 	vec3 round = vec3(0.0);
 	float all = 0.0, count = 0.0;
-	for(int y = -2; y <= 2; ++y)
-		for(int x = -2; x <= 2; ++x)
+	// The wide steps at the end have little left to do, and take nine looks where the others take 25.
+	int reach = push.only != 0 ? 1 : 2;
+	for(int y = -reach; y <= reach; ++y)
+		for(int x = -reach; x <= reach; ++x)
 		{
 			ivec2 there = at + ivec2(x, y) * push.step_;
 			if(any(lessThan(there, ivec2(0))) || any(greaterThanEqual(there, size)))

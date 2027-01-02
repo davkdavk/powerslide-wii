@@ -60,20 +60,40 @@ float grain(ivec3 p)
 	h = (h ^ (h >> 13)) * 1274126177u;
 	return float((h ^ (h >> 16)) & 0xFFFFu) / 65535.0;
 }
-float noise(vec3 p)
+// The noise, and in yzw how it goes up with each side of p. (Worked out with it: asking for its neighbours too would cost four times as much.)
+vec4 noise(vec3 p)
 {
 	ivec3 i = ivec3(floor(p));
-	vec3 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(mix(grain(i), grain(i + ivec3(1, 0, 0)), f.x), mix(grain(i + ivec3(0, 1, 0)), grain(i + ivec3(1, 1, 0)), f.x), f.y),
-		mix(mix(grain(i + ivec3(0, 0, 1)), grain(i + ivec3(1, 0, 1)), f.x), mix(grain(i + ivec3(0, 1, 1)), grain(i + ivec3(1, 1, 1)), f.x), f.y), f.z);
+	vec3 f = fract(p), u = f * f * (3.0 - 2.0 * f), du = 6.0 * f * (1.0 - f);
+	float a = grain(i), b = grain(i + ivec3(1, 0, 0)), c = grain(i + ivec3(0, 1, 0)), d = grain(i + ivec3(1, 1, 0));
+	float e = grain(i + ivec3(0, 0, 1)), g = grain(i + ivec3(1, 0, 1)), h = grain(i + ivec3(0, 1, 1)), k = grain(i + ivec3(1, 1, 1));
+	float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + h, k6 = a - b - e + g, k7 = -a + b + c - d + e - g - h + k;
+	return vec4(a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z,
+		du * (vec3(k1, k2, k3) + u.yzx * vec3(k4, k5, k6) + u.zxy * vec3(k6, k4, k5) + k7 * u.yzx * u.zxy));
 }
 // The grain that the pictures of 1998 are too coarse for: fine on roads, and softly uneven where the ground is loose.
-// Each size goes before it gets smaller than a pixel.
-float grit(vec3 p, vec3 much)
+// Each size goes before it gets smaller than a pixel. And in yzw how it goes up.
+vec4 grit(vec3 p, vec3 much)
 {
-	return (noise(p * 13.0) - 0.5) * 0.022 * much.x + (noise(p * 7.1 + 3.7) - 0.5) * 0.030 * much.y
-		+ ((noise(p * 3.3 + 9.1) - 0.5) * 0.045 + (noise(p.zxy * 1.7 + 1.3) - 0.5) * 0.06) * much.z;
+	vec4 sum = vec4(0.0), n;
+	if(much.x > 0.0)
+	{
+		n = noise(p * 13.0);
+		sum += vec4(n.x - 0.5, n.yzw * 13.0 * 0.85) * 0.022 * much.x;
+	}
+	if(much.y > 0.0)
+	{
+		n = noise(p * 7.1 + 3.7);
+		sum += vec4(n.x - 0.5, n.yzw * 7.1 * 0.95) * 0.030 * much.y;
+	}
+	if(much.z > 0.0)
+	{
+		n = noise(p * 3.3 + 9.1);
+		sum += vec4(n.x - 0.5, n.yzw * 3.3) * 0.045 * much.z;
+		n = noise(p.zxy * 1.7 + 1.3);
+		sum += vec4(n.x - 0.5, n.zwy * 1.7) * 0.06 * much.z;
+	}
+	return sum;
 }
 
 // A picture's brightness, no finer than level. Close up a smooth curve goes through its pixels (a cubic B-spline out of four
@@ -118,9 +138,9 @@ void uneven(float much)
 	{
 		vec3 sizes = clamp(1.6 - pixel / vec3(0.032, 0.058, 0.125), 0.0, 1.0);
 		sizes.z *= smoothstep(0.24, 0.45, push.draw.deep);
-		const float e = 0.03;
-		g_fine = grit(v_place3, sizes);
-		vec3 g = (vec3(grit(v_place3 + vec3(e, 0.0, 0.0), sizes), grit(v_place3 + vec3(0.0, e, 0.0), sizes), grit(v_place3 + vec3(0.0, 0.0, e), sizes)) - g_fine) / e;
+		vec4 fine = grit(v_place3, sizes);
+		vec3 g = fine.yzw;
+		g_fine = fine.x;
 		slope += vec3(dot(push.draw.view[0].xyz, g), dot(push.draw.view[1].xyz, g), dot(push.draw.view[2].xyz, g)) * much;
 	}
 	slope -= n * dot(n, slope);
@@ -132,7 +152,7 @@ void uneven(float much)
 // How much more or less light that gets than a smooth surface would.
 float relief()
 {
-	uneven(0.85);
+	uneven(0.85 * push.draw.look.x);
 	vec3 n = facing_(v_at, v_normal, dFdx(v_at), dFdy(v_at)), sun = normalize(push.draw.toSun);
 	return (1.0 + g_fine * 2.0) * clamp(1.0 + 1.3 * (dot(g_turned, sun) - dot(n, sun)), 0.4, 1.7);
 }
@@ -162,7 +182,7 @@ void main()
 			return;
 		}
 		if(KIND == 1 && push.draw.deep > 0.05)
-			uneven(0.5);
+			uneven(0.5 * push.draw.look.x);
 		vec3 n = KIND == 2 ? normalize(v_normal) : facing_(v_at, v_normal, dFdx(v_at), dFdy(v_at));
 		vec3 turned = dot(g_turned, g_turned) > 0.5 ? g_turned : n;
 		ivec2 at = found();
@@ -179,7 +199,7 @@ void main()
 		if(KIND == 2 && push.draw.gloss <= 0.0)	// not the wheels
 		{
 			float edge = pow(1.0 - clamp(abs(dot(n, eye)), 0.0, 1.0), 4.0), paint = clamp(dot(bare, vec3(0.6)) + 0.1, 0.1, 1.0);
-			lit += shown.rgb * (0.07 + 0.6 * edge) * paint;
+			lit += shown.rgb * shown.a * (0.07 + 0.6 * edge) * paint;
 			lit += sun * pow(max(dot(reflect(eye, n), toSun), 0.0), 90.0) * 1.5 * paint * smoothstep(0.12, 0.45, dot(bare, vec3(0.333)));	// the sun itself in the paint
 		}
 		else if(KIND != 2)
@@ -187,7 +207,7 @@ void main()
 		// As film takes it (K. Narkowicz's fit of the ACES curve): bright things keep their colour, and dark ones their depth.
 		vec3 x = lit * push.draw.daylight.a;
 		x = clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-		x = mix(vec3(dot(x, vec3(0.25, 0.6, 0.15))), x, 0.96);
+		x = clamp(mix(vec3(dot(x, vec3(0.25, 0.6, 0.15))), x, 0.96 * push.draw.look.y), 0.0, 1.0);
 		c.rgb = pow(x, vec3(1.0 / 2.2));
 	}
 	else if(SHADE == 2)
@@ -216,6 +236,7 @@ void main()
 		}
 		else
 			c.rgb *= l.x * l.y;
+		c.rgb = max(mix(vec3(dot(c.rgb, vec3(0.25, 0.6, 0.15))), c.rgb, push.draw.look.y), vec3(0.0)) * pow(push.draw.look.z, 0.5);
 	}
 	o_colour = vec4(mix(c.rgb, v_fog.rgb, clamp(v_fog.a, 0.0, 1.0)), c.a);
 }
