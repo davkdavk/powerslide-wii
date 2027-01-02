@@ -113,7 +113,7 @@ namespace
     bool sFull = true, sSavePicture = false;
     int sWidth = 1280, sHeight = 720;
 
-    bool sOwnPointer = false;
+    bool sOwnPointer = false, sTesting = false;
     int sLookNote = 0;// for how many more pictures the name of the look is shown
     void showPointer() { SDL_ShowCursor(sFull || sOwnPointer ? SDL_DISABLE : SDL_ENABLE); }
 
@@ -234,7 +234,8 @@ namespace XenosVideo
         if(sWindow)
             SDL_HideWindow(sWindow);
         SDL_ShowCursor(SDL_ENABLE);
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Powerslide", message, NULL);
+        if(!sTesting)
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Powerslide", message, NULL);
         exit(1);
     }
 }
@@ -244,7 +245,7 @@ namespace XenosVideo
 #if defined(__APPLE__)
 // The program is a folder of its own here, PowerslideRT.app. The game's files lie beside it, or in a folder called Powerslide
 // at home: a downloaded program is started from a copy somewhere else until it has been moved, and then sees nothing beside it.
-static void goToGame()
+static void goToGame(bool test)
 {
     std::string inside, beside;
     if(char* const base = SDL_GetBasePath())
@@ -271,6 +272,8 @@ static void goToGame()
     for(size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i)
         if(stat((all[i] + "data.pf").c_str(), &info) == 0 && chdir(all[i].c_str()) == 0)
             return;
+    if(test)
+        return;
     mkdir(home.c_str(), 0755);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Powerslide",
         "Copy the files of your Powerslide game (data.pf and the other .pf files) into the folder \"Powerslide\" in your home folder, then start this again. The folder opens now.", NULL);
@@ -290,7 +293,7 @@ int main(int count, char** words)
         return 1;
     }
 #if defined(__APPLE__)
-    goToGame();
+    goToGame(count > 1 && !strcmp(words[1], "-selftest"));
 #else
     if(char* const base = SDL_GetBasePath())
     {
@@ -324,7 +327,15 @@ int main(int count, char** words)
     for(int i = 1; i < count; ++i)
         if(!strcmp(words[i], "-window"))
             sFull = false;
+    const bool test = sTesting = count > 1 && !strcmp(words[1], "-selftest");
+    if(test)
+        sFull = false;
     if(!XenosVideo::open())
         XenosVideo::stop("This version needs a graphics card and driver with Vulkan 1.3. Updating the driver may help.");
+    if(test)
+    {
+        XenosVideo::selfTest();
+        return 0;
+    }
     return powerslide_main();
 }

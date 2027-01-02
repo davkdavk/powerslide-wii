@@ -26,6 +26,7 @@ namespace XenosVideo
     void castShadow(const void* list, const f32 light[3][4]);
     void shade();// what is drawn next, till the next GX_ClearVtxDesc(), lies in the cars' shadows
 #if defined(PC)
+    void selfTest();
     bool canTrace();// the card traces rays
     int rays();// 0 none, 1 shadows, 2 all there is
     void setRays(int level);

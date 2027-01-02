@@ -227,6 +227,7 @@ namespace
     VkDevice sDevice;
     VkQueue sQueue;
     u32 sFamily = 0;
+    u32 sMostPictures = kMaxPictures;// fewer where the card cannot have that many at once
     bool sPartly = false;// Vulkan on top of something else, which wants to be told that we know
     VkSurfaceKHR sSurface;
     VkPhysicalDeviceMemoryProperties sMemories;
@@ -2035,6 +2036,13 @@ namespace
             vkGetPhysicalDeviceProperties2(sCard, &about2);
             sScratchAlign = std::max(rays.minAccelerationStructureScratchOffsetAlignment, 1u);
         }
+        VkPhysicalDeviceVulkan12Properties most = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+        VkPhysicalDeviceProperties2 about3 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &most};
+        vkGetPhysicalDeviceProperties2(sCard, &about3);
+        const u32 room = std::min(std::min(most.maxPerStageDescriptorUpdateAfterBindSamplers, most.maxPerStageDescriptorUpdateAfterBindSampledImages),
+            std::min(most.maxDescriptorSetUpdateAfterBindSamplers, most.maxDescriptorSetUpdateAfterBindSampledImages));
+        sMostPictures = std::min(kMaxPictures, room > 24 ? room - 8 : 16u);
+        SYS_Report("video: room for %u pictures", sMostPictures);
         const f32 one = 1.0f;
         VkDeviceQueueCreateInfo queue = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         queue.queueFamilyIndex = sFamily;
@@ -2119,7 +2127,7 @@ namespace
         sNearest = sSamplers[2][0][0];
 
         const VkShaderStageFlags all = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-        const VkDescriptorSetLayoutBinding bindings[6] = {{5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, all, NULL}, {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxPictures, all, NULL}, {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, all, NULL},
+        const VkDescriptorSetLayoutBinding bindings[6] = {{5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, all, NULL}, {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sMostPictures, all, NULL}, {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, all, NULL},
             {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, all, NULL}, {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, all, NULL}, {3, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, all, NULL}};
         const VkDescriptorBindingFlags flag = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT, flags[6] = {flag, flag, flag, flag, flag, flag};
         VkDescriptorSetLayoutBindingFlagsCreateInfo extra = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, NULL, sCanTrace ? 6u : 5u, flags};
@@ -2137,7 +2145,7 @@ namespace
         info.pPushConstantRanges = &traced;
         check(vkCreatePipelineLayout(sDevice, &info, NULL, &sTraceLayout), "layout");
 
-        const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (kMaxPictures + 4) * kFrames}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 27}, {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kFrames}};
+        const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, (sMostPictures + 4) * kFrames}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 27}, {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kFrames}};
         VkDescriptorPoolCreateInfo pool = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT, kFrames + 3, sCanTrace ? 3u : 2u, sizes};
         check(vkCreateDescriptorPool(sDevice, &pool, NULL, &sPool), "pool");
         for(u32 i = 0; i < kFrames + 3; ++i)
@@ -2145,7 +2153,7 @@ namespace
             VkDescriptorSetAllocateInfo one = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, sPool, 1, i < kFrames ? &sLayout : &sComputeLayout};
             check(vkAllocateDescriptorSets(sDevice, &one, i < kFrames ? &sSets[i] : &sTraceSets[i - kFrames]), "set");
         }
-        for(u32 i = kMaxPictures; i-- > 0;)
+        for(u32 i = sMostPictures; i-- > 0;)
             sFreeSlots.push_back(i);
 
         const VkCommandPoolCreateInfo commands = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, sFamily};
@@ -2424,6 +2432,25 @@ namespace XenosVideo
     {
         startFrame();
         sState.shaded = true;
+    }
+
+    // Makes all there is to draw and trace with, which is where another system's Vulkan would fail. For -selftest, which needs no game files.
+    void selfTest()
+    {
+        for(u32 samples = 1; samples <= 4; samples *= 4)
+            for(u32 i = 0; i < 48; ++i)
+            {
+                const u32 shade = i / 6 % 4, choices[4] = {i % 2, i / 2 % 3, std::min(shade, 2u), shade == ShineShade};
+                if(shade < RayShade || sCanTrace)
+                    makePipeline(sSceneVertex, sScenePixel, choices, i / 24 != 0, samples, VK_FORMAT_R8G8B8A8_UNORM);
+            }
+        for(u32 lit = 0; lit < 2; ++lit)
+        {
+            depthPipeline(lit != 0);
+            if(sCanTrace)
+                firstPipeline(lit != 0);
+        }
+        SYS_Report("selftest: passed, ray tracing %s", sCanTrace ? "yes" : "no");
     }
 
     bool open()

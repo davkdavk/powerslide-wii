@@ -1,0 +1,84 @@
+# Powerslide RT for Macs with Apple silicon. Started by hand, or by a change to this file.
+# Ray tracing needs a MoltenVK that is still being worked on (pull request 2771 there), so that is built here as well.
+name: mac
+on:
+  workflow_dispatch:
+  push:
+    branches: [x360]
+    paths: ['.github/workflows/mac.yml', 'pc/mac/**']
+permissions:
+  contents: read
+env:
+  MOLTENVK: c7496b0482c1dcf349001b335207001d647b3308
+  SDL: 2.32.10
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: kept
+        with:
+          path: mvk
+          key: moltenvk-${{ env.MOLTENVK }}
+      - name: MoltenVK with ray tracing
+        if: steps.kept.outputs.cache-hit != 'true'
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: |
+          set -eo pipefail
+          git init -q src && cd src
+          git remote add origin https://github.com/KhronosGroup/MoltenVK
+          git fetch -q --depth 1 origin "$MOLTENVK" && git checkout -q FETCH_HEAD
+          ./fetchDependencies --macos > ../fetch.log 2>&1 || { tail -40 ../fetch.log; exit 1; }
+          make macos > ../make.log 2>&1 || { grep -E "error:" ../make.log | head -30; tail -40 ../make.log; exit 1; }
+          cd ..
+          mkdir -p mvk
+          lib=$(find src/Package -name libMoltenVK.dylib | grep -i macos | head -1); echo "$lib"; lipo -info "$lib"
+          lipo "$lib" -thin arm64 -output mvk/libMoltenVK.dylib || cp "$lib" mvk/libMoltenVK.dylib
+          cp src/LICENSE mvk/LICENSE-MoltenVK.txt
+          cp -R src/External/Vulkan-Headers/include mvk/include
+      - name: The game
+        run: |
+          set -eo pipefail
+          brew install -q glslang >/dev/null
+          curl -fsSL -o sdl.dmg "https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL2-$SDL.dmg"
+          hdiutil attach -quiet -mountpoint sdlmount sdl.dmg
+          cp -R sdlmount/SDL2.framework . && hdiutil detach -quiet sdlmount
+          make -k -C pc -j4 CXX="clang++ -arch arm64 -mmacosx-version-min=14.0" OUT=mac_build EXTRA=-Imac \
+            SDL="-I$PWD/mvk/include -I$PWD/SDL2.framework/Headers" SDL_LIBS="-F$PWD -framework SDL2" \
+            LINK="-Wl,-rpath,@executable_path/../Frameworks" > game.log 2>&1 || { grep -E "error|ndefined|referenced" game.log | sort | uniq -c | head -60; exit 1; }
+      - name: Put together
+        run: |
+          set -eo pipefail
+          app=out/PowerslideRT.app/Contents
+          mkdir -p $app/MacOS $app/Frameworks $app/Resources
+          cp pc/mac/Info.plist $app/
+          cp pc/mac_build/PowerslideRT $app/MacOS/ && strip -S $app/MacOS/PowerslideRT
+          cp -R SDL2.framework $app/Frameworks/
+          cp mvk/libMoltenVK.dylib $app/Frameworks/
+          cp mvk/LICENSE-MoltenVK.txt $app/Resources/
+          cp pc/mac/README.txt out/
+          codesign --force --deep -s - out/PowerslideRT.app
+          codesign --verify --deep --strict out/PowerslideRT.app
+          otool -L $app/MacOS/PowerslideRT
+          ditto -c -k out PowerslideRT-Mac.zip
+      - name: Self-check
+        run: |
+          cd out
+          for rays in 1 0; do
+            echo "== experimental ray tracing $rays"
+            MVK_CONFIG_ENABLE_EXPERIMENTAL_RAY_TRACING=$rays MVK_CONFIG_LOG_LEVEL=2 perl -e 'alarm 240; exec @ARGV' \
+              ./PowerslideRT.app/Contents/MacOS/PowerslideRT -selftest > ../check$rays.log 2>&1; echo "ended with $?"
+            grep -vE "^\s+VK_|^\[mvk-info\]" ../check$rays.log | tail -60
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PowerslideRT-Mac
+          path: |
+            PowerslideRT-Mac.zip
+            check*.log
+            game.log
+          if-no-files-found: warn
