@@ -27,7 +27,7 @@
 #endif
 // Shown under the title, so that there is no doubt which one is running. Goes up with every one handed out.
 #if defined(PC)
-#define VERSION "PC RT TEST 10"
+#define VERSION "PC RT TEST 11"
 #elif defined(X360)
 #define VERSION "TEST 11"
 #else
@@ -86,12 +86,76 @@ namespace WiiFrontEnd
         size_t sScriptPos = 0;
         int sScriptWait = 0;
 
+        // Where the mouse of the PC version can point: put down as a screen is drawn, and asked when the next one is.
+        enum SpotKind { SpotRow, SpotLess, SpotMore, SpotOnly, SpotPage };// pick a row, change its value, only point at it, go to a page
+        bool sClicked = false;// on the row of sPoint
+        int sPoint = -1, sPointPage = -1;// what it points at, if it has moved there, and the page whose icon was clicked
+#if defined(PC)
+        struct Spot { float x, y, w, h; int row; SpotKind kind; };
+        std::vector<Spot> sSpots;
+        void spot(float x, float y, float w, float h, int row, SpotKind kind = SpotRow)
+        {
+            const Spot s = {x, y, w, h, row, kind};
+            sSpots.push_back(s);
+        }
+        void noSpots() { sSpots.clear(); }
+
+        void askMouse(WiiInput::Controls& c)
+        {
+            const PcMouse& mouse = pcMouse();
+            const float x = mouse.x * 640.0f, y = mouse.y * 480.0f;
+            const Spot* at = NULL;
+            for(size_t i = 0; i < sSpots.size(); ++i)
+                if(x >= sSpots[i].x && x < sSpots[i].x + sSpots[i].w && y >= sSpots[i].y && y < sSpots[i].y + sSpots[i].h)
+                    at = &sSpots[i];// what was drawn last is on top
+            if(at && at->kind != SpotPage && (mouse.moved || mouse.click))
+                sPoint = at->row;
+            if(mouse.click)
+            {
+                if(at && at->kind == SpotPage) sPointPage = at->row;
+                else if(at && at->kind == SpotLess) c.left = true;
+                else if(at && at->kind == SpotMore) c.right = true;
+                else if(at ? at->kind == SpotRow : sSpots.empty()) c.accept = sClicked = true;
+            }
+            c.back |= mouse.back;
+            c.up |= mouse.wheel > 0;
+            c.down |= mouse.wheel < 0;
+        }
+
+        bool mouseIn(float x, float y, float w, float h)
+        {
+            const float mx = pcMouse().x * 640.0f, my = pcMouse().y * 480.0f;
+            return pcMouse().shown && mx >= x && mx < x + w && my >= y && my < y + h;
+        }
+
+        // The original's own.
+        void drawPointer()
+        {
+            Image* const arrow = pcMouse().shown && !sSpots.empty() ? load("gameshell/cursor.bmp", CornerKey) : NULL;
+            pcPointer(arrow != NULL);
+            if(!arrow)
+                return;
+            const float wide = 16.0f * 640.0f * XenosVideo::height() / (480.0f * XenosVideo::width());// as wide as high on any window
+            image(arrow, pcMouse().x * 640.0f - wide / 16.0f, pcMouse().y * 480.0f - 1.0f, wide, 16.0f);
+        }
+#else
+        void spot(float, float, float, float, int, SpotKind = SpotRow) {}
+        void noSpots() {}
+        bool mouseIn(float, float, float, float) { return false; }
+        void drawPointer() {}
+#endif
+
         // During a race the race code has already read the controllers.
         WiiInput::Controls readControls(bool scan = true)
         {
             if(scan)
                 WiiInput::Update();
             WiiInput::Controls c = WiiInput::getControls();
+            sPoint = sPointPage = -1;
+            sClicked = false;
+#if defined(PC)
+            askMouse(c);
+#endif
             if(sScriptPos < sScript.size() && ++sScriptWait >= 30)
             {
                 sScriptWait = 0;
@@ -111,6 +175,7 @@ namespace WiiFrontEnd
 
         void beginScreen()
         {
+            noSpots();
             WiiGX::Renderer& gx = WiiGX::Renderer::getInstance();
             gx.setSceneShift(0.0f);
             gx.setFramePresentEnabled(true);
@@ -120,6 +185,7 @@ namespace WiiFrontEnd
 
         void endScreen()
         {
+            drawPointer();
             WiiGX::Renderer& gx = WiiGX::Renderer::getInstance();
             gx.endFrame();
             gx.setFramePresentEnabled(false);
@@ -129,6 +195,16 @@ namespace WiiFrontEnd
         {
             std::transform(s.begin(), s.end(), s.begin(), ::tolower);
             return s;
+        }
+
+        // The row that the mouse has gone to.
+        template<typename Row> bool pointed(Row& row, int count)
+        {
+            if(sPoint < 0 || sPoint >= count || static_cast<int>(row) == sPoint)
+                return false;
+            row = static_cast<Row>(sPoint);
+            WiiSound::play(WiiSound::MenuMove);
+            return true;
         }
 
         // Smaller if it would be wider than the room there is.
@@ -663,8 +739,11 @@ namespace WiiFrontEnd
                 const float y = 146 + i * 42.0f;
                 if(i == sPauseRow)
                     rect(231, y - 8, 178, 36, 0x1A1208FF);
+                spot(231, y - 11, 178, 42, i);
                 text(Big, 320, y, 19, rows[i], i == sPauseRow ? kOrange : 0x3A2A10FF, Center);
             }
+            drawPointer();
+            pointed(sPauseRow, 4);
             if(c.up || c.down)
             {
                 sPauseRow = cycle(sPauseRow, c.down ? 1 : -1, 0, 3);
@@ -795,6 +874,7 @@ namespace WiiFrontEnd
             for(size_t i = 0; i < options.size(); ++i, x += w + gap)
             {
                 rect(x, 418, w, 34, static_cast<int>(i) == choice ? kButton : kDark);
+                spot(x, 412, w, 46, static_cast<int>(i));
                 fitText(Big, x + w / 2, 426, 18, w - 16, options[i], kWhite, Center);
             }
         }
@@ -802,6 +882,7 @@ namespace WiiFrontEnd
         // True once one is picked.
         bool pick(const WiiInput::Controls& in, int& choice, size_t count)
         {
+            pointed(choice, static_cast<int>(count));
             if(count > 1 && (in.left || in.right || in.up || in.down))
             {
                 choice = cycle(choice, in.right || in.down ? 1 : -1, 0, static_cast<int>(count) - 1);
@@ -881,6 +962,8 @@ namespace WiiFrontEnd
                 title("BEST LAPS", trackTitle(gs, track));
                 drawRecords(gs, kTracks[track].name, 0.0f);
                 text(Small, kLeft, 390, 15, "LEFT/RIGHT: OTHER TRACKS", kDim);
+                spot(0, 0, 320, 410, 0, SpotLess);
+                spot(320, 0, 320, 410, 0, SpotMore);
                 buttons(list("BACK"), 0);
                 endScreen();
             }
@@ -890,7 +973,7 @@ namespace WiiFrontEnd
         // The original's icons in the black squares, at its positions. Each picture holds four 83 line
         // states: normal, pointed at, chosen, not available. The first shows the mode, as in the original.
         enum Icon { IconMode, IconTrack, IconDriver, IconOptions, IconRace, IconExit, IconCount };
-        void iconBar(const char* mode, Icon lit, unsigned int greyed)
+        void iconBar(const char* mode, Icon lit, unsigned int greyed, bool pages = false)
         {
             static const struct { const char* file; float x, w; } kIcons[IconCount] = {
                 {NULL, 1, 108}, {"track", 116, 94}, {"truck", 212, 106}, {"option", 335, 74}, {"race", 435, 81}, {"exit", 542, 66}};
@@ -899,6 +982,8 @@ namespace WiiFrontEnd
                 const int state = i == lit ? 2 : (greyed & (1u << i)) ? 3 : 0;
                 part(load(std::string("gameshell/") + (i == IconMode ? mode : kIcons[i].file) + ".bmp", BlackKey),
                     kIcons[i].x, 392, kIcons[i].w, 83, 0, state * 0.25f, 1, (state + 1) * 0.25f);
+                if(state != 3 && pages)
+                    spot(kIcons[i].x, 392, kIcons[i].w, 83, i, SpotPage);
             }
         }
 
@@ -1136,7 +1221,12 @@ namespace WiiFrontEnd
     {
         const WiiInput::Controls in = readControls(false);
         const bool online = sMode == ModeRaceMulti;
+        noSpots();
         WiiUI::begin();
+#if defined(PC)
+        if(!gs.isGamePaused() && !sOnline.menu)
+            pcPointer(false);
+#endif
 #if defined(POWERSLIDE_ONLINE)
         if(online)
             drawNames(gs);

@@ -14,6 +14,7 @@ namespace WiiUI
     {
         Plain,      // as stored; uses the file's alpha if it has any
         BlackKey,   // black is transparent
+        CornerKey,  // so is the colour of its first corner
         Mask        // brightness becomes opacity, drawn in the colour given
     };
 

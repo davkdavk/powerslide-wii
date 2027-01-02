@@ -17,6 +17,7 @@ namespace
     bool sTyping = false;
     std::string sTyped;
     SDL_GameController* sPads[4];
+    PcMouse sMouse = {}, sMouseNext = {};
 
     struct Key { SDL_Scancode code; u32 does; bool letter; };
     // By place on the keyboard, so WASD is a square on every one.
@@ -63,11 +64,36 @@ namespace
     }
 }
 
+const PcMouse& pcMouse() { return sMouse; }
+
 void pcInputEvent(const SDL_Event& event)
 {
     switch(event.type)
     {
+    case SDL_MOUSEMOTION:
+    case SDL_MOUSEBUTTONDOWN:
+    {
+        int w = 0, h = 0;
+        if(SDL_Window* const window = SDL_GetWindowFromID(event.type == SDL_MOUSEMOTION ? event.motion.windowID : event.button.windowID))
+            SDL_GetWindowSize(window, &w, &h);
+        if(w < 1 || h < 1)
+            break;
+        sMouseNext.x = (event.type == SDL_MOUSEMOTION ? event.motion.x : event.button.x) / static_cast<float>(w);
+        sMouseNext.y = (event.type == SDL_MOUSEMOTION ? event.motion.y : event.button.y) / static_cast<float>(h);
+        sMouseNext.shown = sMouseNext.moved = true;
+        if(event.type == SDL_MOUSEBUTTONDOWN)
+        {
+            sMouseNext.click |= event.button.button == SDL_BUTTON_LEFT;
+            sMouseNext.back |= event.button.button == SDL_BUTTON_RIGHT;
+        }
+        break;
+    }
+    case SDL_MOUSEWHEEL:
+        sMouseNext.wheel += event.wheel.y;
+        break;
     case SDL_KEYDOWN:
+        if(keyDoes(event.key.keysym.scancode))
+            sMouseNext.shown = false;
         if(sTyping && event.key.keysym.sym == SDLK_BACKSPACE)
             sTyped += '\b';
         if(!event.key.repeat)
@@ -78,6 +104,7 @@ void pcInputEvent(const SDL_Event& event)
             sTyped += event.text.text;
         break;
     case SDL_CONTROLLERBUTTONDOWN:
+        sMouseNext.shown = false;
         for(const Button& b : kButtons)
             if(b.button == event.cbutton.button)
                 sPressed |= b.does;
@@ -136,6 +163,9 @@ namespace WiiInput
             SDL_StopTextInput();
         }
         pcEvents();
+        sMouse = sMouseNext;
+        sMouseNext.moved = sMouseNext.click = sMouseNext.back = false;
+        sMouseNext.wheel = 0;
         u32 held = 0;
         int count = 0;
         const Uint8* const keys = SDL_GetKeyboardState(&count);

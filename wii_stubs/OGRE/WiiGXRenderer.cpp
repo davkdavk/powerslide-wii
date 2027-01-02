@@ -1998,6 +1998,9 @@ namespace WiiGX
                 else
                     fixed.push_back(first + c);
         }
+#if defined(PC)
+        XenosVideo::surface(false, part > 0 ? 0.25f : 0.0f);// wheels are rubber: see shaders/scene.frag
+#endif
         list.data = recordTriangles(static_cast<u32>(fixed.size()), [&](u32 n0)
         {
             const u32 i = fixed[n0];
@@ -2127,6 +2130,9 @@ namespace WiiGX
         // As the PC shader: 0.3 dark at the camera, nothing left at 100 units.
         const float kDark = 0.3f;
         const float kReach = 100.0f;
+#if defined(PC)
+        XenosVideo::surface(false, 0.0f);
+#endif
 
         std::map<std::string, CarModel>::const_iterator found = mCars.find(car);
         if(!mGameCameraValid || found == mCars.end() || found->second.shadow.size() < 9u)

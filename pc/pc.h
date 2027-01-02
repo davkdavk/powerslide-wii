@@ -14,6 +14,11 @@ void pcSavePicture(const void* rgba, int width, int height);// writes it to a fi
 // Keys and pads (pad_pc.cpp).
 void pcInputEvent(const SDL_Event& event);
 
+// The mouse, for the menus. x and y go from 0 to 1 over the window; the rest is what happened since the last frame.
+struct PcMouse { float x, y; bool shown, moved, click, back; int wheel; };// shown: it was used after the last key or button
+const PcMouse& pcMouse();
+void pcPointer(bool drawn);// whether the game draws its own, so that the system's is not wanted
+
 // While something is typed, letters are letters and Enter is done.
 void pcTyping(bool on);
 std::string pcTyped();// since the last call; '\b' for Backspace

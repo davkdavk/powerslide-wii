@@ -166,6 +166,7 @@ void BaseRaceMode::initData(LoaderListener* loaderListener)
 #if defined(WII_NATIVE_ASSET_PIPELINE)
     if(mModeContext.getGameModeSwitcher()->getMode() != ModeRaceMulti)//there the other cars are still to come
         WiiFrontEnd::raceStarting(mModeContext.mGameState);
+    mFramesShown = 0;
     mModeContext.mGameState.resetBeforeStartTimer();
 #endif
 
@@ -1684,6 +1685,13 @@ void BaseRaceMode::frameStarted(const Ogre::FrameEvent &evt)
         WiiProfile::frame();
         gx.endFrame();
         gx.setFramePresentEnabled(false);
+        // The first pictures of a track take long, as it is made ready for the card then. The countdown waits for that.
+        if(mFramesShown < 4)
+        {
+            ++mFramesShown;
+            if(mModeContext.getGameModeSwitcher()->getMode() != ModeRaceMulti)
+                mModeContext.mGameState.resetBeforeStartTimer();
+        }
     }
 #endif
 

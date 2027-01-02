@@ -113,6 +113,9 @@ namespace
     bool sFull = true, sSavePicture = false;
     int sWidth = 1280, sHeight = 720;
 
+    bool sOwnPointer = false;
+    void showPointer() { SDL_ShowCursor(sFull || sOwnPointer ? SDL_DISABLE : SDL_ENABLE); }
+
     void saveWindow()
     {
         if(FILE* const f = ::fopen(kSettings, "w"))
@@ -128,9 +131,17 @@ namespace
             return;
         sFull = on;
         SDL_SetWindowFullscreen(sWindow, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-        SDL_ShowCursor(on ? SDL_DISABLE : SDL_ENABLE);
+        showPointer();
         saveWindow();
     }
+}
+
+void pcPointer(bool drawn)
+{
+    if(drawn == sOwnPointer)
+        return;
+    sOwnPointer = drawn;
+    showPointer();
 }
 
 SDL_Window* pcOpenWindow(bool& inStep)
@@ -143,7 +154,7 @@ SDL_Window* pcOpenWindow(bool& inStep)
         return NULL;
     }
     SDL_SetWindowMinimumSize(sWindow, 480, 270);
-    SDL_ShowCursor(sFull ? SDL_DISABLE : SDL_ENABLE);
+    showPointer();
     SDL_DisplayMode mode = {};
     SDL_GetCurrentDisplayMode(std::max(SDL_GetWindowDisplayIndex(sWindow), 0), &mode);
     inStep = mode.refresh_rate >= 59 && mode.refresh_rate <= 61;

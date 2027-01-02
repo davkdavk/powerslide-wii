@@ -164,6 +164,7 @@ private:
     PSBaseGraphicsVehicle mGhost;//time trial
     PSBaseGraphicsVehicle mGhostUser;//time trial
     TrialGhost mTrialGhost;
+    int mFramesShown = 0;// of this race, until there are a few
     bool mGhostVisible;
     bool mGhostUserVisible;
 #if defined(WII_NATIVE_ASSET_PIPELINE)

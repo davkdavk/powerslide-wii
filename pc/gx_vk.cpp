@@ -184,7 +184,9 @@ namespace
     struct Lamp { f32 at[3], size, colour[3], pad; };
     std::vector<Lamp> sLamps;
     // What full rays light a track with, instead of what was painted in 1998.
-    struct Day { const char* track; f32 sun[3], sky, exposure, painted[2]; };// painted: what is left of that, in the open and under roofs
+    // painted: what is left of that, in the open and under roofs. at: towards the sun, where the sky shows it
+    // somewhere else than the game's own light comes from; all 0: as that.
+    struct Day { const char* track; f32 sun[3], sky, exposure, painted[2], at[3]; };
     const Day kDays[] =
     {
         {"desert", {2.4f, 2.15f, 1.75f}, 1.1f, 0.5f, {0.08f, 0.5f}},
@@ -192,7 +194,7 @@ namespace
         {"alpine", {1.1f, 1.04f, 0.95f}, 1.7f, 0.62f, {0.1f, 0.6f}},
         {"luge", {1.6f, 1.5f, 1.35f}, 0.8f, 0.42f, {0.08f, 0.5f}},
         {"city", {1.6f, 1.48f, 1.25f}, 1.7f, 0.72f, {0.1f, 0.9f}},
-        {"mountain forest", {2.1f, 1.25f, 0.72f}, 3.0f, 0.95f, {0.2f, 0.9f}},
+        {"mountain forest", {2.0f, 0.84f, 0.31f}, 5.5f, 0.95f, {0.5f, 0.9f}, {0.2f, 0.23f, 0.95f}},
         {"mineshaft", {2.4f, 1.9f, 1.3f}, 1.5f, 1.3f, {0.3f, 0.4f}},
         {"nutopia", {0.0f, 0.0f, 0.0f}, 0.5f, 1.5f, {1.0f, 1.0f}},
         {"stunt", {2.1f, 1.15f, 0.6f}, 2.2f, 1.0f, {0.2f, 0.8f}},
@@ -863,6 +865,23 @@ namespace
         sDrawing = true;
     }
 
+    // Towards the sun, in the camera's space. False if there is none.
+    bool findSun(f32 to[3])
+    {
+        f32 length = 0.0f;
+        for(int k = 0; k < 3; ++k)
+            length += sSun.light[2][k] * sSun.light[2][k];
+        if(!sSun.pending || length <= 0.0f)
+        {
+            to[0] = to[1] = to[2] = 0.0f;
+            return false;
+        }
+        const bool shown = sRays > 1 && sDay.at[1] > 0.0f;
+        for(int k = 0; k < 3; ++k)
+            to[k] = shown ? sTrackModel[k][0] * sDay.at[0] + sTrackModel[k][1] * sDay.at[1] + sTrackModel[k][2] * sDay.at[2] : -sSun.light[2][k] / sqrtf(length);
+        return true;
+    }
+
     // What all draws with the same matrices and lamps share.
     f32 sFogSpeed = 0.0f;
     void sendConstants()
@@ -935,8 +954,9 @@ namespace
             c->daylight[3] = sDay.exposure;
             memcpy(c->painted, sDay.painted, sizeof(sDay.painted));
         }
-        for(int k = 0; k < 3; ++k)
-            c->toSun[k] = sSun.pending ? -sSun.light[2][k] * 200.0f : sState.model[k][1];
+        if(!findSun(c->toSun))
+            for(int k = 0; k < 3; ++k)
+                c->toSun[k] = sState.model[k][1];
         c->picture = sState.texture ? sState.texture->slot : 0;
     }
 
@@ -1562,20 +1582,15 @@ namespace
         push.eye[1] = sEye[1][1];
         push.eye[2] = sEye[0][2];
         push.eye[3] = sEye[1][2];
-        f32 length = 0.0f;
-        for(int k = 0; k < 3; ++k)
-            length += sSun.light[2][k] * sSun.light[2][k];
-        for(int k = 0; k < 3; ++k)
-            push.sun[k] = sSun.pending && length > 0.0f ? -sSun.light[2][k] / sqrtf(length) : 0.0f;
+        const bool shines = findSun(push.sun);
         push.sun[3] = 0.012f;// how large the sun is: its radius at a distance of 1
         const bool full = sRays > 1;
-        push.rays[0] = sSun.pending && length > 0.0f ? std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, 2) : 0;
+        push.rays[0] = shines ? std::max((full ? 6 : 4) - static_cast<int>(sSpare) * 2, 2) : 0;
         push.rays[1] = full && !sSpare ? 6 : 4;// with fewer, what counts as indoors would change
         push.rays[2] = full;
         const bool light = full;
-        push.relit = light;
+        push.relit = light ? sGain > 1.7f ? 1 : 2 : 0;// 2: what the lamps give is in the painted light, and they are only for the cars' shadows
         push.rays[3] = static_cast<s32>(sFrame & 63);
-        if(light)
         {
             // The nearest ones, in the camera's space.
             std::vector<std::pair<f32, Lamp> > near;
@@ -2209,7 +2224,7 @@ namespace XenosVideo
         if(sGain < 1.0f)
             sGain *= sGain;// snow is bright enough
         sLamps.clear();
-        for(size_t i = 0; i < sRaw.size() && sGain > 1.7f; ++i)
+        for(size_t i = 0; i < sRaw.size(); ++i)
             for(size_t k = 0; sRaw[i].gloss < 0.0f && k + 2 < sRaw[i].corners.size(); k += 3)
             {
                 const Vertex* const v = &sRaw[i].corners[k];

@@ -1,4 +1,4 @@
-POWERSLIDE RT for Windows and Linux (test 10)
+POWERSLIDE RT for Windows and Linux (test 11)
 The console version of Powerslide Remake on the PC, drawn with Vulkan and ray tracing.
 
 You need the original game, from GOG or Steam. No part of it is in here.
@@ -33,6 +33,8 @@ KEYS
   Arrows or WASD   steer, accelerate, brake and reverse
   Q and E          gear down and up, if the transmission is manual
   Enter, Esc       pick, go back or pause
+  Mouse            in the menus: point and click, wheel up and down, right button
+                   goes back
   F10              ray tracing: off, shadows, full
   F11              full screen on or off
   F12              save a picture

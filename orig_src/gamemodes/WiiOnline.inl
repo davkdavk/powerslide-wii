@@ -193,6 +193,11 @@ namespace
                 else if(now.size() < longest && (isalnum(static_cast<unsigned char>(typed[i])) || strchr(" .-!?:", typed[i])))
                     now += typed[i];
 #endif
+            if(sPoint >= 0)
+            {
+                row = sPoint / 10;
+                col = sPoint % 10;
+            }
             const int width = row == 4 ? 3 : 10;
             if(in.up || in.down)
             {
@@ -231,12 +236,14 @@ namespace
                 for(int c = 0; c < 10; ++c)
                 {
                     const float x = 102 + c * 44.0f, y = 142 + r * 42.0f;
+                    spot(x, y, 44, 42, r * 10 + c);
                     rect(x, y, 40, 38, r == row && c == col ? kButton : kDark);
                     text(Big, x + 20, y + 10, 18, std::string(1, kKeys[r][c]), kWhite, Center);
                 }
             for(int c = 0; c < 3; ++c)
             {
                 const float x = 102 + c * 146.0f;
+                spot(x, 312, 146, 38, 40 + c);
                 rect(x, 312, 142, 38, row == 4 && c == col ? kButton : kDark);
                 text(Big, x + 71, 322, 17, ends[c], kWhite, Center);
             }
@@ -489,6 +496,8 @@ namespace
             }
 
             const int players = 1 + static_cast<int>(sRoom.mates.size());
+            if(!sRoom.racing)
+                pointed(row, static_cast<int>(rows.size()));
             const RoomRow at = rows[row];
             if(!sRoom.racing)
             {
@@ -590,6 +599,14 @@ namespace
                 const float y = 212 + i * (rows.size() > 6 ? 19.5f : 30.0f), h = rows.size() > 6 ? 19.0f : 27.0f, s = rows.size() > 6 ? 13.0f : 16.0f;
                 const bool lit = i == row;
                 const float ty = y + (h - s) / 2;
+                if(rows[i] < RoomDriver || rows[i] > RoomLevel)
+                    spot(350, y, 262, h, static_cast<int>(i));
+                else
+                {
+                    spot(350, y, 100, h, static_cast<int>(i), SpotOnly);
+                    spot(450, y, 86, h, static_cast<int>(i), SpotLess);
+                    spot(536, y, 86, h, static_cast<int>(i), SpotMore);
+                }
                 if(lit)
                     rect(350, y, 262, h, rows[i] >= RoomDriver && rows[i] <= RoomLevel ? kRowBack : kButton);
                 if(rows[i] < RoomDriver || rows[i] > RoomLevel)
@@ -664,6 +681,7 @@ namespace
             const int shown = found ? std::min<int>(static_cast<int>(rooms.size()), 6) : 0;
             enum { NewRoom, Name, Address, Back, Options };
             row = std::min(row, shown + Options - 1);
+            pointed(row, shown + Options);
             if(in.up || in.down)
             {
                 row = cycle(row, in.down ? 1 : -1, 0, shown + Options - 1);
@@ -723,6 +741,7 @@ namespace
             {
                 const multislider::RoomInfo& r = rooms[i];
                 const float y = 92 + i * 26.0f;
+                spot(kLeft - 2, y - 6, kRight - kLeft + 4, 26, i);
                 if(i == row)
                     rect(kLeft - 2, y - 6, kRight - kLeft + 4, 26, kButton);
                 fitText(Small, kLeft + 6, y, 16, 280, plain(r.getName()), kWhite);
@@ -744,6 +763,7 @@ namespace
             {
                 const float y = 256 + i * 28.0f;
                 const bool lit = row == shown + i;
+                spot(kLeft - 6, y, kRight - kLeft + 12, 28, shown + i);
                 rect(kLeft - 6, y, kRight - kLeft + 12, 25, lit ? kButton : kDark);
                 const u32 colour = i == NewRoom && !found ? kDim : kWhite;
                 if(i == NewRoom || i == Back)

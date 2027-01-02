@@ -264,7 +264,7 @@ namespace WiiUI
 
     Image* load(const std::string& path, LoadMode mode)
     {
-        const std::string key = path + (mode == Plain ? "" : mode == Mask ? "|mask" : "|key");
+        const std::string key = path + (mode == Plain ? "" : mode == Mask ? "|mask" : mode == CornerKey ? "|corner" : "|key");
         std::map<std::string, Image*>::iterator found = sImages.find(key);
         if(found != sImages.end())
             return found->second;
@@ -287,6 +287,14 @@ namespace WiiUI
             for(size_t i = 0; i < rgba.size(); i += 4)
                 if(rgba[i] < 4 && rgba[i + 1] < 4 && rgba[i + 2] < 4)
                     rgba[i + 3] = 0;
+        }
+        if(ok && mode == CornerKey && rgba.size() >= 4)
+        {
+            alpha = true;
+            const u8 key[3] = {rgba[0], rgba[1], rgba[2]};
+            for(size_t i = 0; i < rgba.size(); i += 4)
+                if(rgba[i] == key[0] && rgba[i + 1] == key[1] && rgba[i + 2] == key[2])
+                    rgba[i] = rgba[i + 1] = rgba[i + 2] = rgba[i + 3] = 0;
         }
         Image* image = ok ? upload(rgba, w, h, alpha, mode == Mask) : NULL;
         sImages[key] = image;

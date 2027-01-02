@@ -1,5 +1,6 @@
 #version 460
 #include "common.glsl"
+#include "facing.glsl"
 // KIND: 0 colour alone, 1 a texture times the vertices' colour, 2 that twice as bright (cars), 3 a texture that is only alpha
 layout(constant_id = 1) const int KIND = 1;
 // SHADE: 0 none, 1 the cars' shadows as on the consoles, 2 what the rays found
@@ -95,9 +96,7 @@ float g_fine = 0.0;
 void uneven(float much)
 {
 	vec2 a = dFdx(v_place), b = dFdy(v_place);
-	vec3 sx = dFdx(v_at), sy = dFdy(v_at), n = dot(v_normal, v_normal) > 0.01 ? normalize(v_normal) : normalize(cross(sx, sy));
-	if(dot(n, v_at) > 0.0)
-		n = -n;
+	vec3 sx = dFdx(v_at), sy = dFdy(v_at), n = facing_(v_at, v_normal, sx, sy);
 	vec3 slope = vec3(0.0);
 	float det = a.x * b.y - a.y * b.x;
 	if(abs(det) > 1e-14)
@@ -134,9 +133,7 @@ void uneven(float much)
 float relief()
 {
 	uneven(0.85);
-	vec3 n = dot(v_normal, v_normal) > 0.01 ? normalize(v_normal) : normalize(cross(dFdx(v_at), dFdy(v_at))), sun = normalize(push.draw.toSun);
-	if(dot(n, v_at) > 0.0)
-		n = -n;
+	vec3 n = facing_(v_at, v_normal, dFdx(v_at), dFdy(v_at)), sun = normalize(push.draw.toSun);
 	return (1.0 + g_fine * 2.0) * clamp(1.0 + 1.3 * (dot(g_turned, sun) - dot(n, sun)), 0.4, 1.7);
 }
 
@@ -166,28 +163,26 @@ void main()
 		}
 		if(KIND == 1 && push.draw.deep > 0.05)
 			uneven(0.5);
-		vec3 n = dot(v_normal, v_normal) > 0.01 ? normalize(v_normal) : normalize(cross(dFdx(v_at), dFdy(v_at)));
-		if(dot(n, v_at) > 0.0 && KIND != 2)
-			n = -n;
+		vec3 n = KIND == 2 ? normalize(v_normal) : facing_(v_at, v_normal, dFdx(v_at), dFdy(v_at));
 		vec3 turned = dot(g_turned, g_turned) > 0.5 ? g_turned : n;
 		ivec2 at = found();
 		vec3 seen = texelFetch(u_light, at, 0).rgb;
 		vec4 round = texelFetch(u_bounce, at, 0), shown = texelFetch(u_mirror, at, 0);
-		vec3 sun = push.draw.daylight.rgb * (seen.r * seen.b), toSun = normalize(push.draw.toSun), eye = normalize(v_at);
+		vec3 sun = push.draw.daylight.rgb * seen.r, toSun = normalize(push.draw.toSun), eye = normalize(v_at);
 		float indoors = smoothstep(0.35, 0.9, round.a);
 		vec3 painted = linear(min(v_colour.rgb * (KIND == 2 ? 1.4 : 1.0), vec3(1.5)));
 		// Every stone in full contrast would make rock look like beaten metal: it stays near what the whole face gets.
 		float facing = max(dot(n, toSun), 0.0), face = facing * smoothstep(0.0, 0.12, facing);
 		float falls = clamp(max(dot(turned, toSun), 0.0), face * 0.55, face * 1.35 + 0.05 * smoothstep(0.0, 0.05, facing));
-		vec3 light = sun * falls + (round.rgb + painted * mix(push.draw.painted.x, push.draw.painted.y, indoors)) * seen.g;
+		vec3 light = sun * falls + (round.rgb + painted * mix(push.draw.painted.x, push.draw.painted.y, indoors) * seen.b) * seen.g;
 		vec3 lit = albedo(bare) * (1.0 + g_fine * 1.5) * light;
-		if(KIND == 2)
+		if(KIND == 2 && push.draw.gloss <= 0.0)	// not the wheels
 		{
 			float edge = pow(1.0 - clamp(abs(dot(n, eye)), 0.0, 1.0), 4.0), paint = clamp(dot(bare, vec3(0.6)) + 0.1, 0.1, 1.0);
 			lit += shown.rgb * (0.07 + 0.6 * edge) * paint;
 			lit += sun * pow(max(dot(reflect(eye, n), toSun), 0.0), 90.0) * 1.5 * paint * smoothstep(0.12, 0.45, dot(bare, vec3(0.333)));	// the sun itself in the paint
 		}
-		else
+		else if(KIND != 2)
 			lit = lit * (1.0 - 0.6 * shown.a) + shown.rgb * shown.a;
 		// As film takes it (K. Narkowicz's fit of the ACES curve): bright things keep their colour, and dark ones their depth.
 		vec3 x = lit * push.draw.daylight.a;
@@ -207,14 +202,14 @@ void main()
 		// Where the track's own painted light is low already, under roofs and behind cliffs, there is less to take away.
 		float bright = smoothstep(0.12, 0.6, dot(v_colour.rgb, vec3(0.3, 0.5, 0.2)) * (KIND == 2 ? 2.0 : 1.0));
 		vec2 l = vec2(found_.r * mix(1.0, found_.b, bright), mix(1.0, found_.g, 0.2 + 0.8 * bright));
-		if(SHINE && KIND == 2)
+		if(SHINE && KIND == 2 && push.draw.gloss <= 0.0)
 		{
 			vec3 n = normalize(v_normal), eye = normalize(v_at);
 			float edge = pow(1.0 - clamp(abs(dot(n, eye)), 0.0, 1.0), 4.0);
 			float paint = clamp(dot(c.rgb, vec3(0.6)) + 0.1, 0.15, 1.0);	// dark rubber and holes shine less
 			c.rgb = (c.rgb * l.x + texelFetch(u_mirror, at, 0).rgb * (0.16 + 0.70 * edge) * paint) * l.y;
 		}
-		else if(SHINE)
+		else if(SHINE && KIND != 2)
 		{
 			vec4 shown = texelFetch(u_mirror, at, 0);
 			c.rgb = (c.rgb * l.x * (1.0 - 0.5 * shown.a) + shown.rgb * shown.a) * l.y;

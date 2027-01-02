@@ -16,9 +16,12 @@
         void pageTitle(const std::string& name) { text(Big, 327, 11, 18, proper(name), kOver); }
 
         // One of a page's list. height is what the original's file has.
-        void entry(float x, float y, float height, const std::string& name, bool over, bool able = true, float room = 290.0f)
+        void entry(float x, float y, float height, const std::string& name, bool over, bool able = true, float room = 290.0f, int row = -1)
         {
-            fitText(Big, x, y, height * 0.63f, room, proper(name), !able ? (over ? 0xB09090FF : kGone) : over ? kOver : kRest);
+            if(row >= 0)
+                spot(x - 6, y - 3, room + 6, height * 0.9f, row);
+            const bool near = row >= 0 && able && !over && mouseIn(x - 6, y - 3, room + 6, height * 0.9f);
+            fitText(Big, x, y, height * 0.63f, room, proper(name), near ? kOrange : !able ? (over ? 0xB09090FF : kGone) : over ? kOver : kRest);
         }
 
         void modePicture()
@@ -96,8 +99,22 @@
             }
 
             // Up and down in the list, and to the other pages with left and right. True once one is picked.
-            bool move(const WiiInput::Controls& in, int& row, int count, bool turns = true)
+            bool move(const WiiInput::Controls& in, int& row, int count, bool turns = true, bool twice = false)
             {
+                bool accept = in.accept;
+                if(sPointPage >= 0 && !(sPointPage == IconTrack && champion()))
+                {
+                    WiiSound::play(WiiSound::MenuPick);
+                    go(sPointPage);
+                    return false;
+                }
+                // The lists hold what is chosen, so the mouse must click: only passing over changes nothing. Where there is
+                // something to look at first, a second click goes on.
+                if(sClicked && pointed(row, count))
+                {
+                    ++mSeen;
+                    accept = !twice;
+                }
                 if((in.up || in.down) && count > 1)
                 {
                     row = cycle(row, in.down ? 1 : -1, 0, count - 1);
@@ -125,9 +142,9 @@
                     go(IconRace);
                     return false;
                 }
-                if(in.accept)
+                if(accept)
                     WiiSound::play(WiiSound::MenuPick);
-                return in.accept;
+                return accept;
             }
 
             void open(const std::string& name)
@@ -141,7 +158,7 @@
             {
                 pageTitle(mTitle);
                 text(Small, 320, 376, 10.5f, help, 0xC8A078FF, Center);
-                iconBar(champion() ? "champ" : trial() ? "time" : "single", static_cast<Icon>(mPage), champion() ? 1u << IconTrack : 0u);
+                iconBar(champion() ? "champ" : trial() ? "time" : "single", static_cast<Icon>(mPage), champion() ? 1u << IconTrack : 0u, true);
                 endScreen();
             }
 
@@ -155,6 +172,8 @@
                     const int first = more ? 1 : 0;
                     int row = mGoOn && more ? 0 : levelChoice() + first;
                     const bool picked = move(in, row, 4 + first, false);
+                    if(mPage != IconMode || !mDeep)
+                        return false;
                     mGoOn = more && row == 0;
                     if(!mGoOn)
                         levelChoice() = row - first;
@@ -187,11 +206,11 @@
                         }
                     }
                     if(more)
-                        entry(327, 60, 30, "CARRY ON, RACE " + number(mGs.getChampionship().getCurrentTrack() + 1), mGoOn);
+                        entry(327, 60, 30, "CARRY ON, RACE " + number(mGs.getChampionship().getCurrentTrack() + 1), mGoOn, true, 290, 0);
                     for(int i = 0; i < 4; ++i)
                     {
                         const bool shut = champion() && i > mReached;
-                        entry(327, 110 + i * 38.0f, 30, kLevels[i], !mGoOn && i == levelChoice(), !shut);
+                        entry(327, 110 + i * 38.0f, 30, kLevels[i], !mGoOn && i == levelChoice(), !shut, 290, i + first);
                         if(champion() && mGs.getPlayerData().fruit[i])
                             text(Big, 600, 113 + i * 38.0f, 13, "Won", kOrange, Right);
                     }
@@ -231,9 +250,9 @@
                 entry(327, 86, 35, "SINGLE PLAYER", row < 3);
                 static const char* const kNames[3] = {"SINGLE RACE", "CHAMPIONSHIP", "TIME TRIAL"};
                 for(int i = 0; i < 3; ++i)
-                    entry(345, 122 + i * 26.0f, 25, kNames[i], row == i);
+                    entry(345, 122 + i * 26.0f, 25, kNames[i], row == i, true, 272, i);
                 if(count > 3)
-                    entry(327, 212, 35, "MULTI PLAYER", row == 3);
+                    entry(327, 212, 35, "MULTI PLAYER", row == 3, true, 290, 3);
                 text(Small, 327, 350, 9.5f, VERSION, kGone);
                 close("UP/DOWN: CHOOSE    LEFT/RIGHT: OTHER PAGES    " PICK);
                 return false;
@@ -245,7 +264,7 @@
                 if(trial() && !timed(c.track))
                     c.track = 0;
                 int track = c.track;
-                const bool picked = move(in, track, kTrackCount);
+                const bool picked = move(in, track, kTrackCount, true, true);
                 if(mPage != IconTrack)
                     return;
                 while(trial() && !timed(track))
@@ -258,7 +277,7 @@
                 open("TRACK");
                 image(load("gameshell/track" + number(kTracks[c.track].picture) + ".bmp"), 0, 0, 313, 218);
                 for(int i = 0; i < kTrackCount; ++i)
-                    entry(333, 50 + i * 26.0f, 27, trackTitle(mGs, i), i == c.track, !trial() || timed(i));
+                    entry(333, 50 + i * 26.0f, 27, trackTitle(mGs, i), i == c.track, !trial() || timed(i), 290, !trial() || timed(i) ? i : -1);
                 if(timed(c.track))
                 {
                     text(Big, 129, 243, 13, "Lap Record", kRest);
@@ -302,7 +321,7 @@
                 if(mDeep == 0)
                 {
                     const int before = car;
-                    const bool picked = move(in, car, static_cast<int>(cars.size()));
+                    const bool picked = move(in, car, static_cast<int>(cars.size()), true, true);
                     if(mPage != IconDriver)
                         return;
                     if(car != before)
@@ -326,11 +345,11 @@
                         text(Big, 162, kStatsY[i] + 1, 9.5f, kStats[i], kRest, Right);
                     for(size_t i = 0; i < cars.size(); ++i)
                         entry(333, 54 + i * 40.0f, 30, carTitle(mGs, mDrivers[first[i]]), static_cast<int>(i) == car,
-                            !champion() || levelNeeded(mGs, mGs.getSTRPowerslide().getCarFromCharacter(mDrivers[first[i]])) <= mReached);
+                            !champion() || levelNeeded(mGs, mGs.getSTRPowerslide().getCarFromCharacter(mDrivers[first[i]])) <= mReached, 290, static_cast<int>(i));
                     close("UP/DOWN: CHOOSE    LEFT/RIGHT: OTHER PAGES    " PICK "    " GO_BACK);
                     return;
                 }
-                const bool picked = move(in, who, static_cast<int>(own.size()));
+                const bool picked = move(in, who, static_cast<int>(own.size()), true, true);
                 if(mPage != IconDriver)
                     return;
                 driver = own[who];
@@ -350,7 +369,7 @@
                 const float step = own.size() > 7 ? 28.0f : 40.0f;
                 for(size_t i = 0; i < own.size(); ++i)
                     entry(333, 54 + i * step, 30, driverTitle(mDrivers[own[i]]), static_cast<int>(i) == who,
-                        !champion() || driverLevel(mGs, mDrivers[own[i]]) <= mReached);
+                        !champion() || driverLevel(mGs, mDrivers[own[i]]) <= mReached, 290, static_cast<int>(i));
                 if(needs > mReached)
                     text(Small, 327, 345, 13, needs > 3 ? "Locked." : std::string("Win the ") + proper(kLevels[needs - 1]) + " level first.", kRed);
                 close("UP/DOWN: CHOOSE    LEFT/RIGHT: OTHER PAGES    " PICK "    " GO_BACK);
@@ -372,6 +391,7 @@
                 static const char* const kNames[] = {"TRANSMISSION", "SPEED IN", "ANTIALIASING", "CAR SHADOWS", "RAY TRACING", "TRACK SURFACE", "HIGH SCORES"};
                 Choice& c = sChoice;
                 int& row = sRow[IconOptions];
+                pointed(row, count);
                 const bool scores = kRows[row] == Scores;
                 bool picked = move(in, row, count, scores);
                 if(mPage != IconOptions)
@@ -429,18 +449,20 @@
                     default: break;
                     }
                     const float y = 72 + i * 40.0f;
-                    entry(333, y, 27, kNames[kRows[i]], i == row, true, 160);
-                    setting(505, 610, y, value == "KM/H" || value == "MPH" ? value : proper(value), i == row && kRows[i] != Scores);
+                    entry(333, y, 27, kNames[kRows[i]], i == row, true, 160, i);
+                    setting(505, 610, y, value == "KM/H" || value == "MPH" ? value : proper(value), i == row && kRows[i] != Scores, i);
                 }
                 close(kRows[row] == Scores ? "UP/DOWN: CHOOSE    LEFT/RIGHT: OTHER PAGES    " PICK "    " GO_BACK :
                     "UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    " GO_BACK);
             }
 
             // A value, between arrows while it can be changed.
-            void setting(float left, float right, float y, const std::string& value, bool over)
+            void setting(float left, float right, float y, const std::string& value, bool over, int row)
             {
                 if(value.empty())
                     return;
+                spot(left - 8, y - 6, (right - left) / 2 + 8, 27, row, SpotLess);
+                spot((left + right) / 2, y - 6, (right - left) / 2 + 8, 27, row, SpotMore);
                 fitText(Big, (left + right) / 2, y, 16, right - left - 26, value, over ? kOver : kRest, Center);
                 if(over)
                 {
@@ -465,6 +487,7 @@
                     fields.push_back(Laps);
                 int& row = sRow[IconRace];
                 row = std::min<int>(row, static_cast<int>(fields.size()) - 1);
+                pointed(row, static_cast<int>(fields.size()));
                 const bool turns = fields[row] == Start;
                 const bool picked = move(in, row, static_cast<int>(fields.size()), turns) || in.pause;
                 if(mPage != IconRace)
@@ -531,7 +554,7 @@
                     race ? std::string("SINGLE RACE, ") + kLevels[level] : std::string("FREE DRIVING")), kRest);
                 fitText(Big, 20, 33, 10.5f, 280, proper(driverTitle(driver)) + ", " + proper(carTitle(mGs, driver)), kRest);
                 rect(0, 338, 640, 32, 0x00000090);
-                entry(24, 346, 27, champion() ? resume ? "CARRY ON" : sRunning.on ? "START A NEW ONE" : "START" : trial() ? "START TRIAL" : race ? "START RACE" : "START", fields[row] == Start, !shut, 190);
+                entry(24, 346, 27, champion() ? resume ? "CARRY ON" : sRunning.on ? "START A NEW ONE" : "START" : trial() ? "START TRIAL" : race ? "START RACE" : "START", fields[row] == Start, !shut, 190, 0);
                 if(shut)
                     text(Small, 230, 349, 13, "This level or driver is still locked.", kRed);
                 else
@@ -540,7 +563,8 @@
                         const bool over = static_cast<int>(i) == row;
                         const float x = i == 1 ? 225.0f : 445.0f;
                         text(Big, x, 347, 14, fields[i] == Laps ? "Laps" : "Opponents", over ? kOver : kRest);
-                        setting(x + (fields[i] == Laps ? 50.0f : 90.0f), x + (fields[i] == Laps ? 130.0f : 170.0f), 347, number(fields[i] == Laps ? c.laps : c.opponents), over);
+                        spot(x - 6, 340, 96, 28, static_cast<int>(i), SpotOnly);
+                        setting(x + (fields[i] == Laps ? 50.0f : 90.0f), x + (fields[i] == Laps ? 130.0f : 170.0f), 347, number(fields[i] == Laps ? c.laps : c.opponents), over, static_cast<int>(i));
                     }
                 close(fields[row] == Start ? "UP/DOWN: CHOOSE    LEFT/RIGHT: OTHER PAGES    " PICK "    " GO_BACK :
                     "UP/DOWN: CHOOSE    LEFT/RIGHT: CHANGE    " GO_BACK);
@@ -578,6 +602,7 @@
             void exitPage(const WiiInput::Controls& in)
             {
                 int& row = sRow[IconExit];
+                pointed(row, 2);
                 const bool picked = move(in, row, 2);
                 if(mPage != IconExit)
                 {
@@ -591,8 +616,8 @@
                 open("EXIT");
                 image(load("gameshell/exitsign.bmp"), 20, 45, 290, 322);
                 text(Big, 333, 80, 17, "Leave Powerslide?", kRest);
-                entry(333, 130, 30, "NO", row == 0);
-                entry(333, 170, 30, "YES", row == 1);
+                entry(333, 130, 30, "NO", row == 0, true, 290, 0);
+                entry(333, 170, 30, "YES", row == 1, true, 290, 1);
                 close("UP/DOWN: CHOOSE    LEFT/RIGHT: OTHER PAGES    " PICK "    " GO_BACK);
             }
 
