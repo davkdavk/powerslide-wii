@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: kept
         with:
           path: mvk
@@ -39,6 +39,11 @@ jobs:
           lipo "$lib" -thin arm64 -output mvk/libMoltenVK.dylib || cp "$lib" mvk/libMoltenVK.dylib
           cp src/LICENSE mvk/LICENSE-MoltenVK.txt
           cp -R src/External/Vulkan-Headers/include mvk/include
+      - uses: actions/cache/save@v4
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          path: mvk
+          key: moltenvk-${{ env.MOLTENVK }}
       - name: The game
         run: |
           set -eo pipefail
@@ -47,7 +52,7 @@ jobs:
           hdiutil attach -quiet -mountpoint sdlmount sdl.dmg
           cp -R sdlmount/SDL2.framework . && hdiutil detach -quiet sdlmount
           make -k -C pc -j4 CXX="clang++ -arch arm64 -mmacosx-version-min=14.0" OUT=mac_build EXTRA=-Imac \
-            SDL="-I$PWD/mvk/include -I$PWD/SDL2.framework/Headers" SDL_LIBS="-F$PWD -framework SDL2" \
+            SDL="-F$PWD -I$PWD/mvk/include -I$PWD/SDL2.framework/Headers" SDL_LIBS="-F$PWD -framework SDL2" \
             LINK="-Wl,-rpath,@executable_path/../Frameworks" > game.log 2>&1 || { grep -E "error|ndefined|referenced" game.log | sort | uniq -c | head -60; exit 1; }
       - name: Put together
         run: |
